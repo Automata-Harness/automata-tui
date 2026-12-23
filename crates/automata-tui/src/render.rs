@@ -1,0 +1,7790 @@
+//! Scene snapshot to cell-grid rendering.
+
+use automata_ui::{Theme, ThemeCatalog};
+use serde_json::Value;
+
+use crate::buffer::{CellBuffer, Colour, Style};
+use crate::highlighter::Language;
+use crate::paint::{
+    Rect, clip, clip_ellipsis, fg, fill, highlighted_code_lines_for, highlighted_diff_lines,
+    highlighted_fence_lines, rule, solid, thousands, widget_surface, width as text_width, wrap,
+    write, write_ellipsis, write_right, write_spans, write_strip,
+};
+use crate::style::{
+    BubbleStyle, CodeStyle, ComposerStyle, DividerStyle, FooterStyle, HeaderStyle, Navigation,
+    SidebarStyle, StyleSpec, TabStyle,
+};
+use crate::tabs::Tab;
+use crate::views::{render_tab_view, tab_footer_hint};
+
+const BUILTIN_PRESET_STYLES: [(&str, &str); 4] = [
+    ("ayu-slate", "Ayu Slate"),
+    ("paper-editorial", "Paper Editorial"),
+    ("phosphor-lab", "Phosphor Lab"),
+    ("orchid-blueprint", "Orchid Blueprint"),
+];
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn colour(value: &str) -> Colour {
+    Colour::hex(value)
+}
+
+fn style_for_theme(theme: &Theme, role: &str) -> Style {
+    let colour_value = theme.tokens.role(role).unwrap_or("#bfbdb6");
+    Style::default().fg(colour(colour_value))
+}
+
+/// Format context usage without inventing a number before measurement.
+#[must_use]
+pub fn context_percent_label(context: &Value) -> String {
+    if let Some(percent) = context.get("percent").and_then(Value::as_u64) {
+        return format!("{percent}%");
+    }
+    String::from("?")
+}
+
+fn context_meter_role(context: &Value) -> &'static str {
+    match context.get("percent").and_then(Value::as_u64) {
+        Some(percent) if percent >= 90 => "danger",
+        Some(percent) if percent >= 70 => "warning",
+        Some(_) => "accent",
+        None => "faint",
+    }
+}
+
+fn draw_context_meter(
+    buffer: &mut CellBuffer,
+    x: usize,
+    y: usize,
+    width: usize,
+    theme: &Theme,
+    context: &Value,
+) {
+    if width == 0 {
+        return;
+    }
+    let segments = ((width + 1) / 2).max(1);
+    let percent = context.get("percent").and_then(Value::as_u64);
+    let filled = match percent {
+        Some(percent) if percent > 0 => {
+            let scaled = (percent.min(100) as usize * segments + 50) / 100;
+            scaled.clamp(1, segments)
+        }
+        _ => 0,
+    };
+    let filled_style = fg(theme, context_meter_role(context));
+    let empty_style = fg(theme, "border");
+    for index in 0..segments {
+        let col = x + index * 2;
+        if col >= x + width || col >= buffer.width() {
+            break;
+        }
+        if index < filled {
+            buffer.set(col, y, '▰', filled_style);
+        } else {
+            buffer.set(col, y, '▱', empty_style);
+        }
+    }
+}
+
+fn context_tokens_label(context: &Value) -> String {
+    match context.get("used").and_then(Value::as_u64) {
+        Some(used) => format!(
+            "{} / {} tokens",
+            thousands(used),
+            thousands(context.get("window").and_then(Value::as_u64).unwrap_or(0))
+        ),
+        None => String::from("not measured yet"),
+    }
+}
+
+pub fn style_theme(style: &str) -> &str {
+    match style {
+        "folio" => "paper",
+        "signal" => "signal",
+        "loom" => "ayu-dark",
+        "ansi-dark" | "terminal-native" => "monochrome",
+        other => other,
+    }
+}
+
+/// One semantic interactive region produced by the renderer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    pub id: String,
+    pub rect: Rect,
+}
+
+/// Renderer-produced map from cell coordinates to semantic region ids.
+#[derive(Debug, Clone, Default)]
+pub struct HitMap {
+    regions: Vec<Region>,
+}
+
+impl HitMap {
+    pub fn push(&mut self, id: impl Into<String>, rect: Rect) {
+        self.regions.push(Region {
+            id: id.into(),
+            rect,
+        });
+    }
+
+    #[must_use]
+    pub fn hit(&self, x: usize, y: usize) -> Option<&str> {
+        self.regions
+            .iter()
+            .rev()
+            .find(|region| {
+                x >= region.rect.x
+                    && x < region.rect.x + region.rect.w
+                    && y >= region.rect.y
+                    && y < region.rect.y + region.rect.h
+            })
+            .map(|region| region.id.as_str())
+    }
+
+    #[must_use]
+    pub fn regions(&self) -> &[Region] {
+        &self.regions
+    }
+}
+
+/// Saved conversation viewport state for one session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionViewport {
+    /// Whether the viewport follows the live edge.
+    pub follow_live: bool,
+    /// Top line while detached.
+    pub detached_top: Option<usize>,
+    /// Total line count when the viewport detached.
+    pub detached_baseline: usize,
+    /// Generic scroll offset retained with the session.
+    pub scroll: usize,
+}
+
+impl Default for SessionViewport {
+    fn default() -> Self {
+        Self {
+            follow_live: true,
+            detached_top: None,
+            detached_baseline: 0,
+            scroll: 0,
+        }
+    }
+}
+
+/// State of the in-TUI theme colour editor.
+#[derive(Debug, Clone)]
+pub struct ThemeEditorState {
+    pub theme: Theme,
+    pub original: String,
+    pub role_index: usize,
+    pub editing: bool,
+    pub input: String,
+    pub message: String,
+}
+
+/// Semantic token roles editable in the theme editor.
+pub const SEMANTIC_ROLE_NAMES: [&str; 16] = [
+    "bg",
+    "surface",
+    "text",
+    "muted",
+    "faint",
+    "accent",
+    "success",
+    "warning",
+    "danger",
+    "border",
+    "diff-add",
+    "diff-remove",
+    "selection",
+    "surface-raised",
+    "focus",
+    "link",
+];
+
+impl ThemeEditorState {
+    /// All editable role keys: semantic tokens then syntax roles.
+    #[must_use]
+    pub fn roles() -> Vec<String> {
+        let mut roles: Vec<String> = SEMANTIC_ROLE_NAMES
+            .iter()
+            .map(|r| (*r).to_owned())
+            .collect();
+        roles.extend(
+            automata_ui::SYNTAX_ROLE_NAMES
+                .iter()
+                .map(|r| format!("syntax.{r}")),
+        );
+        roles
+    }
+
+    #[must_use]
+    pub fn selected_role(&self) -> String {
+        let roles = Self::roles();
+        roles
+            .get(self.role_index.min(roles.len().saturating_sub(1)))
+            .cloned()
+            .unwrap_or_else(|| String::from("bg"))
+    }
+
+    #[must_use]
+    pub fn current_value(&self) -> String {
+        let role = self.selected_role();
+        if let Some(key) = role.strip_prefix("syntax.") {
+            let style = self.theme.syntax_style(key);
+            let mut attrs = String::new();
+            if style.bold {
+                attrs.push('B');
+            }
+            if style.italic {
+                attrs.push('I');
+            }
+            if style.underline {
+                attrs.push('U');
+            }
+            if style.dim {
+                attrs.push('D');
+            }
+            if style.reverse {
+                attrs.push('R');
+            }
+            format!("{} [{}]", style.fg, attrs)
+        } else {
+            self.theme
+                .tokens
+                .role(&role)
+                .unwrap_or("#000000")
+                .to_owned()
+        }
+    }
+
+    pub fn apply_input(&mut self) -> Result<(), String> {
+        let role = self.selected_role();
+        let trimmed = self.input.trim();
+        if let Some(key) = role.strip_prefix("syntax.") {
+            let mut parts = trimmed.split_whitespace();
+            let colour = parts
+                .next()
+                .ok_or_else(|| String::from("expected hex colour"))?;
+            automata_ui::colour::rgb_from_hex(colour)
+                .map_err(|error| format!("invalid colour: {error}"))?;
+            let flags = parts.next().unwrap_or("");
+            if flags.chars().any(|ch| !"BIUDRbiudr".contains(ch)) {
+                return Err(String::from("unknown attribute flag (use B I U D R)"));
+            }
+            let existing = self.theme.syntax_style(key);
+            self.theme.syntax_styles.insert(
+                key.to_owned(),
+                automata_ui::SyntaxStyle {
+                    fg: colour.to_owned(),
+                    bold: flags.contains('B') || flags.contains('b'),
+                    italic: flags.contains('I') || flags.contains('i'),
+                    underline: flags.contains('U') || flags.contains('u'),
+                    dim: flags.contains('D') || flags.contains('d'),
+                    reverse: flags.contains('R') || flags.contains('r'),
+                },
+            );
+            let _ = existing;
+        } else {
+            automata_ui::colour::rgb_from_hex(trimmed)
+                .map_err(|error| format!("invalid colour: {error}"))?;
+            let normal = role.replace('_', "-");
+            let tokens = &mut self.theme.tokens;
+            match normal.as_str() {
+                "bg" => tokens.bg = trimmed.to_owned(),
+                "surface" => tokens.surface = trimmed.to_owned(),
+                "text" => tokens.text = trimmed.to_owned(),
+                "muted" => tokens.muted = trimmed.to_owned(),
+                "faint" => tokens.faint = trimmed.to_owned(),
+                "accent" => tokens.accent = trimmed.to_owned(),
+                "success" => tokens.success = trimmed.to_owned(),
+                "warning" => tokens.warning = trimmed.to_owned(),
+                "danger" => tokens.danger = trimmed.to_owned(),
+                "border" => tokens.border = trimmed.to_owned(),
+                "diff-add" => tokens.diff_add = trimmed.to_owned(),
+                "diff-remove" => tokens.diff_remove = trimmed.to_owned(),
+                "selection" => tokens.selection = trimmed.to_owned(),
+                "surface-raised" => tokens.surface_raised = trimmed.to_owned(),
+                "focus" => tokens.focus = trimmed.to_owned(),
+                "link" => tokens.link = trimmed.to_owned(),
+                other => return Err(format!("unknown role {other}")),
+            }
+            // Editing semantic colours derives fresh syntax defaults unless
+            // the role was explicitly overridden in the draft.
+        }
+        Ok(())
+    }
+}
+
+pub type AttachmentMetadataMap = std::collections::BTreeMap<String, Value>;
+pub type SourceRowMap = std::cell::RefCell<Vec<(usize, Option<usize>, Option<(usize, usize)>)>>;
+
+/// Interaction state layered on top of a backend snapshot.
+#[derive(Debug, Clone)]
+pub struct ViewState {
+    /// Open modal: help, palette, artifact, permission, search, rename,
+    /// confirm_delete, plugin_control, or `panel:<id>` for a plugin panel
+    /// inspector.
+    pub modal: Option<String>,
+    /// Selected item inside a `panel:<id>` inspector overlay.
+    pub panel_selected: usize,
+    /// Composer draft.
+    pub draft: String,
+    /// Cursor position in draft characters.
+    pub cursor: usize,
+    /// Palette fuzzy-filter query.
+    pub palette_query: String,
+    /// Selected palette item index.
+    pub palette_selected: usize,
+    /// User sidebar toggle (combined with layout rules).
+    pub sidebar_visible: bool,
+    /// Transcript scrollback offset from the tail.
+    pub scroll: usize,
+    /// Whether the conversation viewport follows the live edge. Scrolling up
+    /// detaches it; jumping to current or scrolling back to the tail reattaches.
+    pub follow_live: bool,
+    /// Top line index of the detached conversation viewport. Keeping the top
+    /// line (rather than an offset from the tail) keeps the reader's place
+    /// when new output arrives below.
+    pub detached_top: Option<usize>,
+    /// Total flow lines when the viewport was detached, used to show when new
+    /// output has arrived since the reader left the live edge.
+    pub detached_baseline: usize,
+    /// Metrics written by the conversation renderer so input handling can
+    /// translate scrolling into anchored top-line positions.
+    pub(crate) conversation_metrics: std::cell::Cell<ConversationMetrics>,
+    /// In-app text selection over the rendered read-only surface. Starts at a
+    /// cell anchor and follows the pointer; copying is explicit or happens on
+    /// mouse release when copy-on-select is enabled.
+    pub selection: Option<TextSelection>,
+    /// Whether a completed mouse selection copies immediately.
+    pub copy_on_select: bool,
+    /// Delivery mode for prompts submitted while the session is busy.
+    pub queue_next_round: bool,
+    /// Prompt waiting for the cancelled run to settle before send-now dispatch.
+    pub pending_send_now: Option<String>,
+    /// Transient status such as a copy result, shown until the next action.
+    pub notice: Option<String>,
+    /// Selected entry in the rewind-conversation modal.
+    pub rewind_selected: usize,
+    /// Conversation revision captured when the rewind modal opened.
+    pub rewind_revision: Option<String>,
+    /// Whether the shared rewind modal is choosing a fork point rather than rewinding.
+    pub rewind_fork: bool,
+    /// Whether the rewind confirmation also restores the workspace Git checkpoint.
+    pub rewind_restore_workspace: bool,
+    /// Selected draft attachment in the attachment preview modal.
+    pub attachment_selected: usize,
+    /// Metadata returned by the daemon for attachment mention details.
+    pub attachment_metadata: AttachmentMetadataMap,
+    /// Lines shown by the cell-safe attachment preview modal.
+    pub attachment_preview: Vec<String>,
+    /// Local file path draft for the attach-file modal.
+    pub attach_path_draft: String,
+    /// Latest rendered conversation row to Markdown source byte-range map.
+    pub(crate) conversation_source_rows: SourceRowMap,
+    /// Markdown source texts indexed by the id carried on rendered rows.
+    pub(crate) conversation_sources: std::cell::RefCell<std::rc::Rc<Vec<String>>>,
+    /// Active content rectangle for text selection (excludes chrome/borders).
+    pub(crate) selection_clip: std::cell::Cell<Option<SelectionClip>>,
+    /// REPL cell indices whose output block is expanded. Empty means outputs
+    /// are hidden by default; the toggle button reveals one cell at a time.
+    pub repl_expanded: std::collections::BTreeSet<usize>,
+    /// Sidebar plugin panel ids collapsed by the operator.
+    pub collapsed_panels: std::collections::BTreeSet<String>,
+    /// Session id targeted by the rename modal; None means the active session.
+    pub rename_target: Option<String>,
+    /// Transcript index opened in the per-message action modal.
+    pub message_actions_index: Option<usize>,
+    /// Selected option in the per-message action modal.
+    pub message_actions_selected: usize,
+    /// Cache of rendered Markdown block flows keyed by content, width, theme
+    /// and style; completed blocks are reused across streaming frames while a
+    /// changed open block gets a new entry and replaces its content in place.
+    pub(crate) markdown_cache: std::cell::RefCell<std::collections::HashMap<u64, Vec<FlowLine>>>,
+    /// Session whose viewport is currently loaded in this ViewState.
+    pub active_session: Option<String>,
+    /// Saved viewport state per session id, across session switches.
+    pub session_viewports: std::collections::BTreeMap<String, SessionViewport>,
+    /// Active transcript search term.
+    pub search: Option<String>,
+    /// Selected search match index.
+    pub search_selected: usize,
+    /// Search input while the search modal is open.
+    pub search_query: String,
+    /// Rename input while the rename modal is open.
+    pub rename_draft: String,
+    /// Dismissible error banner.
+    pub error: Option<String>,
+    /// Kernel error/crash popup body and title.
+    pub kernel_popup: Option<String>,
+    pub kernel_popup_title: Option<String>,
+    /// Sessions manager modal query and selection.
+    pub sessions_query: String,
+    pub sessions_selected: usize,
+    /// Sessions modal input mode: list navigation vs filter editing.
+    pub sessions_filter_mode: bool,
+    /// Stable session id selected in the Sessions modal.
+    pub sessions_selected_id: Option<String>,
+    /// Session id armed by the first `d` in the Sessions modal.
+    pub sessions_delete_armed: Option<String>,
+    pub sessions_delete_armed_at: Option<std::time::Instant>,
+    /// Recently closed session tabs (id, previous index), newest last.
+    pub closed_session_tabs: Vec<(String, usize)>,
+    /// Marquee offset for overflowing session tab titles.
+    pub marquee_tick: usize,
+    /// Providers modal state.
+    pub provider_query: String,
+    pub provider_selected: usize,
+    pub provider_step: u8,
+    pub provider_id: String,
+    pub provider_base: String,
+    pub provider_key: String,
+    pub provider_models: Vec<String>,
+    pub provider_models_selected: usize,
+    /// New-session-elsewhere path draft.
+    pub new_workspace_draft: String,
+    /// Active layout style definition.
+    pub style_spec: StyleSpec,
+    /// Resolved custom/plugin theme colours, when selected.
+    pub theme_override: Option<Theme>,
+    /// Plugin-provided key/control hints for help and ergonomic surfaces.
+    pub plugin_hints: Vec<String>,
+    /// Plugin label for status/help surfaces.
+    pub plugin_label: Option<String>,
+    /// Monotonic snapshot generation supplied by the interactive loop. When
+    /// set, document renderers may cache work keyed by it; public/test callers
+    /// leave it unset so every render is fresh.
+    pub render_generation: Option<u64>,
+    /// Active main view.
+    pub tab: Tab,
+    /// Selected REPL cell index.
+    pub repl_selected: usize,
+    /// Whether the REPL detail shows raw JSON.
+    pub repl_raw: bool,
+    /// Selected context round index.
+    pub context_selected: usize,
+    /// Selected instruction fragment index.
+    pub instructions_selected: usize,
+    /// Selected symbol index.
+    pub symbols_selected: usize,
+    /// Selected subagent index.
+    pub subagents_selected: usize,
+    /// Whether the selected subagent trace is expanded.
+    pub subagent_trace: bool,
+    /// Show blocks whose injected context body is expanded. Empty means the
+    /// default collapsed state; keys are transcript show block ids.
+    pub expanded_shows: std::collections::BTreeSet<String>,
+    /// Saved scroll offset for each tab index.
+    pub tab_scroll: [usize; 7],
+    /// Style names shown in the plugin controls modal/palette fallback.
+    pub control_styles: Vec<String>,
+    /// Theme names shown in the plugin controls modal/palette fallback.
+    pub control_themes: Vec<String>,
+    /// Render the theme canvas with the terminal's default background.
+    pub transparent_background: bool,
+    /// Open picker: model, effort, agent, theme, skin, plugin_action.
+    pub picker: Option<String>,
+    /// Picker title, items, query and selection.
+    pub picker_title: String,
+    pub picker_items: Vec<String>,
+    pub picker_ids: Vec<String>,
+    pub picker_selected: usize,
+    pub picker_query: String,
+    pub picker_hint: String,
+    /// Theme active before opening a theme picker preview (for Esc).
+    pub theme_before_picker: Option<String>,
+    /// Open in-TUI theme editor.
+    pub theme_editor: Option<ThemeEditorState>,
+    /// Caret blink phase (false means hidden phase).
+    pub caret_on: bool,
+    /// Spinner animation frame; 0 renders the static first glyph.
+    pub spinner_frame: usize,
+    /// Seconds since the current streaming status began.
+    pub stream_elapsed: u64,
+    /// Hovered and pressed semantic region ids.
+    pub hovered: Option<String>,
+    pub pressed: Option<String>,
+    /// Plugin-provided commands surfaced in palette/help.
+    pub plugin_commands: Vec<(String, String)>,
+    /// Connect-provider modal state: provider id, masked key draft, key step.
+    pub connect_provider: String,
+    pub connect_key: String,
+    pub connect_key_step: bool,
+    /// Free-text draft for an open operator question.
+    pub ask_answer: String,
+    /// Selected option index for a closed-set operator question.
+    pub ask_selected: usize,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            modal: None,
+            panel_selected: 0,
+            draft: String::new(),
+            cursor: 0,
+            palette_query: String::new(),
+            palette_selected: 0,
+            sidebar_visible: true,
+            scroll: 0,
+            follow_live: true,
+            detached_top: None,
+            detached_baseline: 0,
+            conversation_metrics: std::cell::Cell::new(ConversationMetrics::default()),
+            selection: None,
+            copy_on_select: true,
+            queue_next_round: false,
+            pending_send_now: None,
+            notice: None,
+            rewind_selected: 0,
+            rewind_revision: None,
+            rewind_fork: false,
+            rewind_restore_workspace: false,
+            attachment_selected: 0,
+            attachment_metadata: std::collections::BTreeMap::new(),
+            attachment_preview: Vec::new(),
+            attach_path_draft: String::new(),
+            conversation_source_rows: std::cell::RefCell::new(Vec::new()),
+            conversation_sources: std::cell::RefCell::new(std::rc::Rc::new(Vec::new())),
+            selection_clip: std::cell::Cell::new(None),
+            repl_expanded: std::collections::BTreeSet::new(),
+            collapsed_panels: std::collections::BTreeSet::new(),
+            rename_target: None,
+            message_actions_index: None,
+            message_actions_selected: 0,
+            markdown_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            active_session: None,
+            session_viewports: std::collections::BTreeMap::new(),
+            search: None,
+            search_selected: 0,
+            search_query: String::new(),
+            rename_draft: String::new(),
+            error: None,
+            kernel_popup: None,
+            kernel_popup_title: None,
+            sessions_query: String::new(),
+            sessions_selected: 0,
+            sessions_filter_mode: false,
+            sessions_selected_id: None,
+            sessions_delete_armed: None,
+            sessions_delete_armed_at: None,
+            closed_session_tabs: Vec::new(),
+            marquee_tick: 0,
+            provider_query: String::new(),
+            provider_selected: 0,
+            provider_step: 0,
+            provider_id: String::new(),
+            provider_base: String::new(),
+            provider_key: String::new(),
+            provider_models: Vec::new(),
+            provider_models_selected: 0,
+            new_workspace_draft: String::new(),
+            style_spec: StyleSpec::builtin("loom").unwrap_or_default(),
+            theme_override: None,
+            plugin_hints: Vec::new(),
+            plugin_label: None,
+            render_generation: None,
+            tab: Tab::Conversation,
+            repl_selected: 0,
+            repl_raw: false,
+            context_selected: 0,
+            instructions_selected: 0,
+            symbols_selected: 0,
+            subagents_selected: 0,
+            subagent_trace: false,
+            expanded_shows: std::collections::BTreeSet::new(),
+            tab_scroll: [0; 7],
+            control_styles: Vec::new(),
+            control_themes: Vec::new(),
+            transparent_background: false,
+            picker: None,
+            picker_title: String::new(),
+            picker_items: Vec::new(),
+            picker_ids: Vec::new(),
+            picker_selected: 0,
+            picker_query: String::new(),
+            picker_hint: String::new(),
+            theme_before_picker: None,
+            theme_editor: None,
+            caret_on: true,
+            spinner_frame: 0,
+            stream_elapsed: 0,
+            hovered: None,
+            pressed: None,
+            plugin_commands: Vec::new(),
+            connect_provider: String::new(),
+            connect_key: String::new(),
+            connect_key_step: false,
+            ask_answer: String::new(),
+            ask_selected: 0,
+        }
+    }
+}
+
+impl ViewState {
+    /// Shared source-range selection model covering the rendered rows touched
+    /// by a cell selection, independent of those rows' wrap geometry.
+    #[must_use]
+    pub fn source_selection_for_selection(
+        &self,
+        selection: TextSelection,
+    ) -> Option<automata_ui::selection::SourceSelection> {
+        let (start, end) = selection.normalized();
+        let rows = self.conversation_source_rows.borrow();
+        let mut result: Option<(usize, usize)> = None;
+        for (row, _block, range) in rows.iter() {
+            if *row < start.y || *row > end.y {
+                continue;
+            }
+            if let Some((from, to)) = range {
+                result = Some(match result {
+                    Some((old_from, old_to)) => (old_from.min(*from), old_to.max(*to)),
+                    None => (*from, *to),
+                });
+            }
+        }
+        result.map(|(from, to)| automata_ui::selection::SourceSelection::new(from, to))
+    }
+
+    /// Source byte range covering the rendered rows touched by a selection.
+    #[must_use]
+    pub fn source_range_for_selection(&self, selection: TextSelection) -> Option<(usize, usize)> {
+        self.source_selection_for_selection(selection)
+            .map(automata_ui::selection::SourceSelection::normalized)
+    }
+
+    /// Source byte range for one rendered cell, when the row came from a
+    /// Markdown source range.
+    #[must_use]
+    pub fn source_range_at_cell(&self, point: TextPoint) -> Option<(usize, usize)> {
+        self.conversation_source_rows
+            .borrow()
+            .iter()
+            .find(|(row, _, _)| *row == point.y)
+            .and_then(|(_, _, range)| *range)
+    }
+
+    /// Markdown source covering the rendered rows touched by a selection.
+    ///
+    /// Rows from one Markdown block are merged into a single slice so a
+    /// selection across wrapped lines does not repeat the block; separate
+    /// blocks are joined with a blank line, which is valid Markdown and keeps
+    /// the copy pasteable into the composer or another session.
+    #[must_use]
+    pub fn selected_markdown(&self, selection: TextSelection) -> Option<String> {
+        let (start, end) = selection.normalized();
+        let rows = self.conversation_source_rows.borrow();
+        let sources = self.conversation_sources.borrow();
+        let mut chunks: Vec<String> = Vec::new();
+        let mut current: Option<(usize, (usize, usize))> = None;
+        for (row, block, range) in rows.iter() {
+            if *row < start.y || *row > end.y {
+                continue;
+            }
+            let (Some(block), Some((from, to))) = (block, range) else {
+                continue;
+            };
+            if let Some((active, (old_from, old_to))) = current.as_mut()
+                && *active == *block
+            {
+                *old_from = (*old_from).min(*from);
+                *old_to = (*old_to).max(*to);
+                continue;
+            }
+            if let Some((active, (from, to))) = current.take() {
+                if let Some(source) = sources.get(active)
+                    && let Some(slice) = source.get(from..to)
+                {
+                    chunks.push(slice.trim().to_owned());
+                }
+            }
+            current = Some((*block, (*from, *to)));
+        }
+        if let Some((active, (from, to))) = current
+            && let Some(source) = sources.get(active)
+            && let Some(slice) = source.get(from..to)
+        {
+            chunks.push(slice.trim().to_owned());
+        }
+        if chunks.is_empty() {
+            None
+        } else {
+            Some(chunks.join(
+                "
+
+",
+            ))
+        }
+    }
+
+    /// Selected slice in a source document through the shared source-range model.
+    #[must_use]
+    pub fn selected_source_text<'a>(
+        &self,
+        selection: TextSelection,
+        source: &'a str,
+    ) -> Option<&'a str> {
+        self.source_selection_for_selection(selection)?
+            .selected(source)
+    }
+
+    /// Save the active session viewport and load the next session's saved
+    /// viewport (or a fresh live-edge viewport for a new session). Returns
+    /// whether the active session changed.
+    pub fn sync_active_session(&mut self, session: Option<&str>) -> bool {
+        if self.active_session.as_deref() == session {
+            return false;
+        }
+        if let Some(previous) = self.active_session.take() {
+            self.session_viewports.insert(
+                previous,
+                SessionViewport {
+                    follow_live: self.follow_live,
+                    detached_top: self.detached_top,
+                    detached_baseline: self.detached_baseline,
+                    scroll: self.scroll,
+                },
+            );
+        }
+        self.active_session = session.map(str::to_owned);
+        if let Some(saved) = session.and_then(|id| self.session_viewports.get(id)) {
+            self.follow_live = saved.follow_live;
+            self.detached_top = saved.detached_top;
+            self.detached_baseline = saved.detached_baseline;
+            self.scroll = saved.scroll;
+        } else {
+            self.follow_live = true;
+            self.detached_top = None;
+            self.detached_baseline = 0;
+            self.scroll = 0;
+        }
+        true
+    }
+
+    /// Return the conversation viewport to the live edge and resume following.
+    pub fn jump_to_current(&mut self) {
+        self.scroll = 0;
+        self.follow_live = true;
+        self.detached_top = None;
+        self.detached_baseline = 0;
+    }
+
+    /// Whether the conversation is detached from the live edge.
+    #[must_use]
+    pub fn conversation_detached(&self) -> bool {
+        !self.follow_live
+    }
+
+    /// Freeze the viewport at its current top line while a text selection is
+    /// active, so streaming output cannot slide the selected text out from
+    /// under the pointer or keyboard caret.
+    pub fn suspend_auto_follow_for_selection(&mut self) {
+        if !self.follow_live {
+            return;
+        }
+        let metrics = self.conversation_metrics.get();
+        if metrics.content_height == 0 || metrics.search_active {
+            return;
+        }
+        let max_top = metrics.total_lines.saturating_sub(metrics.content_height);
+        self.follow_live = false;
+        self.detached_top = Some(max_top);
+        self.detached_baseline = metrics.total_lines;
+        self.scroll = 0;
+    }
+
+    /// Shift the conversation viewport by rendered lines. Positive values move
+    /// towards newer content, negative values move towards older content.
+    pub fn scroll_conversation(&mut self, delta: isize) {
+        let metrics = self.conversation_metrics.get();
+        if metrics.search_active || metrics.content_height == 0 {
+            if delta >= 0 {
+                self.scroll = self.scroll.saturating_sub(delta.unsigned_abs());
+            } else {
+                self.scroll = self.scroll.saturating_add(delta.unsigned_abs());
+            }
+            self.follow_live = self.scroll == 0;
+            self.detached_top = None;
+            self.detached_baseline = 0;
+            return;
+        }
+        let max_top = metrics.total_lines.saturating_sub(metrics.content_height);
+        let was_following = self.follow_live;
+        let mut top = if was_following {
+            max_top
+        } else {
+            self.detached_top.unwrap_or(max_top).min(max_top)
+        };
+        if delta >= 0 {
+            top = top.saturating_add(delta.unsigned_abs()).min(max_top);
+        } else {
+            top = top.saturating_sub(delta.unsigned_abs());
+        }
+        if top >= max_top {
+            self.jump_to_current();
+            return;
+        }
+        if was_following {
+            self.detached_baseline = metrics.total_lines;
+        }
+        self.follow_live = false;
+        self.detached_top = Some(top);
+        self.scroll = max_top.saturating_sub(top);
+    }
+
+    /// Switch the active view while preserving per-tab scroll offsets.
+    pub fn switch_tab(&mut self, tab: Tab) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab_scroll[self.tab.index()] = self.scroll;
+        self.tab = tab;
+        self.scroll = self.tab_scroll[tab.index()];
+        self.repl_raw = false;
+        self.subagent_trace = false;
+        self.search = None;
+        self.search_selected = 0;
+    }
+
+    /// Build a view state carrying only a modal name.
+    #[must_use]
+    pub fn with_modal(modal: Option<&str>) -> Self {
+        Self {
+            modal: modal.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+}
+
+/// One command palette entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteItem {
+    pub id: String,
+    pub label: String,
+}
+
+fn permission_provenance_lines(block: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (label, key) in [
+        ("requesting", "requesting"),
+        ("need", "need"),
+        ("pattern", "pattern"),
+        ("consequence", "consequence"),
+        ("winning rule", "winning_rule"),
+        ("default", "default"),
+    ] {
+        let value = text(block, key);
+        if !value.is_empty() {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    if let Some(layers) = block.get("source_layers").and_then(Value::as_array) {
+        let joined = layers
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !joined.is_empty() {
+            lines.push(format!("source: {joined}"));
+        }
+    }
+    if let Some(rules) = block.get("considered_rules").and_then(Value::as_array) {
+        let joined = rules
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !joined.is_empty() {
+            lines.push(format!("considered: {joined}"));
+        }
+    }
+    lines
+}
+
+fn pending_permission(snapshot: &Value) -> bool {
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                text(block, "type") == "permission" && text(block, "state") == "pending"
+            })
+        })
+}
+
+/// Format milliseconds as a compact seconds string without float precision loss.
+#[must_use]
+pub fn format_duration_ms(duration: u64) -> String {
+    format!("{}.{}s", duration / 1000, (duration % 1000) / 100)
+}
+
+/// Attachment mentions present in the composer draft as (id, display name).
+#[must_use]
+pub fn draft_attachments(draft: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = draft;
+    while let Some(start) = rest.find("@attachment:") {
+        let after = &rest[start + "@attachment:".len()..];
+        let id_len: usize = after
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .map(char::len_utf8)
+            .sum();
+        if id_len != 64 {
+            rest = after;
+            continue;
+        }
+        let id = &after[..id_len];
+        let tail = &after[id_len..];
+        let name = tail
+            .strip_prefix(" (")
+            .and_then(|tail| tail.find(')').map(|close| tail[..close].to_owned()))
+            .unwrap_or_else(|| id[..8].to_owned());
+        out.push((id.to_owned(), name));
+        rest = &after[id_len..];
+    }
+    out
+}
+
+/// Messages that can be the target of a conversation rewind. Only complete
+/// message boundaries are listed; tool cells and permission blocks stay out.
+#[must_use]
+pub fn rewind_targets(snapshot: &Value) -> Vec<(usize, String)> {
+    automata_ui::projection::rewind_targets(snapshot)
+}
+
+fn palette_items_with_transparency(
+    snapshot: &Value,
+    transparent_background: bool,
+) -> Vec<PaletteItem> {
+    let mut items = vec![
+        PaletteItem {
+            id: String::from("new_session"),
+            label: String::from("New session"),
+        },
+        PaletteItem {
+            id: String::from("toggle_sidebar"),
+            label: String::from("Toggle sidebar"),
+        },
+        PaletteItem {
+            id: String::from("toggle_transparent_background"),
+            label: format!(
+                "Background: transparent background ({})",
+                if transparent_background { "on" } else { "off" }
+            ),
+        },
+        PaletteItem {
+            id: String::from("next_session"),
+            label: String::from("Next session"),
+        },
+        PaletteItem {
+            id: String::from("prev_session"),
+            label: String::from("Previous session"),
+        },
+        PaletteItem {
+            id: String::from("style_cycle"),
+            label: String::from("Skin: cycle layout"),
+        },
+        PaletteItem {
+            id: String::from("sessions_menu"),
+            label: String::from("Sessions: manage sessions (find, new, delete)"),
+        },
+        PaletteItem {
+            id: String::from("theme_menu"),
+            label: String::from("Theme: choose theme (grouped)"),
+        },
+        PaletteItem {
+            id: String::from("style_menu"),
+            label: String::from("Style: choose style (grouped)"),
+        },
+        PaletteItem {
+            id: String::from("providers_menu"),
+            label: String::from("Providers: connect or add provider"),
+        },
+        PaletteItem {
+            id: String::from("new_session_path"),
+            label: String::from("New session in another workspace…"),
+        },
+        PaletteItem {
+            id: String::from("theme_picker"),
+            label: String::from("Theme: open picker"),
+        },
+        PaletteItem {
+            id: String::from("skin_picker"),
+            label: String::from("Skin: open picker"),
+        },
+        PaletteItem {
+            id: String::from("effort_picker"),
+            label: String::from("Effort: choose level"),
+        },
+        PaletteItem {
+            id: String::from("model_picker"),
+            label: String::from("Model: choose configured model"),
+        },
+        PaletteItem {
+            id: String::from("agent_cycle"),
+            label: String::from("Agent: cycle Plan/Build"),
+        },
+        PaletteItem {
+            id: String::from("edit_theme"),
+            label: String::from("Theme: edit colours"),
+        },
+        PaletteItem {
+            id: String::from("connect_provider"),
+            label: String::from("Provider: connect credential"),
+        },
+        PaletteItem {
+            id: String::from("stop"),
+            label: String::from("Stop current run"),
+        },
+        PaletteItem {
+            id: String::from("send_now"),
+            label: String::from("Submit: stop active run and send draft now"),
+        },
+        PaletteItem {
+            id: String::from("search"),
+            label: String::from("Search transcript"),
+        },
+        PaletteItem {
+            id: String::from("jump_current"),
+            label: String::from("Jump to current message"),
+        },
+        PaletteItem {
+            id: String::from("queue_toggle_mode"),
+            label: String::from("Queue: toggle delivery mode (next turn / next model round)"),
+        },
+        PaletteItem {
+            id: String::from("queue_take_next"),
+            label: String::from("Queue: take next queued prompt back"),
+        },
+        PaletteItem {
+            id: String::from("queue_resume"),
+            label: String::from("Queue: resume paused queue"),
+        },
+        PaletteItem {
+            id: String::from("queue_clear"),
+            label: String::from("Queue: clear queued prompts"),
+        },
+        PaletteItem {
+            id: String::from("toggle_copy_on_select"),
+            label: String::from("Selection: toggle copy on select"),
+        },
+        PaletteItem {
+            id: String::from("clear_selection"),
+            label: String::from("Selection: clear"),
+        },
+        PaletteItem {
+            id: String::from("select_all_visible"),
+            label: String::from("Selection: select all visible text"),
+        },
+        PaletteItem {
+            id: String::from("rewind_conversation"),
+            label: String::from("Rewind conversation to a message…"),
+        },
+        PaletteItem {
+            id: String::from("rewind_conversation_workspace"),
+            label: String::from("Rewind conversation and restore workspace…"),
+        },
+        PaletteItem {
+            id: String::from("undo_rewind"),
+            label: String::from("Rewind: undo last rewind"),
+        },
+        PaletteItem {
+            id: String::from("fork_conversation"),
+            label: String::from("Session: fork from a message…"),
+        },
+        PaletteItem {
+            id: String::from("attachments_remove_last"),
+            label: String::from("Attachments: remove last mention"),
+        },
+        PaletteItem {
+            id: String::from("attachments_clear"),
+            label: String::from("Attachments: clear mentions"),
+        },
+        PaletteItem {
+            id: String::from("attachments_list"),
+            label: String::from("Attachments: list session uploads"),
+        },
+        PaletteItem {
+            id: String::from("attachments_details"),
+            label: String::from("Attachments: show last mention details"),
+        },
+        PaletteItem {
+            id: String::from("attachments_manage"),
+            label: String::from("Attachments: preview or remove draft attachments"),
+        },
+        PaletteItem {
+            id: String::from("attachments_attach_path"),
+            label: String::from("Attachments: attach local file path…"),
+        },
+        PaletteItem {
+            id: String::from("attachments_attach_clipboard"),
+            label: String::from("Attachments: attach clipboard media or files"),
+        },
+        PaletteItem {
+            id: String::from("copy_last_source"),
+            label: String::from("Copy: last assistant Markdown source"),
+        },
+        PaletteItem {
+            id: String::from("copy_last_code_block"),
+            label: String::from("Copy: last fenced code block source"),
+        },
+        PaletteItem {
+            id: String::from("help"),
+            label: String::from("Keyboard shortcuts"),
+        },
+        PaletteItem {
+            id: String::from("rename_session"),
+            label: String::from("Rename session"),
+        },
+        PaletteItem {
+            id: String::from("delete_session"),
+            label: String::from("Delete session"),
+        },
+        PaletteItem {
+            id: String::from("close_session_tab"),
+            label: String::from("Close session tab"),
+        },
+        PaletteItem {
+            id: String::from("reopen_session_tab"),
+            label: String::from("Reopen closed session tab"),
+        },
+        PaletteItem {
+            id: String::from("plugin_control"),
+            label: String::from("Plugin controls"),
+        },
+        PaletteItem {
+            id: String::from("tab_next"),
+            label: String::from("Next tab"),
+        },
+        PaletteItem {
+            id: String::from("tab_prev"),
+            label: String::from("Previous tab"),
+        },
+    ];
+    for tab in Tab::ALL {
+        items.push(PaletteItem {
+            id: format!("tab:{}", tab.label().to_lowercase().replace(' ', "_")),
+            label: format!("Go to tab: {}", tab.label()),
+        });
+    }
+    if pending_permission(snapshot) {
+        items.insert(
+            8,
+            PaletteItem {
+                id: String::from("permission_modal"),
+                label: String::from("Permission requests"),
+            },
+        );
+        items.insert(
+            9,
+            PaletteItem {
+                id: String::from("approve_permission"),
+                label: String::from("Approve pending permission"),
+            },
+        );
+        items.insert(
+            10,
+            PaletteItem {
+                id: String::from("deny_permission"),
+                label: String::from("Deny pending permission"),
+            },
+        );
+    }
+    let context_entries = show_context_entries(snapshot);
+    if !context_entries.is_empty() {
+        items.push(PaletteItem {
+            id: String::from("show:toggle_all"),
+            label: String::from("Toggle all context entries"),
+        });
+        for (id, label) in context_entries {
+            items.push(PaletteItem {
+                id: format!("show:toggle:{id}"),
+                label: format!("Toggle context entry: {label}"),
+            });
+        }
+    }
+    let mut style_names = std::collections::BTreeSet::new();
+    let mut theme_names = std::collections::BTreeSet::new();
+    if let Some(control) = snapshot.get("plugin_control") {
+        if let Some(styles) = control.get("styles").and_then(Value::as_array) {
+            for style in styles {
+                if let Some(name) = style.get("name").and_then(Value::as_str) {
+                    let label = style.get("label").and_then(Value::as_str).unwrap_or(name);
+                    style_names.insert(name.to_owned());
+                    items.push(PaletteItem {
+                        id: format!("plugin_style:{name}"),
+                        label: format!("Plugin style: {label}"),
+                    });
+                }
+            }
+        }
+        if let Some(themes) = control.get("themes").and_then(Value::as_array) {
+            for theme in themes {
+                if let Some(name) = theme.get("name").and_then(Value::as_str) {
+                    let label = theme.get("label").and_then(Value::as_str).unwrap_or(name);
+                    theme_names.insert(name.to_owned());
+                    items.push(PaletteItem {
+                        id: format!("plugin_theme:{name}"),
+                        label: format!("Plugin theme: {label}"),
+                    });
+                }
+            }
+        }
+        if let Some(bindings) = control.get("keybindings").and_then(Value::as_array) {
+            for binding in bindings {
+                let Some(id) = binding.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let label = binding.get("label").and_then(Value::as_str).unwrap_or(id);
+                let keys = binding
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(|keys| {
+                        keys.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                items.push(PaletteItem {
+                    id: format!("plugin_action:{id}"),
+                    label: format!("Plugin: {label} [{keys}]"),
+                });
+            }
+        }
+    }
+    // Built-in presets stay selectable even without a plugin control document
+    // or when a plugin only contributes extra definitions.
+    for (name, label) in BUILTIN_PRESET_STYLES {
+        if !style_names.contains(name) {
+            items.push(PaletteItem {
+                id: format!("plugin_style:{name}"),
+                label: format!("Plugin style: {label}"),
+            });
+        }
+        if !theme_names.contains(name) {
+            items.push(PaletteItem {
+                id: format!("plugin_theme:{name}"),
+                label: format!("Plugin theme: {label}"),
+            });
+        }
+    }
+    items
+}
+
+fn fuzzy_match(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let mut wanted = needle.chars().flat_map(char::to_lowercase);
+    let mut current = wanted.next();
+    for ch in haystack.chars().flat_map(char::to_lowercase) {
+        if Some(ch) == current {
+            current = wanted.next();
+            if current.is_none() {
+                return true;
+            }
+        }
+    }
+    current.is_none()
+}
+
+/// Commands offered by the palette for a snapshot.
+#[must_use]
+pub fn palette_items(snapshot: &Value) -> Vec<PaletteItem> {
+    palette_items_with_transparency(snapshot, false)
+}
+
+/// Commands offered by the palette, reflecting view state such as transparency.
+#[must_use]
+pub fn palette_items_for_view(snapshot: &Value, view: &ViewState) -> Vec<PaletteItem> {
+    palette_items_with_transparency(snapshot, view.transparent_background)
+}
+
+fn filter_palette(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
+    items
+        .into_iter()
+        .filter(|item| fuzzy_match(&item.label, query) || fuzzy_match(&item.id, query))
+        .collect()
+}
+
+/// Palette commands matching a fuzzy query, in display order.
+#[must_use]
+pub fn filtered_palette(snapshot: &Value, query: &str) -> Vec<PaletteItem> {
+    filter_palette(palette_items(snapshot), query)
+}
+
+/// Palette commands matching a fuzzy query with view state reflected.
+#[must_use]
+pub fn filtered_palette_for_view(
+    snapshot: &Value,
+    query: &str,
+    view: &ViewState,
+) -> Vec<PaletteItem> {
+    filter_palette(palette_items_for_view(snapshot, view), query)
+}
+
+/// Find ASCII tokens in a rendered buffer (for mouse hit testing).
+#[must_use]
+pub fn buffer_token_positions(buffer: &CellBuffer, token: &str) -> Vec<(usize, usize)> {
+    let mut positions = Vec::new();
+    for y in 0..buffer.height() {
+        let row = buffer.row_text(y);
+        if let Some(byte_index) = row.find(token) {
+            let col = row[..byte_index].chars().count();
+            positions.push((col, y));
+        }
+    }
+    positions
+}
+
+/// Render a snapshot value into a plain cell buffer using the selected style.
+#[must_use]
+pub fn render_snapshot(snapshot: &Value, width: usize, height: usize, style: &str) -> CellBuffer {
+    render_snapshot_themed(snapshot, width, height, style, style_theme(style), None)
+}
+
+/// Render a snapshot with an explicit theme and optional modal overlay.
+#[must_use]
+pub fn render_snapshot_themed(
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    style: &str,
+    theme: &str,
+    modal: Option<&str>,
+) -> CellBuffer {
+    let mut view = ViewState::with_modal(modal);
+    view.style_spec = crate::style::StyleCatalog::bundled()
+        .get(style)
+        .cloned()
+        .unwrap_or_default();
+    render_snapshot_view(snapshot, width, height, style, theme, &view)
+}
+
+/// Render a snapshot plus full interactive view state.
+#[must_use]
+pub fn render_snapshot_view(
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    style: &str,
+    theme: &str,
+    view: &ViewState,
+) -> CellBuffer {
+    let owned;
+    let resolved = if let Some(theme) = &view.theme_override {
+        theme
+    } else {
+        let catalog = ThemeCatalog::bundled();
+        owned = catalog.get(theme).cloned().unwrap_or_else(|_| {
+            catalog.get("ayu-dark").cloned().unwrap_or_else(|_| {
+                catalog
+                    .themes()
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| unreachable!())
+            })
+        });
+        &owned
+    };
+    let mut regions = HitMap::default();
+    let mut buffer =
+        render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
+    draw_modal(
+        &mut buffer,
+        snapshot,
+        width,
+        height,
+        resolved,
+        view,
+        &mut regions,
+    );
+    buffer
+}
+
+/// Render a snapshot and view state, returning the cell buffer and the
+/// renderer's semantic hit map for pointer input.
+#[must_use]
+pub fn render_snapshot_view_frame(
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    style: &str,
+    theme: &str,
+    view: &ViewState,
+) -> (CellBuffer, HitMap) {
+    let owned;
+    let resolved = if let Some(theme) = &view.theme_override {
+        theme
+    } else {
+        let catalog = ThemeCatalog::bundled();
+        owned = catalog.get(theme).cloned().unwrap_or_else(|_| {
+            catalog.get("ayu-dark").cloned().unwrap_or_else(|_| {
+                catalog
+                    .themes()
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| unreachable!())
+            })
+        });
+        &owned
+    };
+    let mut regions = HitMap::default();
+    let mut buffer =
+        render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
+    draw_modal(
+        &mut buffer,
+        snapshot,
+        width,
+        height,
+        resolved,
+        view,
+        &mut regions,
+    );
+    if let Some(selection) = view.selection {
+        apply_selection_highlight(&mut buffer, selection, &resolved, view.selection_clip.get());
+    }
+    (buffer, regions)
+}
+
+#[derive(Debug, Clone)]
+struct Meta {
+    title: String,
+    model: String,
+    effort: String,
+    agent: String,
+    branch: String,
+    workspace: String,
+    session_id: String,
+    status_label: String,
+    status_role: &'static str,
+}
+
+fn snapshot_meta(snapshot: &Value) -> Meta {
+    let session = snapshot.get("session").unwrap_or(&Value::Null);
+    let status = text(snapshot, "status");
+    let paused = snapshot
+        .get("paused")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let status_label = if paused {
+        "Paused"
+    } else {
+        match status {
+            "streaming" => "Streaming",
+            "permission" => "Permission",
+            "idle" => "Idle",
+            "stopped" => "Stopped",
+            "error" => "Fail",
+            _ => "Complete",
+        }
+    };
+    let status_role = if paused {
+        "warning"
+    } else {
+        match status {
+            "streaming" => "accent",
+            "permission" => "warning",
+            "error" | "stopped" => "danger",
+            "idle" => "muted",
+            _ => "success",
+        }
+    };
+    let title = text(session, "title");
+    let model = text(session, "model");
+    let agent_raw = text(session, "agent");
+    let agent = match agent_raw {
+        "implementer" | "" => "build",
+        other => other,
+    };
+    let effort = snapshot
+        .get("effort")
+        .and_then(|effort| effort.get("level"))
+        .and_then(Value::as_str)
+        .filter(|level| !level.is_empty() && *level != "default")
+        .or_else(|| session.get("effort").and_then(Value::as_str))
+        .unwrap_or("default");
+    Meta {
+        title: if title.is_empty() {
+            String::from("New session")
+        } else {
+            title.to_owned()
+        },
+        model: if model.is_empty() {
+            String::from("default")
+        } else {
+            model.to_owned()
+        },
+        effort: effort.to_owned(),
+        agent: agent.to_owned(),
+        branch: text(session, "branch").to_owned(),
+        workspace: snapshot
+            .get("workspace")
+            .and_then(|workspace| workspace.get("name").or(Some(workspace)))
+            .and_then(Value::as_str)
+            .unwrap_or("automata-workspace")
+            .to_owned(),
+        session_id: text(session, "id").to_owned(),
+        status_label: status_label.to_owned(),
+        status_role,
+    }
+}
+
+struct Layout {
+    content_y: usize,
+    rail: bool,
+    rail_w: usize,
+    sidebar: bool,
+    sidebar_w: usize,
+    inspector: bool,
+    inspector_x: usize,
+    inspector_w: usize,
+    col_x: usize,
+    col_w: usize,
+}
+
+fn compute_layout(spec: &StyleSpec, view: &ViewState, width: usize) -> Layout {
+    let rail = spec.navigation == Navigation::LeftRail
+        && spec.sidebar
+        && spec.sidebar_style == SidebarStyle::Rail
+        && view.sidebar_visible
+        && width >= spec.sidebar_min_width;
+    let narrow_rail = spec.navigation == Navigation::LeftRail && !rail;
+    // One row below the header holds this workspace's open session tabs.
+    let content_y = (if narrow_rail { 3 } else { spec.header_height() }) + 1;
+    let inspector = rail && spec.inspector && width >= 118;
+    let inspector_w = if inspector {
+        spec.inspector_width
+            .min(width.saturating_sub(spec.sidebar_width + 40))
+    } else {
+        0
+    };
+    let inspector = inspector && inspector_w >= 20;
+    let inspector_x = width.saturating_sub(inspector_w);
+    let rail_w = if rail { spec.sidebar_width } else { 0 };
+    let sidebar = !rail
+        && spec.sidebar
+        && spec.sidebar_style != SidebarStyle::None
+        && view.sidebar_visible
+        && width >= spec.sidebar_min_width;
+    let sidebar_w = if sidebar { spec.sidebar_width } else { 0 };
+    let (center_x, center_w) = if rail {
+        (
+            rail_w,
+            width
+                .saturating_sub(rail_w)
+                .saturating_sub(if inspector { inspector_w } else { 0 }),
+        )
+    } else if sidebar {
+        (sidebar_w + 1, width.saturating_sub(sidebar_w + 1))
+    } else {
+        (0, width)
+    };
+    let (col_x, col_w) = if spec.content_width > 0 {
+        let max_col = center_w.saturating_sub(2);
+        let col_w = spec.content_width.min(max_col).max(30.min(center_w));
+        (center_x + center_w.saturating_sub(col_w) / 2, col_w)
+    } else if rail {
+        (center_x + 1, center_w.saturating_sub(2).max(1))
+    } else {
+        (center_x + 1, center_w.saturating_sub(2).max(1))
+    };
+    Layout {
+        content_y,
+        rail,
+        rail_w,
+        sidebar,
+        sidebar_w,
+        inspector,
+        inspector_x,
+        inspector_w,
+        col_x,
+        col_w,
+    }
+}
+
+/// Main content rectangle for a non-conversation view, mirroring the frame layout.
+#[must_use]
+pub fn content_area(spec: &StyleSpec, view: &ViewState, width: usize, height: usize) -> Rect {
+    let layout = compute_layout(spec, view, width);
+    let content_h = height.saturating_sub(layout.content_y).saturating_sub(1);
+    Rect::new(layout.col_x, layout.content_y, layout.col_w, content_h)
+}
+
+fn style_theme_role(theme: &Theme, role: &str) -> Style {
+    fg(theme, role)
+}
+
+fn status_style(theme: &Theme, meta: &Meta) -> Style {
+    style_theme_role(theme, meta.status_role).bold()
+}
+
+fn tab_hint(spec: &StyleSpec) -> &'static str {
+    match spec.tabs {
+        TabStyle::Numbered => "Alt-1..7 view  Ctrl-P cmd",
+        TabStyle::Underline => "Alt-1..7 switch view  Ctrl-B sessions",
+        _ => "Alt-1..7 switch tab  Ctrl-P commands",
+    }
+}
+
+fn render_top_tabs(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    y: usize,
+    width: usize,
+    regions: &mut HitMap,
+) -> (usize, usize) {
+    if spec.tabs == TabStyle::Rail {
+        return (0, 0);
+    }
+    let row_style = match spec.tabs {
+        TabStyle::Numbered => {
+            widget_surface(theme, view.transparent_background, "surface", "muted")
+        }
+        _ => widget_surface(theme, view.transparent_background, "bg", "muted"),
+    };
+    fill(buffer, Rect::new(0, y, width, 1), row_style);
+    let hint = tab_hint(spec);
+    let hint_w = text_width(hint);
+    let gap = match spec.tabs {
+        TabStyle::Numbered => 0usize,
+        TabStyle::Underline => 2usize,
+        _ => 1usize,
+    };
+    let label_for = |tab: Tab, count: Option<usize>| -> String {
+        match spec.tabs {
+            TabStyle::Numbered => match count {
+                Some(count) => format!(" {} {} {} ", tab.index() + 1, tab.upper(), count),
+                None => format!(" {} {} ", tab.index() + 1, tab.upper()),
+            },
+            TabStyle::Pills => match count {
+                Some(count) => format!(" {} {} ", tab.label(), count),
+                None => format!(" {} ", tab.label()),
+            },
+            _ => match count {
+                Some(count) => format!("{} {count}", tab.label()),
+                None => tab.label().to_owned(),
+            },
+        }
+    };
+    let mut tabs_total = if spec.tabs == TabStyle::Numbered {
+        0usize
+    } else {
+        1usize
+    };
+    for tab in Tab::ALL {
+        tabs_total += text_width(&label_for(tab, tab.count(snapshot))) + gap;
+    }
+    let hint_start = if width > tabs_total + hint_w + 4 {
+        width.saturating_sub(hint_w + 2)
+    } else {
+        width
+    };
+    if hint_start < width {
+        write_ellipsis(
+            buffer,
+            hint_start,
+            y,
+            hint,
+            width - hint_start,
+            fg(theme, "faint"),
+        );
+    }
+    let mut x = if spec.tabs == TabStyle::Numbered {
+        0usize
+    } else {
+        1usize
+    };
+    let available = hint_start.saturating_sub(1);
+    let mut active_span = (0usize, 0usize);
+    for tab in Tab::ALL {
+        let count = tab.count(snapshot);
+        let active = view.tab == tab;
+        let label = label_for(tab, count);
+        let needed = text_width(&label) + gap;
+        if x + needed > available {
+            if x < available {
+                write(buffer, x, y, "…", available - x, fg(theme, "faint"));
+            }
+            break;
+        }
+        let start = x;
+        let total = text_width(&label);
+        match spec.tabs {
+            TabStyle::Numbered => {
+                let (style, count_style) = if active {
+                    (
+                        solid(theme, "accent", "bg").bold(),
+                        solid(theme, "accent", "bg").bold(),
+                    )
+                } else {
+                    (fg(theme, "muted"), fg(theme, "warning").bold())
+                };
+                if let Some(count) = count {
+                    let base = format!(" {} {}", tab.index() + 1, tab.upper());
+                    write(buffer, x, y, &base, available - x, style);
+                    let off = text_width(&base);
+                    write(
+                        buffer,
+                        x + off,
+                        y,
+                        &format!(" {count} "),
+                        available.saturating_sub(x + off),
+                        count_style,
+                    );
+                } else {
+                    write(buffer, x, y, &label, available - x, style);
+                }
+            }
+            TabStyle::Pills => {
+                let bg = if active { "accent" } else { "surface-raised" };
+                let fg_role = if active { "bg" } else { "text" };
+                fill(
+                    buffer,
+                    Rect::new(x, y, total, 1),
+                    solid(
+                        theme,
+                        if active { "accent" } else { "surface-raised" },
+                        if active { "bg" } else { "text" },
+                    ),
+                );
+                if let Some(count) = count {
+                    let base = format!(" {} ", tab.label());
+                    write(
+                        buffer,
+                        x,
+                        y,
+                        &base,
+                        available - x,
+                        solid(theme, bg, fg_role).bold(),
+                    );
+                    let off = text_width(&base);
+                    let count_role = if active { "bg" } else { "accent" };
+                    write(
+                        buffer,
+                        x + off,
+                        y,
+                        &format!("{count} "),
+                        available.saturating_sub(x + off),
+                        solid(theme, bg, count_role).bold(),
+                    );
+                } else {
+                    write(
+                        buffer,
+                        x,
+                        y,
+                        &label,
+                        available - x,
+                        solid(theme, bg, fg_role).bold(),
+                    );
+                }
+            }
+            TabStyle::Underline => {
+                let (style, count_style) = if active {
+                    (fg(theme, "accent").bold(), fg(theme, "accent").bold())
+                } else {
+                    (fg(theme, "muted"), fg(theme, "faint"))
+                };
+                if let Some(count) = count {
+                    let base = tab.label().to_owned();
+                    write(buffer, x, y, &base, available - x, style);
+                    write(
+                        buffer,
+                        x + text_width(&base) + 1,
+                        y,
+                        &count.to_string(),
+                        available.saturating_sub(x + text_width(&base) + 1),
+                        count_style,
+                    );
+                } else {
+                    write(buffer, x, y, &label, available - x, style);
+                }
+            }
+            _ => {
+                if active {
+                    fill(
+                        buffer,
+                        Rect::new(x, y, total, 1),
+                        solid(theme, "surface-raised", "text"),
+                    );
+                }
+                let (style, count_style) = if active {
+                    (
+                        solid(theme, "surface-raised", "text").bold(),
+                        solid(theme, "surface-raised", "accent").bold(),
+                    )
+                } else {
+                    (fg(theme, "muted"), fg(theme, "faint"))
+                };
+                if let Some(count) = count {
+                    let base = tab.label().to_owned();
+                    write(buffer, x, y, &base, available - x, style);
+                    write(
+                        buffer,
+                        x + text_width(&base) + 1,
+                        y,
+                        &count.to_string(),
+                        available.saturating_sub(x + text_width(&base) + 1),
+                        count_style,
+                    );
+                } else {
+                    write(buffer, x, y, &label, available - x, style);
+                }
+            }
+        }
+        if active {
+            active_span = (start, start + total);
+        }
+        regions.push(
+            format!("tab:{}", tab.index()),
+            Rect::new(
+                start.min(width),
+                y,
+                total.min(width.saturating_sub(start)),
+                1,
+            ),
+        );
+        x += total + gap;
+    }
+    active_span.1 = active_span.1.min(width);
+    active_span
+}
+
+fn workspace_path(snapshot: &Value) -> String {
+    snapshot
+        .get("workspace")
+        .and_then(|workspace| workspace.get("path").or(Some(workspace)))
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .unwrap_or("automata-workspace")
+        .to_owned()
+}
+
+fn open_session_items(snapshot: &Value) -> &[Value] {
+    snapshot
+        .get("open_sessions")
+        .and_then(Value::as_array)
+        .or_else(|| snapshot.get("sessions").and_then(Value::as_array))
+        .map_or(&[][..], Vec::as_slice)
+}
+
+fn marquee_text(title: &str, max_width: usize, offset: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if width_of_text(title) <= max_width || offset == 0 {
+        return clip_ellipsis(title, max_width);
+    }
+    let looped = format!("{title} · ");
+    let total = width_of_text(&looped).max(1);
+    let cursor = offset % total;
+    let mut consumed = 0usize;
+    let mut iter = looped.chars().peekable();
+    while let Some(ch) = iter.peek().copied() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch)
+            .unwrap_or(1)
+            .max(1);
+        if consumed + cw > cursor {
+            break;
+        }
+        consumed += cw;
+        iter.next();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in iter {
+        let cw = unicode_width::UnicodeWidthChar::width(ch)
+            .unwrap_or(1)
+            .max(1);
+        if used + cw > max_width {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    if width_of_text(&out) < max_width {
+        let mut extra = looped.chars();
+        while used < max_width {
+            let Some(ch) = extra.next() else { break };
+            let cw = unicode_width::UnicodeWidthChar::width(ch)
+                .unwrap_or(1)
+                .max(1);
+            if used + cw > max_width {
+                break;
+            }
+            out.push(ch);
+            used += cw;
+        }
+    }
+    out
+}
+
+fn session_tab_layout(
+    items: &[Value],
+    active: Option<usize>,
+    width: usize,
+) -> (usize, usize, Vec<(usize, usize)>) {
+    let usable = width.saturating_sub(7);
+    let count = items.len();
+    if count == 0 || usable < 8 {
+        return (0, count, Vec::new());
+    }
+    let active = active.unwrap_or(0).min(count - 1);
+    let active_desired = items
+        .get(active)
+        .and_then(|item| item.get("title"))
+        .and_then(Value::as_str)
+        .map_or(20, |title| (width_of_text(title) + 2).clamp(8, 32));
+    let max_visible = (usable / 8).max(1);
+    let mut visible_count = count.min(max_visible);
+    let mut start = 0usize;
+    let mut before = 0usize;
+    let mut after = count.saturating_sub(visible_count);
+    for _ in 0..8 {
+        start = if count <= visible_count {
+            0
+        } else {
+            active
+                .saturating_sub(visible_count / 2)
+                .min(count - visible_count)
+        };
+        before = start;
+        after = count.saturating_sub(start + visible_count);
+        let markers = if before > 0 {
+            before.to_string().len() + 1
+        } else {
+            0
+        } + if after > 0 {
+            after.to_string().len() + 2
+        } else {
+            0
+        };
+        let gaps = visible_count.saturating_sub(1);
+        let needed = active_desired + (visible_count.saturating_sub(1)) * 8 + gaps + markers;
+        if needed <= usable || visible_count <= 1 {
+            break;
+        }
+        visible_count -= 1;
+    }
+    let markers = if before > 0 {
+        before.to_string().len() + 1
+    } else {
+        0
+    } + if after > 0 {
+        after.to_string().len() + 2
+    } else {
+        0
+    };
+    let gaps = visible_count.saturating_sub(1);
+    let budget = usable.saturating_sub(markers).saturating_sub(gaps);
+    if budget < visible_count * 8 {
+        return (before, after, Vec::new());
+    }
+    let mut widths = vec![8usize; visible_count];
+    let active_position = active
+        .checked_sub(start)
+        .filter(|position| *position < visible_count);
+    if let Some(position) = active_position {
+        let target = active_desired.min(budget.saturating_sub((visible_count - 1) * 8));
+        widths[position] = widths[position].max(target);
+    }
+    let extra = budget.saturating_sub(widths.iter().sum::<usize>());
+    let mut remaining = extra;
+    while remaining > 0 {
+        let mut progressed = false;
+        for offset in 0..visible_count {
+            let position = (offset + active_position.unwrap_or(0)) % visible_count;
+            if remaining == 0 {
+                break;
+            }
+            if widths[position] < 32 {
+                widths[position] += 1;
+                remaining -= 1;
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let slots = (start..start + visible_count).zip(widths).collect();
+    (before, after, slots)
+}
+
+fn hovered_session_id(view: &ViewState) -> Option<&str> {
+    let hovered = view.hovered.as_deref()?;
+    hovered
+        .strip_prefix("session-close:")
+        .or_else(|| hovered.strip_prefix("session:"))
+        .filter(|id| *id != "new")
+}
+
+/// Cycle width for the active/hovered overflowing session tab title, if any.
+#[must_use]
+pub fn session_tab_marquee_target(
+    snapshot: &Value,
+    view: &ViewState,
+    width: usize,
+) -> Option<(String, usize)> {
+    let items = open_session_items(snapshot);
+    if items.is_empty() {
+        return None;
+    }
+    let active = items
+        .iter()
+        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true));
+    let hovered_id = hovered_session_id(view);
+    let target_id = hovered_id.or_else(|| {
+        active
+            .and_then(|index| items.get(index))
+            .and_then(|item| item.get("id").and_then(Value::as_str))
+    })?;
+    let (_, _, slots) = session_tab_layout(items, active, width);
+    for (index, slot) in slots {
+        let item = &items[index];
+        if item.get("id").and_then(Value::as_str) != Some(target_id) {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Session");
+        let hovered = hovered_id == Some(target_id);
+        let available = slot.saturating_sub(if hovered { 3 } else { 2 });
+        if width_of_text(title) > available {
+            return Some((target_id.to_owned(), width_of_text(title) + 3));
+        }
+    }
+    None
+}
+
+/// Cycle width for the active/hovered overflowing session tab title, if any.
+#[must_use]
+pub fn session_tab_marquee_cycle(
+    snapshot: &Value,
+    view: &ViewState,
+    width: usize,
+) -> Option<usize> {
+    session_tab_marquee_target(snapshot, view, width).map(|(_, cycle)| cycle)
+}
+
+fn width_of_text(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+fn render_workspace_session_tabs(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    y: usize,
+    width: usize,
+    regions: &mut HitMap,
+) {
+    if y >= buffer.height() {
+        return;
+    }
+    let row_style = solid(theme, "surface", "muted");
+    fill(buffer, Rect::new(0, y, width, 1), row_style);
+    let items = open_session_items(snapshot);
+    let active = items
+        .iter()
+        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true));
+    let hovered_id = hovered_session_id(view).map(str::to_owned);
+    let (before, after, slots) = session_tab_layout(items, active, width);
+    let mut x = 1usize;
+    if before > 0 {
+        let marker = format!("‹{before}");
+        let marker_w = text_width(&marker);
+        if x + marker_w < width {
+            write_strip(
+                buffer,
+                x,
+                y,
+                &marker,
+                marker_w,
+                solid(theme, "surface", "muted"),
+            );
+            regions.push("session:tab_prev", Rect::new(x, y, marker_w, 1));
+            x += marker_w + 1;
+        }
+    }
+    for (index, slot_w) in slots {
+        let Some(item) = items.get(index) else {
+            continue;
+        };
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if x + slot_w > width.saturating_sub(1) {
+            break;
+        }
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Session");
+        let is_active = active == Some(index);
+        let hovered = hovered_id.as_deref() == Some(id);
+        let style = if is_active {
+            solid(theme, "accent", "bg").bold()
+        } else if hovered {
+            solid(theme, "selection", "text")
+        } else {
+            solid(theme, "bg", "text")
+        };
+        fill(buffer, Rect::new(x, y, slot_w, 1), style);
+        let title_w = slot_w.saturating_sub(if hovered { 3 } else { 2 }).max(1);
+        let label =
+            if width_of_text(title) > title_w && (is_active || hovered) && view.marquee_tick > 0 {
+                marquee_text(title, title_w, view.marquee_tick)
+            } else {
+                clip_ellipsis(title, title_w)
+            };
+        write(buffer, x + 1, y, &label, title_w, style);
+        regions.push(format!("session:{id}"), Rect::new(x, y, slot_w, 1));
+        if hovered && slot_w >= 3 {
+            let close_x = x + slot_w.saturating_sub(2);
+            write(buffer, close_x, y, "✕", 1, fg(theme, "text").bold());
+            regions.push(format!("session-close:{id}"), Rect::new(close_x, y, 1, 1));
+        }
+        x += slot_w + 1;
+    }
+    if after > 0 {
+        let marker = format!(" {after}›");
+        let marker_w = text_width(&marker);
+        if x + marker_w + 6 < width {
+            write_strip(
+                buffer,
+                x,
+                y,
+                &marker,
+                marker_w,
+                solid(theme, "surface", "muted"),
+            );
+            regions.push("session:tab_next", Rect::new(x, y, marker_w, 1));
+            x += marker_w + 1;
+        }
+    }
+    if x + 6 < width {
+        let label = " + new ";
+        let label_w = text_width(label);
+        write_strip(
+            buffer,
+            x,
+            y,
+            label,
+            label_w,
+            solid(theme, "selection", "text"),
+        );
+        regions.push("session:new", Rect::new(x, y, label_w, 1));
+    }
+    let _ = spec;
+}
+
+fn render_ayu_header(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    regions: &mut HitMap,
+    show_workspace: bool,
+) {
+    let meta = snapshot_meta(snapshot);
+    let glyphs = spec.glyphs();
+    let bar = widget_surface(theme, view.transparent_background, "surface", "text");
+    fill(buffer, Rect::new(0, 0, width, 1), bar);
+    let status = format!("● {}", meta.status_label);
+    let status_w = text_width(&status);
+    let left_budget = width.saturating_sub(status_w + 3);
+    let brand_owned = format!("{} automata / harness", glyphs.brand);
+    let brand = brand_owned.as_str();
+    let full = format!("{brand}  {}  ⑂ {}", meta.workspace, meta.branch);
+    let mid = format!("{brand}  ⑂ {}", meta.branch);
+    let compact = brand.to_owned();
+    let left = if !show_workspace {
+        compact
+    } else if text_width(&full) <= left_budget {
+        full
+    } else if text_width(&mid) <= left_budget {
+        mid
+    } else {
+        compact
+    };
+    let brand_end = brand.len().min(left.len());
+    write(
+        buffer,
+        1,
+        0,
+        &left[..brand_end],
+        left_budget,
+        fg(theme, "accent").bold(),
+    );
+    if left.len() > brand_end {
+        write(
+            buffer,
+            1 + brand_end,
+            0,
+            &left[brand_end..],
+            left_budget.saturating_sub(brand_end),
+            fg(theme, "text").bold(),
+        );
+    }
+    let status_x = width.saturating_sub(status_w + 2);
+    write(
+        buffer,
+        status_x,
+        0,
+        &status,
+        status_w,
+        status_style(theme, &meta),
+    );
+    let (active_start, active_end) =
+        render_top_tabs(buffer, snapshot, theme, view, spec, 1, width, regions);
+    if let Some(ch) = spec.divider_char() {
+        rule(buffer, 0, 2, width, ch, fg(theme, "border"));
+        if active_end > active_start && spec.tabs == TabStyle::Underline {
+            rule(
+                buffer,
+                active_start,
+                2,
+                active_end - active_start,
+                ch,
+                fg(theme, "accent"),
+            );
+        }
+    }
+}
+
+fn render_paper_header(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    regions: &mut HitMap,
+) {
+    let meta = snapshot_meta(snapshot);
+    let bg = widget_surface(theme, view.transparent_background, "bg", "text");
+    fill(buffer, Rect::new(0, 0, width, 5), bg);
+    let actions = "Rename  Clear  Delete";
+    let actions_w = text_width(actions);
+    let compact = String::from("automata / harness");
+    let full = format!(
+        "automata / harness  /  {}  /  ⑂ {}",
+        meta.workspace, meta.branch
+    );
+    let left = if text_width(&full) + actions_w + 4 <= width {
+        full
+    } else {
+        compact
+    };
+    write(
+        buffer,
+        2,
+        0,
+        &left,
+        width.saturating_sub(actions_w + 6),
+        fg(theme, "muted"),
+    );
+    if width > actions_w + 4 {
+        write_right(buffer, 1, 0, width - 2, actions, fg(theme, "faint"));
+    }
+    write(
+        buffer,
+        2,
+        1,
+        &meta.title,
+        width.saturating_sub(18),
+        fg(theme, "text").bold(),
+    );
+    let title_w = text_width(&meta.title);
+    if width > title_w + 14 {
+        write(
+            buffer,
+            2 + title_w + 2,
+            1,
+            " automata ",
+            10,
+            solid(theme, "selection", "accent").bold(),
+        );
+    }
+    let status = format!("● {}", meta.status_label);
+    let _ = write(
+        buffer,
+        2,
+        2,
+        &status,
+        width.saturating_sub(2),
+        fg(theme, "success").bold(),
+    );
+    let (active_start, active_end) =
+        render_top_tabs(buffer, snapshot, theme, view, spec, 3, width, regions);
+    if let Some(ch) = spec.divider_char() {
+        rule(buffer, 0, 4, width, ch, fg(theme, "border"));
+        if active_end > active_start {
+            rule(
+                buffer,
+                active_start,
+                4,
+                active_end - active_start,
+                ch,
+                fg(theme, "accent"),
+            );
+        }
+    }
+}
+
+fn render_phosphor_header(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    regions: &mut HitMap,
+) {
+    let meta = snapshot_meta(snapshot);
+    fill(
+        buffer,
+        Rect::new(0, 0, width, 1),
+        widget_surface(theme, view.transparent_background, "surface", "text"),
+    );
+    let status = format!(" ● {} ", meta.status_label.to_uppercase());
+    let status_w = text_width(&status);
+    let status_bg = match meta.status_role {
+        "warning" => "warning",
+        "danger" => "danger",
+        "muted" => "muted",
+        _ => "accent",
+    };
+    let left_budget = width.saturating_sub(status_w + 2);
+    let mut x = 1usize;
+    x += write(
+        buffer,
+        x,
+        0,
+        " AUTOMATA ",
+        left_budget.saturating_sub(x),
+        solid(theme, "accent", "bg").bold(),
+    );
+    let brand2 = " // HARNESS ";
+    if x + text_width(brand2) < left_budget {
+        x += write(
+            buffer,
+            x,
+            0,
+            brand2,
+            left_budget - x,
+            fg(theme, "accent").bold(),
+        );
+    }
+    if x + 1 < left_budget {
+        write(buffer, x, 0, "│", 1, fg(theme, "border"));
+        x += 2;
+    }
+    let title_budget = left_budget.saturating_sub(x);
+    if title_budget > 4 {
+        write(
+            buffer,
+            x,
+            0,
+            &meta.session_id,
+            title_budget,
+            fg(theme, "text").bold(),
+        );
+    }
+    let status_x = width.saturating_sub(status_w + 1);
+    write(
+        buffer,
+        status_x,
+        0,
+        &status,
+        status_w,
+        solid(theme, status_bg, "bg").bold(),
+    );
+    let _ = render_top_tabs(buffer, snapshot, theme, view, spec, 1, width, regions);
+    if let Some(ch) = spec.divider_char() {
+        rule(buffer, 0, 2, width, ch, fg(theme, "border"));
+    }
+}
+
+fn render_orchid_header(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    regions: &mut HitMap,
+    show_workspace: bool,
+) {
+    let meta = snapshot_meta(snapshot);
+    fill(
+        buffer,
+        Rect::new(0, 0, width, 1),
+        widget_surface(theme, view.transparent_background, "surface", "text"),
+    );
+    let status = format!("● {}", meta.status_label);
+    let status_w = text_width(&status);
+    let left_budget = width.saturating_sub(status_w + 3);
+    let full = format!(
+        "  automata / harness  /  {}  /  {}",
+        meta.workspace, meta.branch
+    );
+    let mid = format!("  automata / harness  /  {}", meta.workspace);
+    let compact = String::from("  automata / harness");
+    let left = if !show_workspace {
+        compact
+    } else if text_width(&full) + 3 <= left_budget {
+        full
+    } else if text_width(&mid) + 3 <= left_budget {
+        mid
+    } else {
+        compact
+    };
+    write(buffer, 1, 0, " A ", 3, solid(theme, "accent", "bg").bold());
+    write(
+        buffer,
+        4,
+        0,
+        &left,
+        left_budget.saturating_sub(4),
+        fg(theme, "text").bold(),
+    );
+    let status_x = width.saturating_sub(status_w + 2);
+    write(
+        buffer,
+        status_x,
+        0,
+        &status,
+        status_w,
+        fg(theme, "success").bold(),
+    );
+    let rule_y = if spec.tabs == TabStyle::Rail {
+        if let Some(ch) = spec.divider_char() {
+            rule(buffer, 0, 1, width, ch, fg(theme, "border"));
+        }
+        2
+    } else {
+        let _ = render_top_tabs(buffer, snapshot, theme, view, spec, 1, width, regions);
+        if let Some(ch) = spec.divider_char() {
+            rule(buffer, 0, 2, width, ch, fg(theme, "border"));
+        }
+        3
+    };
+    let _ = rule_y;
+}
+
+fn plugin_display_name(snapshot: &Value) -> Option<String> {
+    snapshot
+        .get("plugin_pane")
+        .and_then(|pane| pane.get("scene"))
+        .and_then(|scene| scene.get("nodes"))
+        .and_then(Value::as_array)
+        .and_then(|nodes| nodes.first())
+        .and_then(|node| node.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            snapshot
+                .get("plugin_control")
+                .and_then(|control| control.get("label"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
+fn sidebar_state_glyph(state: &str) -> &'static str {
+    match state {
+        "active" => "●",
+        "done" => "✓",
+        "open" => "○",
+        "blocked" => "⊘",
+        "cancelled" => "×",
+        _ => "·",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sidebar(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    sidebar_w: usize,
+    content_y: usize,
+    height: usize,
+    regions: &mut HitMap,
+) {
+    if sidebar_w == 0 || height <= content_y {
+        return;
+    }
+    let glyphs = spec.glyphs();
+    let log = spec.sidebar_style == SidebarStyle::Log;
+    let bg_role = if spec.sidebar_style == SidebarStyle::Plain || log {
+        "bg"
+    } else {
+        "surface"
+    };
+    let bg = widget_surface(theme, view.transparent_background, bg_role, "text");
+    fill(
+        buffer,
+        Rect::new(0, content_y, sidebar_w, height - content_y),
+        bg,
+    );
+    let inner_w = sidebar_w.saturating_sub(2);
+    let x = 1usize;
+    let mut y = content_y + 1;
+    let faint = fg(theme, "faint");
+    let muted = fg(theme, "muted");
+    let text_style = fg(theme, "text");
+    if log {
+        write(buffer, x, y, "// WORKSPACE", inner_w, faint);
+        y += 2;
+    }
+    let session = snapshot.get("session").unwrap_or(&Value::Null);
+    let workspace_name = snapshot
+        .get("workspace")
+        .and_then(|workspace| workspace.get("name").or(Some(workspace)))
+        .and_then(Value::as_str)
+        .unwrap_or("automata-workspace")
+        .to_owned();
+    write(buffer, x, y, &workspace_name, inner_w, text_style.bold());
+    y += 1;
+    let branch = format!(
+        "{} {}",
+        if log {
+            String::from("branch:")
+        } else {
+            glyphs.branch.to_owned()
+        },
+        text(session, "branch")
+    );
+    write(buffer, x, y, &branch, inner_w, muted);
+    y += 2;
+    // Subagents and plugin-contributed sidebar panels, space permitting.
+    let bottom_reserved = height.saturating_sub(8);
+    if y + 2 < bottom_reserved {
+        let subagents = snapshot
+            .get("subagents")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let heading = if log { "// Subagents" } else { "Subagents" };
+        let count = format!("{heading} ({})", subagents.len());
+        write(buffer, x, y, &count, inner_w, faint);
+        y += 1;
+        if subagents.is_empty() {
+            write(
+                buffer,
+                x + 1,
+                y,
+                "none running",
+                inner_w.saturating_sub(1),
+                muted,
+            );
+            y += 1;
+        } else {
+            for agent in subagents.iter().take(2) {
+                if y >= bottom_reserved {
+                    break;
+                }
+                let name = text(agent, "name");
+                let status = text(agent, "status");
+                let model = text(agent, "model");
+                let line = format!("{name} · {status} · {model}");
+                write(
+                    buffer,
+                    x + 1,
+                    y,
+                    &clip_ellipsis(&line, inner_w.saturating_sub(1)),
+                    inner_w.saturating_sub(1),
+                    if status == "running" {
+                        fg(theme, "warning")
+                    } else {
+                        muted
+                    },
+                );
+                y += 1;
+            }
+        }
+        y += 1;
+    }
+    let mut rendered_panels = false;
+    if let Some(panels) = snapshot
+        .get("plugin_control")
+        .and_then(|control| control.get("sidebar"))
+        .and_then(Value::as_array)
+    {
+        for panel in panels {
+            if y + 2 >= bottom_reserved {
+                break;
+            }
+            let id = text(panel, "id");
+            if id == "subagents" {
+                continue;
+            }
+            let title = text(panel, "title");
+            if title.is_empty() {
+                continue;
+            }
+            rendered_panels = true;
+            let collapsed = view.collapsed_panels.contains(id);
+            let items = panel
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let marker = if collapsed { "▸" } else { "▾" };
+            let header = if collapsed && !items.is_empty() {
+                format!("{marker} {title} ({})", items.len())
+            } else {
+                format!("{marker} {title}")
+            };
+            write(
+                buffer,
+                x,
+                y,
+                &clip_ellipsis(&header, inner_w),
+                inner_w,
+                fg(theme, "accent").bold(),
+            );
+            regions.push(format!("panel:toggle:{id}"), Rect::new(x, y, inner_w, 1));
+            y += 1;
+            if !collapsed {
+                for item in items.iter().take(6) {
+                    if y >= bottom_reserved {
+                        break;
+                    }
+                    let (label, state) = match item.as_str() {
+                        Some(label) => (label, ""),
+                        None => (
+                            item.get("label").and_then(Value::as_str).unwrap_or(""),
+                            item.get("state").and_then(Value::as_str).unwrap_or(""),
+                        ),
+                    };
+                    if label.is_empty() {
+                        continue;
+                    }
+                    let style = match state {
+                        "active" => fg(theme, "warning").bold(),
+                        "done" => fg(theme, "success"),
+                        "blocked" => fg(theme, "danger").bold(),
+                        "paused" | "pending" => fg(theme, "muted").italic(),
+                        _ => fg(theme, "text"),
+                    };
+                    let line = if state.is_empty() {
+                        label.to_owned()
+                    } else {
+                        format!("{} {label}", sidebar_state_glyph(state))
+                    };
+                    write(
+                        buffer,
+                        x + 1,
+                        y,
+                        &clip_ellipsis(&line, inner_w.saturating_sub(1)),
+                        inner_w.saturating_sub(1),
+                        style,
+                    );
+                    y += 1;
+                }
+                if items.len() > 6 {
+                    write(
+                        buffer,
+                        x + 1,
+                        y,
+                        &format!("… {} more", items.len() - 6),
+                        inner_w.saturating_sub(1),
+                        faint,
+                    );
+                    y += 1;
+                }
+            }
+            y += 1;
+        }
+    }
+    // Context pinned to the bottom. The backend/plugin fallback occupies the
+    // rows below it only when no contributed plugin panel was rendered.
+    let ctx = snapshot.get("context").unwrap_or(&Value::Null);
+    let percent_label = context_percent_label(ctx);
+    let bottom = height.saturating_sub(if rendered_panels { 4 } else { 6 });
+    if bottom > y {
+        let role = context_meter_role(ctx);
+        let section = if log { "// Context" } else { "Context" };
+        write(buffer, x, bottom, section, inner_w, muted);
+        write_right(
+            buffer,
+            x,
+            bottom,
+            inner_w,
+            &percent_label,
+            fg(theme, role).bold(),
+        );
+        draw_context_meter(buffer, x, bottom + 1, inner_w, theme, ctx);
+        write(
+            buffer,
+            x,
+            bottom + 2,
+            &context_tokens_label(&ctx),
+            inner_w,
+            muted,
+        );
+        if !rendered_panels {
+            write(buffer, x, bottom + 3, "Rust web backend", inner_w, muted);
+            if let Some(name) = plugin_display_name(snapshot) {
+                write(
+                    buffer,
+                    x,
+                    bottom + 4,
+                    &format!("plugin {name}"),
+                    inner_w,
+                    fg(theme, "warning"),
+                );
+            }
+        }
+    }
+    // Vertical divider.
+    if spec.divider != DividerStyle::None {
+        for row in content_y..height {
+            buffer.set(sidebar_w, row, '│', fg(theme, "border"));
+        }
+    }
+}
+
+fn render_orchid_rail(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    rail_w: usize,
+    content_y: usize,
+    height: usize,
+    show_context: bool,
+) {
+    let glyphs = spec.glyphs();
+    if rail_w == 0 || height <= content_y {
+        return;
+    }
+    fill(
+        buffer,
+        Rect::new(0, content_y, rail_w, height - content_y),
+        widget_surface(theme, view.transparent_background, "surface", "text"),
+    );
+    let inner_x = 1usize;
+    let inner_w = rail_w.saturating_sub(3);
+    let border_x = rail_w.saturating_sub(1);
+    let mut y = content_y + 1;
+    write(buffer, inner_x, y, "VIEWS", inner_w, fg(theme, "faint"));
+    y += 2;
+    for tab in Tab::ALL {
+        if y >= height.saturating_sub(10) {
+            break;
+        }
+        let active = view.tab == tab;
+        let row_style = if active {
+            solid(theme, "selection", "text")
+        } else {
+            widget_surface(theme, view.transparent_background, "surface", "text")
+        };
+        fill(buffer, Rect::new(0, y, rail_w - 1, 1), row_style);
+        if active {
+            buffer.set(
+                0,
+                y,
+                glyphs.rail_active.chars().next().unwrap_or('|'),
+                fg(theme, "accent"),
+            );
+        }
+        let icon = glyphs.tab_icons[tab.index()];
+        write(
+            buffer,
+            inner_x,
+            y,
+            &format!("{icon} {}", tab.label()),
+            inner_w.saturating_sub(4),
+            if active {
+                fg(theme, "text").bold()
+            } else {
+                fg(theme, "muted")
+            },
+        );
+        if let Some(count) = tab.count(snapshot) {
+            write_right(
+                buffer,
+                inner_x,
+                y,
+                inner_w,
+                &format!("{count} "),
+                if active {
+                    fg(theme, "accent").bold()
+                } else {
+                    fg(theme, "faint")
+                },
+            );
+        }
+        y += 1;
+    }
+    y += 1;
+    rule(buffer, inner_x, y, inner_w, '─', fg(theme, "border"));
+    y += 1;
+    // The inspector owns the context block when it is visible; the rail only
+    // shows it in layouts without the inspector so the usage appears once.
+    let ctx = snapshot.get("context").unwrap_or(&Value::Null);
+    let percent_label = context_percent_label(ctx);
+    let role = context_meter_role(ctx);
+    let box_bottom = height.saturating_sub(2);
+    let box_top = box_bottom.saturating_sub(4);
+    if show_context && box_top > y + 2 {
+        fill(
+            buffer,
+            Rect::new(0, box_top, rail_w - 1, box_bottom - box_top),
+            widget_surface(theme, view.transparent_background, "surface-raised", "text"),
+        );
+        rule(buffer, 0, box_top, rail_w - 1, '─', fg(theme, "border"));
+        write(
+            buffer,
+            inner_x,
+            box_top + 1,
+            "Context",
+            inner_w,
+            fg(theme, "muted"),
+        );
+        write_right(
+            buffer,
+            inner_x,
+            box_top + 1,
+            inner_w,
+            &percent_label,
+            fg(theme, role).bold(),
+        );
+        draw_context_meter(buffer, inner_x, box_top + 2, inner_w, theme, ctx);
+        write(
+            buffer,
+            inner_x,
+            box_top + 3,
+            &context_tokens_label(&ctx),
+            inner_w,
+            fg(theme, "muted"),
+        );
+        if show_context {
+            if let Some(name) = plugin_display_name(snapshot) {
+                write(
+                    buffer,
+                    inner_x,
+                    box_bottom + 1,
+                    &format!("plugin {name}"),
+                    inner_w,
+                    fg(theme, "warning"),
+                );
+            }
+        }
+    }
+    for row in content_y..height {
+        buffer.set(border_x, row, '│', fg(theme, "border"));
+    }
+}
+
+fn render_inspector(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    layout: &Layout,
+    height: usize,
+) {
+    if !layout.inspector || layout.inspector_w == 0 {
+        return;
+    }
+    let x0 = layout.inspector_x;
+    let w = layout.inspector_w;
+    fill(
+        buffer,
+        Rect::new(x0, layout.content_y, w, height - layout.content_y),
+        widget_surface(theme, view.transparent_background, "surface", "text"),
+    );
+    for row in layout.content_y..height {
+        buffer.set(x0, row, '│', fg(theme, "border"));
+    }
+    let x = x0 + 2;
+    let inner_w = w.saturating_sub(3);
+    let mut y = layout.content_y + 1;
+    let bottom = height.saturating_sub(1);
+    let label = |buffer: &mut CellBuffer, y: usize, text: &str| {
+        if y < bottom {
+            write(buffer, x, y, text, inner_w, fg(theme, "faint"));
+        }
+    };
+    label(buffer, y, "INSPECTOR");
+    y += 1;
+    if y + 2 < bottom {
+        let tab = view.tab;
+        let summary = match tab {
+            Tab::Conversation => "Live transcript · 1 turn · 6 cells · 1 subagent",
+            Tab::Repl => "REPL cells · stdout, results and traceback",
+            Tab::Context => "Captured messages sent to the model",
+            Tab::Instructions => "Injected prompt fragments and precedence",
+            Tab::Symbols => "Annotated definitions replayed with the session",
+            Tab::Subagents => "Delegated runs, token usage and traces",
+            Tab::DebugRaw => "Read-only raw snapshot and event stream",
+        };
+        write(
+            buffer,
+            x,
+            y,
+            &format!("{} {}", view.style_spec.glyphs().trace, tab.label()),
+            inner_w,
+            fg(theme, "success").bold(),
+        );
+        y += 1;
+        for line in wrap(summary, inner_w).into_iter().take(2) {
+            write(buffer, x, y, &line, inner_w, fg(theme, "muted"));
+            y += 1;
+        }
+    }
+    y += 1;
+    if y + 3 < bottom {
+        label(buffer, y, "CONTEXT WINDOW");
+        y += 1;
+        let ctx = snapshot.get("context").unwrap_or(&Value::Null);
+        let percent_label = context_percent_label(ctx);
+        let used = ctx.get("used").and_then(Value::as_u64);
+        let window = ctx.get("window").and_then(Value::as_u64).unwrap_or(0);
+        write(buffer, x, y, "usage", 6, fg(theme, "muted"));
+        write_right(
+            buffer,
+            x,
+            y,
+            inner_w,
+            &match used {
+                Some(used) => format!("{percent_label} · {}", thousands(used)),
+                None => percent_label,
+            },
+            fg(theme, context_meter_role(ctx)).bold(),
+        );
+        y += 1;
+        draw_context_meter(buffer, x, y, inner_w, theme, ctx);
+        y += 1;
+        write(
+            buffer,
+            x,
+            y,
+            &if used.is_some() {
+                format!("of {} tokens", thousands(window))
+            } else {
+                String::from("not measured yet")
+            },
+            inner_w,
+            fg(theme, "muted"),
+        );
+        y += 2;
+    }
+    if let Some(files) = snapshot.get("changed_files").and_then(Value::as_array) {
+        if y + files.len() + 2 < bottom {
+            label(buffer, y, &format!("CHANGED FILES · {}", files.len()));
+            y += 1;
+            for file in files {
+                if y >= bottom {
+                    break;
+                }
+                let marker = text(file, "status");
+                let full_path = text(file, "path");
+                let path = full_path
+                    .rsplit_once('/')
+                    .map_or(full_path, |(_, name)| name);
+                let add = file.get("add").and_then(Value::as_i64).unwrap_or(0);
+                let del = file.get("del").and_then(Value::as_i64).unwrap_or(0);
+                let marker_style = if marker == "A" {
+                    fg(theme, "success").bold()
+                } else {
+                    fg(theme, "warning").bold()
+                };
+                write(buffer, x, y, marker, 2, marker_style);
+                write(
+                    buffer,
+                    x + 2,
+                    y,
+                    &clip(path, inner_w.saturating_sub(12)),
+                    inner_w.saturating_sub(12),
+                    fg(theme, "text"),
+                );
+                let stats = format!("+{add} −{del}");
+                write_right(buffer, x, y, inner_w, &stats, fg(theme, "muted"));
+                y += 1;
+            }
+            y += 1;
+        }
+    }
+    if let Some(recent) = snapshot.get("recent").and_then(Value::as_array) {
+        if y + recent.len() + 2 < bottom {
+            label(buffer, y, "RECENT");
+            y += 1;
+            for item in recent {
+                if y >= bottom {
+                    break;
+                }
+                let when = text(item, "time");
+                let what = text(item, "text");
+                let line = format!("{when} {what}");
+                write(
+                    buffer,
+                    x,
+                    y,
+                    &clip(&line, inner_w),
+                    inner_w,
+                    fg(theme, "muted"),
+                );
+                y += 1;
+            }
+        }
+    }
+    if let Some(name) = plugin_display_name(snapshot) {
+        if bottom >= 3 {
+            let py = bottom.saturating_sub(2);
+            write(
+                buffer,
+                x,
+                py,
+                &format!("plugin {name}"),
+                inner_w,
+                fg(theme, "warning").bold(),
+            );
+            write(
+                buffer,
+                x,
+                py + 1,
+                "Alt-C plugin controls",
+                inner_w,
+                fg(theme, "muted"),
+            );
+        }
+    }
+}
+
+/// One endpoint of an in-app text selection in rendered cell coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextPoint {
+    pub x: usize,
+    pub y: usize,
+}
+
+/// A rendered-text selection between two cell positions. The order of the
+/// points does not matter; rendering and copying normalise it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextSelection {
+    pub anchor: TextPoint,
+    pub focus: TextPoint,
+}
+
+impl TextSelection {
+    /// Normalised start and end positions in reading order.
+    #[must_use]
+    pub fn normalized(self) -> (TextPoint, TextPoint) {
+        if (self.anchor.y, self.anchor.x) <= (self.focus.y, self.focus.x) {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+}
+
+/// Text covered by a selection, in reading order. Wrapped rows are joined
+/// with newlines (the display wraps them itself); trailing cell padding is
+/// removed so copied text does not carry the frame width.
+#[must_use]
+pub fn selected_text(buffer: &CellBuffer, selection: TextSelection) -> String {
+    let (start, end) = selection.normalized();
+    if start.y >= buffer.height() || end.y >= buffer.height() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    for y in start.y..=end.y.min(buffer.height().saturating_sub(1)) {
+        let text = buffer.row_text(y);
+        let chars: Vec<char> = text.chars().collect();
+        let from = if y == start.y {
+            start.x.min(chars.len())
+        } else {
+            0
+        };
+        let to = if y == end.y {
+            (end.x + 1).min(chars.len())
+        } else {
+            chars.len()
+        };
+        let taken: String = chars[from..to.max(from)].iter().collect();
+        lines.push(taken.trim_end().to_owned());
+    }
+    lines.join("\n")
+}
+
+/// Text covered by a selection inside the active content rectangle.
+///
+/// Chrome, sidebars, gutters and borders outside `clip` are excluded, and
+/// intermediate rows start at the clip's left edge rather than column zero.
+#[must_use]
+pub fn selected_text_clipped(
+    buffer: &CellBuffer,
+    selection: TextSelection,
+    clip: Option<SelectionClip>,
+) -> String {
+    let Some(clip) = clip else {
+        return selected_text(buffer, selection);
+    };
+    if clip.w == 0 || clip.h == 0 {
+        return String::new();
+    }
+    let (start, end) = selection.normalized();
+    let start = clip.clamp(start);
+    let end = clip.clamp(end);
+    let (start, end) = if (start.y, start.x) <= (end.y, end.x) {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    let mut lines = Vec::new();
+    let left = clip.x;
+    let right = clip.x.saturating_add(clip.w).saturating_sub(1);
+    for y in start.y..=end.y.min(buffer.height().saturating_sub(1)) {
+        if y < clip.y || y >= clip.y.saturating_add(clip.h) {
+            continue;
+        }
+        let text = buffer.row_text(y);
+        let chars: Vec<char> = text.chars().collect();
+        let from = if y == start.y { start.x } else { left }.min(chars.len());
+        let to = if y == end.y { end.x + 1 } else { right + 1 }.min(chars.len());
+        let taken: String = chars[from..to.max(from)].iter().collect();
+        lines.push(taken.trim_end().to_owned());
+    }
+    lines.join("\n")
+}
+
+/// Paint a visible selection with the theme's selection colours.
+pub fn apply_selection_highlight(
+    buffer: &mut CellBuffer,
+    selection: TextSelection,
+    theme: &Theme,
+    clip: Option<SelectionClip>,
+) {
+    let (start, end) = selection.normalized();
+    let highlight = solid(theme, "selection", "text");
+    let left = clip.map_or(0, |clip| clip.x);
+    let right = clip.map_or_else(
+        || buffer.width().saturating_sub(1),
+        |clip| {
+            clip.x
+                .saturating_add(clip.w)
+                .saturating_sub(1)
+                .min(buffer.width().saturating_sub(1))
+        },
+    );
+    let last_y = end.y.min(buffer.height().saturating_sub(1));
+    let first_y = start.y.max(clip.map_or(0, |clip| clip.y));
+    for y in first_y..=last_y {
+        if let Some(clip) = clip
+            && y >= clip.y.saturating_add(clip.h)
+        {
+            break;
+        }
+        let from = if y == start.y {
+            start.x.max(left)
+        } else {
+            left
+        };
+        let to = if y == end.y { end.x.min(right) } else { right };
+        if from > to {
+            continue;
+        }
+        for x in from..=to {
+            let Some(cell) = buffer.cell(x, y) else {
+                continue;
+            };
+            if cell.ch == ' ' && from == to {
+                continue;
+            }
+            let mut style = cell.style;
+            style.fg = highlight.fg;
+            style.bg = highlight.bg;
+            buffer.set_style(x, y, style);
+        }
+    }
+}
+
+/// The content rectangle text selection may touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionClip {
+    /// Left column of the selectable content.
+    pub x: usize,
+    /// Top row of the selectable content.
+    pub y: usize,
+    /// Width in columns.
+    pub w: usize,
+    /// Height in rows.
+    pub h: usize,
+}
+
+impl SelectionClip {
+    /// Build a clip rectangle.
+    #[must_use]
+    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// Whether a point lies inside the clip.
+    #[must_use]
+    pub fn contains(self, point: TextPoint) -> bool {
+        point.x >= self.x
+            && point.x < self.x.saturating_add(self.w)
+            && point.y >= self.y
+            && point.y < self.y.saturating_add(self.h)
+    }
+
+    /// Clamp a point into the clip rectangle.
+    #[must_use]
+    pub fn clamp(self, point: TextPoint) -> TextPoint {
+        let max_x = self.x.saturating_add(self.w).saturating_sub(1);
+        let max_y = self.y.saturating_add(self.h).saturating_sub(1);
+        TextPoint {
+            x: point.x.clamp(self.x, max_x.max(self.x)),
+            y: point.y.clamp(self.y, max_y.max(self.y)),
+        }
+    }
+}
+
+/// Conversation viewport measurements from the most recent render.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ConversationMetrics {
+    pub total_lines: usize,
+    pub content_height: usize,
+    pub search_active: bool,
+    pub viewport_x: usize,
+    pub viewport_y: usize,
+    pub viewport_w: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FlowLine {
+    text: String,
+    style: Style,
+    spans: Option<Vec<(String, Style)>>,
+    bg: Option<Style>,
+    align: FlowAlign,
+    /// Byte range in the source Markdown that produced this rendered line.
+    source_range: Option<(usize, usize)>,
+    /// Index into the conversation's markdown source table, when this line
+    /// came from Markdown.
+    source_block: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FlowAlign {
+    Left,
+    Right(usize),
+}
+
+impl FlowLine {
+    fn plain(text: impl Into<String>, style: Style) -> Self {
+        Self {
+            text: text.into(),
+            style,
+            spans: None,
+            bg: None,
+            align: FlowAlign::Left,
+            source_range: None,
+            source_block: None,
+        }
+    }
+
+    fn styled(text: impl Into<String>, style: Style, bg: Option<Style>, align: FlowAlign) -> Self {
+        Self {
+            text: text.into(),
+            style,
+            spans: None,
+            bg,
+            align,
+            source_range: None,
+            source_block: None,
+        }
+    }
+}
+
+fn strip_inline_markers(text: &str) -> String {
+    let mut body = text.to_owned();
+    for marker in ["## ", "# ", "- ", "**"] {
+        body = body.replace(marker, "");
+    }
+    body
+}
+
+fn push_paragraph(
+    flow: &mut Vec<FlowLine>,
+    text: &str,
+    theme: &Theme,
+    width_cols: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+) {
+    for line in wrap(text, width_cols) {
+        let spans = inline_spans(&line, theme, base);
+        let plain: String = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+        flow.push(FlowLine {
+            text: plain,
+            style: base,
+            spans: Some(spans),
+            bg,
+            align,
+            source_range: None,
+            source_block: None,
+        });
+    }
+}
+
+fn push_highlighted_block(
+    flow: &mut Vec<FlowLine>,
+    lines: Vec<Vec<(String, Style)>>,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+) {
+    for spans in lines {
+        let plain: String = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+        flow.push(FlowLine {
+            text: plain,
+            style: base,
+            spans: Some(spans),
+            bg,
+            align,
+            source_range: None,
+            source_block: None,
+        });
+    }
+}
+
+fn ordered_item(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let (number, rest) = trimmed.split_once('.')?;
+    if number.is_empty() || !number.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    rest.strip_prefix(' ').map(str::trim_start)
+}
+
+fn task_item(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))?;
+    if let Some(item) = rest.strip_prefix("[ ] ") {
+        Some(item)
+    } else if let Some(item) = rest
+        .strip_prefix("[x] ")
+        .or_else(|| rest.strip_prefix("[X] "))
+    {
+        Some(item)
+    } else {
+        None
+    }
+}
+
+/// Inline spans for emphasis, code and links. The label is shown for a link
+/// and the destination stays visible as text. ESC controls are replaced with
+/// a visible middle dot before reaching the cell buffer.
+fn inline_spans(line: &str, theme: &Theme, base: Style) -> Vec<(String, Style)> {
+    const BACKTICK: char = '\u{0060}';
+    let mut spans: Vec<(String, Style)> = Vec::new();
+    let mut current = String::new();
+    let mut in_code = false;
+    let mut in_bold = false;
+    let mut in_italic = false;
+    let style = |code: bool, bold: bool, italic: bool| {
+        if code {
+            return fg(theme, "accent");
+        }
+        let mut style = base;
+        if bold {
+            style = style.bold();
+        }
+        if italic {
+            style = style.italic();
+        }
+        style
+    };
+    let chars: Vec<char> = line.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\u{001b}' {
+            current.push('·');
+            index += 1;
+            continue;
+        }
+        if ch == BACKTICK {
+            if !current.is_empty() {
+                spans.push((
+                    std::mem::take(&mut current),
+                    style(in_code, in_bold, in_italic),
+                ));
+            }
+            in_code = !in_code;
+            index += 1;
+            continue;
+        }
+        if !in_code && ch == '*' && chars.get(index + 1) == Some(&'*') {
+            if !current.is_empty() {
+                spans.push((
+                    std::mem::take(&mut current),
+                    style(in_code, in_bold, in_italic),
+                ));
+            }
+            in_bold = !in_bold;
+            index += 2;
+            continue;
+        }
+        if !in_code && ch == '*' {
+            if !current.is_empty() {
+                spans.push((
+                    std::mem::take(&mut current),
+                    style(in_code, in_bold, in_italic),
+                ));
+            }
+            in_italic = !in_italic;
+            index += 1;
+            continue;
+        }
+        if !in_code && ch == '[' {
+            if let Some(close) = chars[index + 1..].iter().position(|c| *c == ']') {
+                let label_end = index + 1 + close;
+                if chars.get(label_end + 1) == Some(&'(') {
+                    if let Some(paren) = chars[label_end + 2..].iter().position(|c| *c == ')') {
+                        let label: String = chars[index + 1..label_end].iter().collect();
+                        let destination: String =
+                            chars[label_end + 2..label_end + 2 + paren].iter().collect();
+                        if !current.is_empty() {
+                            spans.push((
+                                std::mem::take(&mut current),
+                                style(in_code, in_bold, in_italic),
+                            ));
+                        }
+                        spans.push((label, style(false, in_bold, in_italic)));
+                        spans.push((format!(" ({destination})"), fg(theme, "muted")));
+                        index = label_end + 2 + paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        current.push(ch);
+        index += 1;
+    }
+    if !current.is_empty() {
+        spans.push((current, style(in_code, in_bold, in_italic)));
+    }
+    if spans.is_empty() {
+        spans.push((String::new(), base));
+    }
+    spans
+}
+
+fn indented_code_line(line: &str) -> Option<&str> {
+    let rest = line
+        .strip_prefix("    ")
+        .or_else(|| line.strip_prefix('\t'))?;
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty()
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("> ")
+        || trimmed.starts_with('#')
+    {
+        return None;
+    }
+    let digit_prefix = trimmed;
+    if let Some(position) = digit_prefix.find(". ") {
+        if position > 0
+            && digit_prefix[..position]
+                .chars()
+                .all(|ch| ch.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+    Some(rest)
+}
+
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') {
+        return None;
+    }
+    let inner = trimmed.trim_matches('|');
+    let cells: Vec<String> = inner
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect();
+    if cells.len() < 2 {
+        return None;
+    }
+    Some(cells)
+}
+
+fn is_table_separator(cells: &[String]) -> bool {
+    cells.iter().all(|cell| {
+        let trimmed = cell.trim_matches(':');
+        trimmed.len() >= 3 && trimmed.chars().all(|ch| ch == '-')
+    })
+}
+
+/// Render a table row when it fits; fall back to stacked "header: value" rows
+/// on narrow terminals instead of clipping cells.
+fn render_table(
+    flow: &mut Vec<FlowLine>,
+    header: &[String],
+    rows: &[Vec<String>],
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    header_style: Style,
+) {
+    let _ = theme;
+    let joined = |cells: &[String]| format!("  {}", cells.join(" │ "));
+    let widest = rows
+        .iter()
+        .map(|row| joined(row).chars().count())
+        .chain(std::iter::once(joined(header).chars().count()))
+        .max()
+        .unwrap_or(0);
+    if widest <= wrap_w {
+        for (index, row) in std::iter::once(header)
+            .chain(rows.iter().map(Vec::as_slice))
+            .enumerate()
+        {
+            let style = if index == 0 { header_style } else { base };
+            flow.push(FlowLine::plain(joined(row), style));
+        }
+        return;
+    }
+    for row in rows {
+        for (column, value) in row.iter().enumerate() {
+            let label = header.get(column).map_or("", String::as_str);
+            let label = label.trim_matches('*').trim();
+            let line = if label.is_empty() {
+                format!("  {value}")
+            } else {
+                format!("  {label}: {value}")
+            };
+            for wrapped in wrap(&line, wrap_w) {
+                flow.push(FlowLine::plain(wrapped, base));
+            }
+        }
+        flow.push(FlowLine::plain("", base));
+    }
+    if rows.is_empty() {
+        flow.push(FlowLine::plain(joined(header), header_style));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_markdown_cached(
+    flow: &mut Vec<FlowLine>,
+    view: &ViewState,
+    source: &str,
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    strip_markers: bool,
+) {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    wrap_w.hash(&mut hasher);
+    strip_markers.hash(&mut hasher);
+    base.hash(&mut hasher);
+    bg.hash(&mut hasher);
+    align.hash(&mut hasher);
+    theme.name.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(cached) = view.markdown_cache.borrow().get(&key) {
+        flow.extend(cached.iter().cloned());
+        return;
+    }
+    let before = flow.len();
+    push_markdown_with_fences(flow, source, theme, wrap_w, base, bg, align, strip_markers);
+    let rendered = flow[before..].to_vec();
+    let mut cache = view.markdown_cache.borrow_mut();
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, rendered);
+}
+
+fn inline_style(kind: &automata_ui::markdown::InlineKind, theme: &Theme, base: Style) -> Style {
+    use automata_ui::markdown::InlineKind;
+    match kind {
+        InlineKind::Code => fg(theme, "accent"),
+        InlineKind::Strong => base.bold(),
+        InlineKind::Emphasis => base.italic(),
+        InlineKind::Strikethrough => base.dim(),
+        InlineKind::Muted => fg(theme, "muted"),
+        InlineKind::Text | InlineKind::Link { .. } => base,
+    }
+}
+
+fn wrapped_inline_lines(
+    spans: &[automata_ui::markdown::InlineSpan],
+    theme: &Theme,
+    width: usize,
+    base: Style,
+    override_style: Option<Style>,
+) -> Vec<Vec<(String, Style)>> {
+    let mut hard_lines: Vec<Vec<Vec<(char, Style)>>> = vec![Vec::new()];
+    let mut word: Vec<(char, Style)> = Vec::new();
+    for span in spans {
+        let style = override_style.unwrap_or_else(|| inline_style(&span.kind, theme, base));
+        for ch in span.text.chars() {
+            if ch == '\n' {
+                if !word.is_empty() {
+                    hard_lines
+                        .last_mut()
+                        .expect("hard line")
+                        .push(std::mem::take(&mut word));
+                }
+                hard_lines.push(Vec::new());
+            } else if ch.is_whitespace() {
+                if !word.is_empty() {
+                    hard_lines
+                        .last_mut()
+                        .expect("hard line")
+                        .push(std::mem::take(&mut word));
+                }
+            } else {
+                word.push((ch, style));
+            }
+        }
+    }
+    if !word.is_empty() {
+        hard_lines.last_mut().expect("hard line").push(word);
+    }
+    let max_width = width.max(1);
+    let mut out = Vec::new();
+    for words in hard_lines {
+        let mut line: Vec<(char, Style)> = Vec::new();
+        let mut line_width = 0usize;
+        for word in words {
+            let word_width: usize = word
+                .iter()
+                .map(|(ch, _)| {
+                    unicode_width::UnicodeWidthChar::width(*ch)
+                        .unwrap_or(1)
+                        .max(1)
+                })
+                .sum();
+            if line_width > 0 && line_width + 1 + word_width > max_width {
+                out.push(chars_to_spans(std::mem::take(&mut line), base));
+                line_width = 0;
+            } else if line_width > 0 {
+                line.push((' ', base));
+                line_width += 1;
+            }
+            if word_width > max_width {
+                for (ch, style) in word {
+                    let cw = unicode_width::UnicodeWidthChar::width(ch)
+                        .unwrap_or(1)
+                        .max(1);
+                    if line_width + cw > max_width && line_width > 0 {
+                        out.push(chars_to_spans(std::mem::take(&mut line), base));
+                        line_width = 0;
+                    }
+                    line.push((ch, style));
+                    line_width += cw;
+                }
+            } else {
+                for (ch, style) in word {
+                    line.push((ch, style));
+                    line_width += unicode_width::UnicodeWidthChar::width(ch)
+                        .unwrap_or(1)
+                        .max(1);
+                }
+            }
+        }
+        out.push(chars_to_spans(line, base));
+    }
+    if out.is_empty() {
+        out.push(vec![(String::new(), base)]);
+    }
+    out
+}
+
+fn chars_to_spans(chars: Vec<(char, Style)>, base: Style) -> Vec<(String, Style)> {
+    let mut spans: Vec<(String, Style)> = Vec::new();
+    for (ch, style) in chars {
+        if let Some((text, last_style)) = spans.last_mut()
+            && *last_style == style
+        {
+            text.push(ch);
+        } else {
+            spans.push((ch.to_string(), style));
+        }
+    }
+    if spans.is_empty() {
+        spans.push((String::new(), base));
+    }
+    spans
+}
+
+fn push_inline_lines(
+    flow: &mut Vec<FlowLine>,
+    spans: &[automata_ui::markdown::InlineSpan],
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    override_style: Option<Style>,
+    source_range: Option<(usize, usize)>,
+) {
+    for chunks in wrapped_inline_lines(spans, theme, wrap_w, base, override_style) {
+        let plain: String = chunks.iter().map(|(chunk, _)| chunk.as_str()).collect();
+        flow.push(FlowLine {
+            text: plain,
+            style: base,
+            spans: Some(chunks),
+            bg,
+            align,
+            source_range,
+            source_block: None,
+        });
+    }
+}
+
+fn push_prefixed_inline(
+    flow: &mut Vec<FlowLine>,
+    prefix: &str,
+    spans: &[automata_ui::markdown::InlineSpan],
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    source_range: Option<(usize, usize)>,
+) {
+    let prefix_width = text_width(prefix);
+    let lines = wrapped_inline_lines(
+        spans,
+        theme,
+        wrap_w.saturating_sub(prefix_width).max(1),
+        base,
+        None,
+    );
+    let continuation = " ".repeat(prefix_width);
+    for (index, chunks) in lines.into_iter().enumerate() {
+        let lead = if index == 0 {
+            prefix
+        } else {
+            continuation.as_str()
+        };
+        let mut all = vec![(lead.to_owned(), base)];
+        all.extend(chunks);
+        let plain: String = all.iter().map(|(chunk, _)| chunk.as_str()).collect();
+        flow.push(FlowLine {
+            text: plain,
+            style: base,
+            spans: Some(all),
+            bg,
+            align,
+            source_range,
+            source_block: None,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_markdown_blocks(
+    flow: &mut Vec<FlowLine>,
+    blocks: &[automata_ui::markdown::MarkdownBlock],
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    depth: usize,
+) {
+    use automata_ui::markdown::MarkdownBlockKind;
+    for block in blocks {
+        let range = Some((block.range.start, block.range.end));
+        match &block.kind {
+            MarkdownBlockKind::Paragraph(spans) => {
+                push_inline_lines(flow, spans, theme, wrap_w, base, bg, align, None, range);
+            }
+            MarkdownBlockKind::Heading { spans, .. } => {
+                push_inline_lines(
+                    flow,
+                    spans,
+                    theme,
+                    wrap_w,
+                    base,
+                    bg,
+                    align,
+                    Some(fg(theme, "accent").bold()),
+                    range,
+                );
+            }
+            MarkdownBlockKind::CodeBlock { language, text } => {
+                if let Some(lang) = language.as_deref().filter(|lang| !lang.trim().is_empty()) {
+                    let mut label =
+                        FlowLine::plain(format!("  {}", lang.trim()), fg(theme, "muted"));
+                    label.source_range = range;
+                    flow.push(label);
+                }
+                let lines = highlighted_fence_lines(
+                    text,
+                    language.as_deref().unwrap_or(""),
+                    theme,
+                    wrap_w.saturating_sub(2),
+                );
+                let before = flow.len();
+                push_highlighted_block(
+                    flow,
+                    lines,
+                    base,
+                    Some(solid(theme, "surface", "text")),
+                    align,
+                );
+                for line in &mut flow[before..] {
+                    line.source_range = range;
+                }
+            }
+            MarkdownBlockKind::Rule => {
+                flow.push(FlowLine::plain(
+                    "─".repeat(wrap_w.max(3)),
+                    fg(theme, "border"),
+                ));
+                if let Some(line) = flow.last_mut() {
+                    line.source_range = range;
+                }
+            }
+            MarkdownBlockKind::BlockQuote(inner) => {
+                let mut quoted = Vec::new();
+                render_markdown_blocks(
+                    &mut quoted,
+                    inner,
+                    theme,
+                    wrap_w.saturating_sub(4),
+                    base,
+                    bg,
+                    align,
+                    depth,
+                );
+                for mut line in quoted {
+                    line.text = format!("  │ {}", line.text);
+                    line.spans = None;
+                    line.style = fg(theme, "muted");
+                    line.source_range = range;
+                    flow.push(line);
+                }
+            }
+            MarkdownBlockKind::List {
+                ordered_start,
+                items,
+            } => {
+                render_markdown_list(
+                    flow,
+                    items,
+                    *ordered_start,
+                    theme,
+                    wrap_w,
+                    base,
+                    bg,
+                    align,
+                    depth,
+                    range,
+                );
+            }
+            MarkdownBlockKind::Table { header, rows } => {
+                let before = flow.len();
+                render_table(
+                    flow,
+                    header,
+                    rows,
+                    theme,
+                    wrap_w,
+                    base,
+                    fg(theme, "accent").bold(),
+                );
+                for line in &mut flow[before..] {
+                    line.source_range = range;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_markdown_list(
+    flow: &mut Vec<FlowLine>,
+    items: &[automata_ui::markdown::MarkdownItem],
+    ordered_start: Option<u64>,
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    depth: usize,
+    range: Option<(usize, usize)>,
+) {
+    use automata_ui::markdown::MarkdownBlockKind;
+    let indent = "  ".repeat(depth + 1);
+    for (index, item) in items.iter().enumerate() {
+        let marker = match ordered_start {
+            Some(start) => format!("{}", start + index as u64),
+            None => String::from("•"),
+        };
+        let separator = if ordered_start.is_some() { ". " } else { " " };
+        let prefix = format!("{indent}{marker}{separator}");
+        let mut rendered_any = false;
+        for block in &item.blocks {
+            match &block.kind {
+                MarkdownBlockKind::Paragraph(spans) => {
+                    let before = flow.len();
+                    if rendered_any {
+                        push_prefixed_inline(
+                            flow,
+                            &format!("{indent}  "),
+                            spans,
+                            theme,
+                            wrap_w,
+                            base,
+                            bg,
+                            align,
+                            range,
+                        );
+                    } else {
+                        push_prefixed_inline(
+                            flow, &prefix, spans, theme, wrap_w, base, bg, align, range,
+                        );
+                    }
+                    for line in &mut flow[before..] {
+                        line.source_range = range;
+                    }
+                    rendered_any = true;
+                }
+                MarkdownBlockKind::List {
+                    ordered_start,
+                    items,
+                } => {
+                    render_markdown_list(
+                        flow,
+                        items,
+                        *ordered_start,
+                        theme,
+                        wrap_w,
+                        base,
+                        bg,
+                        align,
+                        depth + 1,
+                        range,
+                    );
+                    rendered_any = true;
+                }
+                _ => {
+                    let before = flow.len();
+                    render_markdown_blocks(
+                        flow,
+                        std::slice::from_ref(block),
+                        theme,
+                        wrap_w.saturating_sub(indent.chars().count()),
+                        base,
+                        bg,
+                        align,
+                        depth,
+                    );
+                    for line in &mut flow[before..] {
+                        line.source_range = range;
+                    }
+                    rendered_any = true;
+                }
+            }
+        }
+        if !rendered_any {
+            let mut line = FlowLine::plain(prefix, base);
+            line.source_range = range;
+            flow.push(line);
+        }
+    }
+}
+
+/// Render Markdown through the shared CommonMark/GFM display model, keeping
+/// block and inline source byte ranges for selection and source copy.
+#[allow(clippy::too_many_arguments)]
+fn push_markdown_with_fences(
+    flow: &mut Vec<FlowLine>,
+    source: &str,
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    strip_markers: bool,
+) {
+    let _ = strip_markers;
+    let document = automata_ui::markdown::parse_markdown(source);
+    render_markdown_blocks(flow, &document.blocks, theme, wrap_w, base, bg, align, 0);
+}
+
+/// Render attached artifacts: diffs keep +/− gutters and tinted backgrounds
+/// with AST-highlighted tokens; code files are syntax highlighted by filename.
+fn push_say_artifacts(
+    flow: &mut Vec<FlowLine>,
+    block: &Value,
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+) {
+    let Some(artifacts) = block.get("artifacts").and_then(Value::as_array) else {
+        return;
+    };
+    for artifact in artifacts {
+        let content = text(artifact, "content");
+        if content.is_empty() {
+            continue;
+        }
+        let filename = text(artifact, "filename");
+        let title = artifact
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(filename);
+        let summary = artifact
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let header = if summary.is_empty() {
+            format!("diff {title}")
+        } else {
+            format!("diff {title}  {summary}")
+        };
+        flow.push(FlowLine::plain(header, fg(theme, "accent").bold()));
+        let explicit_language = text(artifact, "language");
+        let language = Language::detect(explicit_language).or_else(|| Language::detect(filename));
+        if content.contains("diff --git")
+            || content.starts_with("--- ")
+            || content.starts_with("@@")
+        {
+            for line in highlighted_diff_lines(content, theme, language, wrap_w.saturating_sub(1)) {
+                let plain: String = line.spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+                let style = line.spans.first().map_or(base, |(_, style)| *style);
+                flow.push(FlowLine {
+                    text: plain,
+                    style,
+                    spans: Some(line.spans),
+                    bg: None,
+                    align: FlowAlign::Left,
+                    source_range: None,
+                    source_block: None,
+                });
+            }
+        } else {
+            let lines = if let Some(language) = language {
+                highlighted_code_lines_for(content, language, theme, wrap_w.saturating_sub(2))
+            } else {
+                highlighted_fence_lines(content, explicit_language, theme, wrap_w.saturating_sub(2))
+            };
+            push_highlighted_block(
+                flow,
+                lines,
+                base,
+                Some(solid(theme, "surface", "text")),
+                FlowAlign::Left,
+            );
+        }
+        flow.push(FlowLine::plain("", base));
+    }
+}
+
+fn show_block_id(block: &Value, index: usize) -> String {
+    block
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map_or_else(|| format!("show-{index}"), str::to_owned)
+}
+
+fn show_targets_context(block: &Value) -> bool {
+    block
+        .get("targets")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("context")))
+}
+
+/// Context show entries in transcript order as `(block id, context label)`.
+#[must_use]
+pub fn show_context_entries(snapshot: &Value) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+        for (index, block) in blocks.iter().enumerate() {
+            if text(block, "type") != "show" || !show_targets_context(block) {
+                continue;
+            }
+            let label = block
+                .get("context")
+                .and_then(|context| context.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("show");
+            entries.push((show_block_id(block, index), label.to_owned()));
+        }
+    }
+    entries
+}
+
+#[allow(clippy::too_many_lines)]
+fn push_show_block(
+    flow: &mut Vec<FlowLine>,
+    block: &Value,
+    theme: &Theme,
+    wrap_w: usize,
+    show_id: &str,
+    expanded: bool,
+    transparent: bool,
+    toggle_lines: &mut std::collections::BTreeMap<usize, String>,
+) {
+    let base = fg(theme, "text");
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent");
+    let surface = if transparent {
+        None
+    } else {
+        Some(solid(theme, "surface", "text"))
+    };
+    let show_kind = text(block, "show_kind");
+    let value = block.get("value").unwrap_or(&Value::Null);
+    let fallback = text(block, "fallback");
+    let targets = block
+        .get("targets")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let to_user = targets.iter().any(|target| target == "user");
+    let to_context = targets.iter().any(|target| target == "context");
+
+    if to_user {
+        match show_kind {
+            "markdown" => {
+                let source = value.as_str().unwrap_or(fallback);
+                push_markdown_with_fences(
+                    flow,
+                    source,
+                    theme,
+                    wrap_w,
+                    base,
+                    None,
+                    FlowAlign::Left,
+                    true,
+                );
+            }
+            "plain" | "log" => {
+                let lines: Vec<String> = if show_kind == "log" {
+                    value
+                        .get("lines")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    value
+                        .as_str()
+                        .unwrap_or(fallback)
+                        .lines()
+                        .map(str::to_owned)
+                        .collect()
+                };
+                for line in lines {
+                    for wrapped in wrap(&line, wrap_w) {
+                        flow.push(FlowLine::plain(wrapped, base));
+                    }
+                }
+            }
+            "latex" => {
+                let source = value.as_str().unwrap_or(fallback);
+                flow.push(FlowLine::plain("latex", accent.bold()));
+                for line in wrap(source, wrap_w.saturating_sub(2)) {
+                    flow.push(FlowLine::styled(
+                        format!("  {line}"),
+                        base,
+                        surface,
+                        FlowAlign::Left,
+                    ));
+                }
+            }
+            "code" => {
+                let source = value.as_str().unwrap_or(fallback);
+                let lines = highlighted_fence_lines(source, "", theme, wrap_w.saturating_sub(2));
+                push_highlighted_block(flow, lines, base, surface, FlowAlign::Left);
+            }
+            "diff" => {
+                let path = text(value, "path");
+                flow.push(FlowLine::plain(format!("diff {path}"), accent.bold()));
+                let add = fg(theme, "diff-add");
+                let remove = fg(theme, "diff-remove");
+                if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
+                    for hunk in hunks {
+                        let line_no = hunk.get("line").and_then(Value::as_u64).unwrap_or(0);
+                        flow.push(FlowLine::plain(format!("@@ {line_no} @@"), muted));
+                        for removed in hunk
+                            .get("removed")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                        {
+                            flow.push(FlowLine::plain(format!("- {removed}"), remove));
+                        }
+                        for added in hunk
+                            .get("added")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                        {
+                            flow.push(FlowLine::plain(format!("+ {added}"), add));
+                        }
+                    }
+                }
+            }
+            "table" => {
+                let headers: Vec<String> = value
+                    .get("headers")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().map(show_cell_text).collect())
+                    .unwrap_or_default();
+                let rows: Vec<Vec<String>> = value
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_array)
+                            .map(|cells| cells.iter().map(show_cell_text).collect())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let columns = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+                let mut widths = vec![0usize; columns];
+                for (index, header) in headers.iter().enumerate() {
+                    widths[index] = widths[index].max(header.chars().count());
+                }
+                for row in &rows {
+                    for (index, cell) in row.iter().enumerate() {
+                        widths[index] = widths[index].max(cell.chars().count());
+                    }
+                }
+                for width in &mut widths {
+                    *width = (*width).min(28);
+                }
+                if !headers.is_empty() {
+                    flow.push(FlowLine::plain(
+                        show_table_row(&headers, &widths),
+                        accent.bold(),
+                    ));
+                    let rule = widths
+                        .iter()
+                        .map(|width| "-".repeat(*width))
+                        .collect::<Vec<_>>()
+                        .join("-+-");
+                    flow.push(FlowLine::plain(rule, muted));
+                }
+                for row in rows {
+                    flow.push(FlowLine::plain(show_table_row(&row, &widths), base));
+                }
+            }
+            "tree" => {
+                let root = text(value, "root");
+                flow.push(FlowLine::plain(root.to_owned(), accent.bold()));
+                if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
+                    for node in nodes {
+                        let path = text(node, "path");
+                        let status = text(node, "status");
+                        let mut line = path.to_owned();
+                        if !status.is_empty() {
+                            line.push(' ');
+                            line.push_str(status);
+                        }
+                        if let Some(added) = node.get("added").and_then(Value::as_u64) {
+                            line.push_str(&format!(" +{added}"));
+                        }
+                        if let Some(removed) = node.get("removed").and_then(Value::as_u64) {
+                            line.push_str(&format!(" -{removed}"));
+                        }
+                        flow.push(FlowLine::plain(line, base));
+                    }
+                }
+            }
+            "json" => {
+                let pretty =
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| fallback.to_owned());
+                for line in pretty.lines() {
+                    flow.push(FlowLine::plain(line.to_owned(), base));
+                }
+            }
+            _ => {
+                for line in wrap(fallback, wrap_w) {
+                    flow.push(FlowLine::plain(line, base));
+                }
+            }
+        }
+    }
+
+    if to_context {
+        let label = block
+            .get("context")
+            .and_then(|context| context.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or("show");
+        let keep = block
+            .get("context")
+            .and_then(|context| context.get("keep"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let chars = fallback.chars().count();
+        let suffix = if keep { " · keep" } else { "" };
+        let glyph = if expanded { "▾" } else { "▸" };
+        let prefix = format!("{glyph} context");
+        toggle_lines.insert(flow.len(), show_id.to_owned());
+        flow.push(FlowLine::plain(
+            format!("{prefix} [{label}] · {show_kind} · {chars} chars{suffix}"),
+            muted,
+        ));
+        if expanded {
+            for line in wrap(fallback, wrap_w.saturating_sub(4)) {
+                flow.push(FlowLine::styled(
+                    format!("    {line}"),
+                    muted,
+                    surface,
+                    FlowAlign::Left,
+                ));
+            }
+        }
+    }
+    flow.push(FlowLine::plain("", base));
+}
+
+fn show_cell_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::from("-"),
+        other => other.to_string(),
+    }
+}
+
+fn show_table_row(cells: &[String], widths: &[usize]) -> String {
+    widths
+        .iter()
+        .enumerate()
+        .map(|(index, width)| {
+            let cell = cells.get(index).map(String::as_str).unwrap_or("");
+            let clipped: String = cell.chars().take(*width).collect();
+            format!("{clipped:<width$}")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ConversationKey {
+    generation: u64,
+    width: usize,
+    style: String,
+    theme: String,
+    expanded: Vec<String>,
+    transparent: bool,
+}
+
+/// One clickable region anchored to a rendered conversation line.
+#[derive(Clone, Debug)]
+struct ActionRegion {
+    line: usize,
+    /// Column offset relative to the content area's left edge.
+    x_off: usize,
+    /// Zero means the whole content row (used for message selection).
+    width: usize,
+    id: String,
+}
+
+struct ConversationDocument {
+    flow: Vec<FlowLine>,
+    syntax_lines: std::collections::BTreeMap<usize, Vec<(String, Style)>>,
+    toggle_lines: std::collections::BTreeMap<usize, String>,
+    actions: Vec<ActionRegion>,
+    /// Markdown source text per source id carried by rendered lines.
+    sources: std::rc::Rc<Vec<String>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_markdown_source(
+    flow: &mut Vec<FlowLine>,
+    view: &ViewState,
+    source: &str,
+    theme: &Theme,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+    align: FlowAlign,
+    strip_markers: bool,
+    sources: &mut Vec<String>,
+) {
+    let id = sources.len();
+    sources.push(source.to_owned());
+    let before = flow.len();
+    push_markdown_cached(
+        flow,
+        view,
+        source,
+        theme,
+        wrap_w,
+        base,
+        bg,
+        align,
+        strip_markers,
+    );
+    for line in &mut flow[before..] {
+        line.source_block = Some(id);
+    }
+}
+
+thread_local! {
+    static CONVERSATION_CACHE: std::cell::RefCell<Option<(ConversationKey, std::rc::Rc<ConversationDocument>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn conversation_document(
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    area: Rect,
+    style: &str,
+) -> std::rc::Rc<ConversationDocument> {
+    let key = view.render_generation.and_then(|generation| {
+        if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
+            return None;
+        }
+        Some(ConversationKey {
+            generation,
+            width: area.w,
+            style: style.to_owned(),
+            theme: theme.name.clone(),
+            expanded: view.expanded_shows.iter().cloned().collect(),
+            transparent: view.transparent_background,
+        })
+    });
+    let build = || {
+        let glyphs = spec.glyphs();
+        let fg_style = fg(theme, "text");
+        let muted = fg(theme, "muted");
+        let accent = fg(theme, "accent");
+        let success = fg(theme, "success");
+        let danger = fg(theme, "danger");
+        let warning = fg(theme, "warning");
+        let border = fg(theme, "border");
+        let surface = solid(theme, "surface", "text");
+        let raised = solid(theme, "surface-raised", "text");
+        let mut flow: Vec<FlowLine> = Vec::new();
+        let mut syntax_lines: std::collections::BTreeMap<usize, Vec<(String, Style)>> =
+            std::collections::BTreeMap::new();
+        let mut toggle_lines: std::collections::BTreeMap<usize, String> =
+            std::collections::BTreeMap::new();
+        let mut actions: Vec<ActionRegion> = Vec::new();
+        let mut sources: Vec<String> = Vec::new();
+        let wrap_w = area.w.saturating_sub(4).max(16);
+        let gutter = if spec.line_numbers { 5 } else { 1 };
+        if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+            for (block_index, block) in blocks.iter().enumerate() {
+                let block_kind = text(block, "type");
+                let block_start = flow.len();
+                match block_kind {
+                    "user" => {
+                        let left_block = spec.bubble == BubbleStyle::Left;
+                        let bubble_w = if left_block {
+                            area.w
+                        } else {
+                            (area.w * 3 / 4).max(30).min(82).min(area.w)
+                        };
+                        let align = if left_block {
+                            FlowAlign::Left
+                        } else {
+                            FlowAlign::Right(bubble_w)
+                        };
+                        let bubble_bg = if left_block { surface } else { raised };
+                        let label = if spec.tabs == TabStyle::Numbered {
+                            "YOU  prompt"
+                        } else {
+                            "You"
+                        };
+                        let mut label_line =
+                            FlowLine::styled(label, accent.bold(), Some(bubble_bg), align);
+                        if spec.tabs == TabStyle::Numbered {
+                            label_line.style = warning.bold();
+                        }
+                        flow.push(label_line);
+                        push_markdown_source(
+                            &mut flow,
+                            view,
+                            text(block, "text"),
+                            theme,
+                            bubble_w.saturating_sub(4),
+                            fg_style,
+                            Some(bubble_bg),
+                            align,
+                            false,
+                            &mut sources,
+                        );
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                    "thought" => {
+                        let thought_id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| format!("thought-{block_index}"), str::to_owned);
+                        let unavailable = block
+                            .get("unavailable")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if unavailable {
+                            let kind = block
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("encrypted");
+                            let label = match kind {
+                                "redacted_thinking" | "responses_reasoning" => {
+                                    "Reasoning summary unavailable (encrypted)"
+                                }
+                                _ => "Reasoning summary unavailable",
+                            };
+                            flow.push(FlowLine::plain(label.to_owned(), muted));
+                            flow.push(FlowLine::plain("", fg_style));
+                            for line in block_start..flow.len() {
+                                actions.push(ActionRegion {
+                                    line,
+                                    x_off: 0,
+                                    width: 0,
+                                    id: format!("message:{block_index}"),
+                                });
+                            }
+                            continue;
+                        }
+                        let expanded = view.expanded_shows.contains(&thought_id);
+                        let seconds = block
+                            .get("seconds")
+                            .and_then(Value::as_f64)
+                            .map_or_else(String::new, |seconds| format!(" · {seconds:.1}s"));
+                        let body = text(block, "text");
+                        let first = body.lines().next().unwrap_or("");
+                        let marker = if expanded { "▾" } else { "▸" };
+                        let index = flow.len();
+                        toggle_lines.insert(index, format!("show:toggle:{thought_id}"));
+                        flow.push(FlowLine::plain(
+                            format!("{marker} Thinking summary{seconds}  {first}"),
+                            muted,
+                        ));
+                        if expanded {
+                            for line in body.lines().skip(1) {
+                                for wrapped in wrap(line, wrap_w.saturating_sub(2)) {
+                                    flow.push(FlowLine::plain(format!("  {wrapped}"), muted));
+                                }
+                            }
+                        }
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                    "say" => {
+                        let say_kind = text(block, "say_kind");
+                        let block_title = text(block, "title");
+                        if !block_title.is_empty() {
+                            let title = if spec.upper_labels {
+                                block_title.to_uppercase()
+                            } else {
+                                block_title.to_owned()
+                            };
+                            flow.push(FlowLine::plain(title, accent.bold()));
+                        }
+                        match say_kind {
+                            "math" => {
+                                let math_w = wrap_w.saturating_sub(4).max(24);
+                                let top =
+                                    format!("┌ math {}", "─".repeat(math_w.saturating_sub(7)));
+                                flow.push(FlowLine::styled(
+                                    top,
+                                    border,
+                                    Some(surface),
+                                    FlowAlign::Left,
+                                ));
+                                for line in wrap(text(block, "text"), wrap_w.saturating_sub(4)) {
+                                    flow.push(FlowLine::styled(
+                                        format!("│ {line}"),
+                                        fg_style,
+                                        Some(surface),
+                                        FlowAlign::Left,
+                                    ));
+                                }
+                                let caption = text(block, "caption");
+                                if !caption.is_empty() {
+                                    for line in wrap(caption, wrap_w.saturating_sub(4)) {
+                                        flow.push(FlowLine::styled(
+                                            format!("  {line}"),
+                                            muted,
+                                            Some(surface),
+                                            FlowAlign::Left,
+                                        ));
+                                    }
+                                }
+                                let bottom = format!("└{}", "─".repeat(math_w.saturating_sub(1)));
+                                flow.push(FlowLine::styled(
+                                    bottom,
+                                    border,
+                                    Some(surface),
+                                    FlowAlign::Left,
+                                ));
+                            }
+                            "diagram" => {
+                                let labels: Vec<String> = block
+                                    .get("labels")
+                                    .and_then(Value::as_array)
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .filter_map(Value::as_str)
+                                            .map(str::to_owned)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let flow_text = labels.join(&format!(" {} ", glyphs.arrow));
+                                for line in wrap(&format!("[diagram] {flow_text}"), wrap_w) {
+                                    flow.push(FlowLine::plain(line, fg_style));
+                                }
+                                let caption = text(block, "caption");
+                                if !caption.is_empty() {
+                                    flow.push(FlowLine::plain(caption.to_owned(), muted));
+                                }
+                            }
+                            _ => {
+                                push_markdown_source(
+                                    &mut flow,
+                                    view,
+                                    text(block, "text"),
+                                    theme,
+                                    wrap_w,
+                                    fg_style,
+                                    None,
+                                    FlowAlign::Left,
+                                    true,
+                                    &mut sources,
+                                );
+                            }
+                        }
+                        push_say_artifacts(&mut flow, block, theme, wrap_w, fg_style);
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                    "closing" => {
+                        let prose = text(block, "prose");
+                        if !prose.is_empty() {
+                            push_markdown_source(
+                                &mut flow,
+                                view,
+                                prose,
+                                theme,
+                                wrap_w,
+                                fg_style,
+                                None,
+                                FlowAlign::Left,
+                                false,
+                                &mut sources,
+                            );
+                        }
+                        flow.push(FlowLine::plain("Closing", accent.bold()));
+                        push_markdown_source(
+                            &mut flow,
+                            view,
+                            text(block, "summary"),
+                            theme,
+                            wrap_w,
+                            fg_style,
+                            None,
+                            FlowAlign::Left,
+                            false,
+                            &mut sources,
+                        );
+                        let list = |label: &str, key: &str, flow: &mut Vec<FlowLine>| {
+                            let items: Vec<&str> = block
+                                .get(key)
+                                .and_then(Value::as_array)
+                                .map(|entries| {
+                                    entries
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .filter(|entry| !entry.trim().is_empty())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if items.is_empty() {
+                                return;
+                            }
+                            flow.push(FlowLine::plain(label.to_owned(), accent.bold()));
+                            for item in items {
+                                for (index, line) in
+                                    wrap(item, wrap_w.saturating_sub(2)).into_iter().enumerate()
+                                {
+                                    let prefix = if index == 0 { "- " } else { "  " };
+                                    flow.push(FlowLine::plain(format!("{prefix}{line}"), muted));
+                                }
+                            }
+                        };
+                        list("Suggestions", "suggestions", &mut flow);
+                        list("Questions", "questions", &mut flow);
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                    "show" => {
+                        let show_id = show_block_id(block, block_index);
+                        let expanded = view.expanded_shows.contains(&show_id);
+                        push_show_block(
+                            &mut flow,
+                            block,
+                            theme,
+                            wrap_w,
+                            &show_id,
+                            expanded,
+                            view.transparent_background,
+                            &mut toggle_lines,
+                        );
+                    }
+                    "cell" => {
+                        let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
+                        let state = text(block, "state");
+                        let state_label = match state {
+                            "error" => "FAILED",
+                            "cancelled" => "CANCELLED",
+                            "running" => "RUNNING",
+                            _ => "DONE",
+                        };
+                        let state_style = match state {
+                            "error" => danger.bold(),
+                            "cancelled" | "running" => warning.bold(),
+                            _ => success.bold(),
+                        };
+                        let rerun = block
+                            .get("rerun_of")
+                            .and_then(Value::as_u64)
+                            .map(|of| format!("  (rerun of cell {of})"))
+                            .unwrap_or_default();
+                        let bare = spec.code_style == CodeStyle::Bare;
+                        let cell_bg = if bare || view.transparent_background {
+                            None
+                        } else {
+                            Some(surface)
+                        };
+                        flow.push(FlowLine::styled(
+                            format!(" REPL cell {n} · {state_label}{rerun} "),
+                            state_style,
+                            cell_bg,
+                            FlowAlign::Left,
+                        ));
+                        let code = text(block, "code");
+                        if code.is_empty() {
+                            flow.push(FlowLine::styled("", fg_style, cell_bg, FlowAlign::Left));
+                        } else {
+                            let language = Language::detect(text(block, "language"))
+                                .unwrap_or(Language::Python);
+                            for spans in highlighted_code_lines_for(
+                                code,
+                                language,
+                                theme,
+                                wrap_w.saturating_sub(2),
+                            ) {
+                                let plain: String =
+                                    spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+                                let index = flow.len();
+                                syntax_lines.insert(index, spans);
+                                flow.push(FlowLine {
+                                    text: plain,
+                                    style: fg_style,
+                                    spans: None,
+                                    bg: cell_bg,
+                                    align: FlowAlign::Left,
+                                    source_range: None,
+                                    source_block: None,
+                                });
+                            }
+                        }
+                        let stdout = text(block, "stdout");
+                        if !stdout.trim().is_empty() {
+                            for line in wrap(stdout.trim_end(), wrap_w.saturating_sub(2)) {
+                                flow.push(FlowLine::styled(
+                                    format!("  {line}"),
+                                    muted,
+                                    cell_bg,
+                                    FlowAlign::Left,
+                                ));
+                            }
+                        }
+                        let result = text(block, "result");
+                        if !result.trim().is_empty() {
+                            flow.push(FlowLine::styled(
+                                format!("  => {result}"),
+                                accent,
+                                cell_bg,
+                                FlowAlign::Left,
+                            ));
+                        }
+                        if !text(block, "traceback").is_empty() {
+                            flow.push(FlowLine::styled(
+                                format!("  {} Traceback available (Ctrl-O in GUI)", glyphs.trace),
+                                danger,
+                                cell_bg,
+                                FlowAlign::Left,
+                            ));
+                        }
+                        if !bare {
+                            let rule_w = wrap_w.saturating_sub(2).max(1);
+                            flow.push(FlowLine::styled(
+                                "─".repeat(rule_w),
+                                border,
+                                cell_bg,
+                                FlowAlign::Left,
+                            ));
+                        }
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                    "permission" => {
+                        let state = text(block, "state");
+                        let action = text(block, "action");
+                        if action == "operator.ask" {
+                            let (state_label, state_style) = match state {
+                                "answered" => ("Question answered", success.bold()),
+                                "declined" => ("Question declined", danger.bold()),
+                                "expired" => ("Question expired", muted),
+                                "cancelled" => ("Question cancelled", muted),
+                                _ => ("Question pending", warning.bold()),
+                            };
+                            flow.push(FlowLine::plain(
+                                format!("{} {state_label}", glyphs.permission),
+                                state_style,
+                            ));
+                            for line in wrap(text(block, "ask"), wrap_w) {
+                                flow.push(FlowLine::plain(line, fg_style));
+                            }
+                            let options: Vec<&str> = block
+                                .get("options")
+                                .and_then(Value::as_array)
+                                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                                .unwrap_or_default();
+                            for (index, option) in options.iter().enumerate() {
+                                flow.push(FlowLine::plain(
+                                    format!("  {}. {option}", index + 1),
+                                    accent,
+                                ));
+                            }
+                            let answer = text(block, "answer");
+                            if !answer.is_empty() {
+                                for line in wrap(&format!("  answer: {answer}"), wrap_w) {
+                                    flow.push(FlowLine::plain(line, muted));
+                                }
+                            }
+                            if state == "pending" {
+                                let hint = if options.is_empty() {
+                                    "  Alt-P to answer, or reply in the prompt below"
+                                } else {
+                                    "  Alt-P to choose an option, or reply in the prompt below"
+                                };
+                                flow.push(FlowLine::plain(hint, accent));
+                            }
+                            flow.push(FlowLine::plain("", fg_style));
+                        } else {
+                            let (state_label, state_style) = match state {
+                                "approved" => ("Permission approved", success.bold()),
+                                "denied" => ("Permission denied", danger.bold()),
+                                _ => ("Permission pending", warning.bold()),
+                            };
+                            flow.push(FlowLine::plain(
+                                format!("{} {state_label}", glyphs.permission),
+                                state_style,
+                            ));
+                            for line in wrap(text(block, "ask"), wrap_w) {
+                                flow.push(FlowLine::plain(line, fg_style));
+                            }
+                            flow.push(FlowLine::plain(
+                                format!(
+                                    "  action: {}   resource: {}",
+                                    action,
+                                    text(block, "resource")
+                                ),
+                                muted,
+                            ));
+                            for line in permission_provenance_lines(block) {
+                                flow.push(FlowLine::plain(format!("  {line}"), muted));
+                            }
+                            if state == "pending" {
+                                flow.push(FlowLine::plain(
+                                    "  [ Deny ]   [ Approve once ]   [ Session ]   [ Workspace ]   [ Global ]",
+                                    accent,
+                                ));
+                            }
+                            flow.push(FlowLine::plain("", fg_style));
+                        }
+                    }
+                    _ => {
+                        for line in wrap(text(block, "text"), wrap_w) {
+                            flow.push(FlowLine::plain(line, fg_style));
+                        }
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                }
+                if matches!(block_kind, "user" | "say" | "closing" | "thought") {
+                    for line in block_start..flow.len() {
+                        actions.push(ActionRegion {
+                            line,
+                            x_off: 0,
+                            width: 0,
+                            id: format!("message:{block_index}"),
+                        });
+                    }
+                }
+            }
+        }
+        // Queued prompts render as message bubbles: pending items use warning
+        // styling with edit/cancel controls, claimed items use the sending
+        // style, and a claimed item already present as a transcript message is
+        // not drawn twice.
+        if let Some(queue) = snapshot.get("queue").and_then(Value::as_array) {
+            let paused = snapshot
+                .get("queue_paused")
+                .and_then(Value::as_str)
+                .filter(|reason| !reason.is_empty());
+            let transcript = snapshot
+                .get("transcript")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let items: Vec<automata_ui::projection::QueueItemProjection> = queue
+                .iter()
+                .filter_map(automata_ui::projection::QueueItemProjection::from_json)
+                .collect();
+            let left_block = spec.bubble == BubbleStyle::Left;
+            let bubble_w = if left_block {
+                area.w
+            } else {
+                (area.w * 3 / 4).max(30).min(82).min(area.w)
+            };
+            let align = if left_block {
+                FlowAlign::Left
+            } else {
+                FlowAlign::Right(bubble_w)
+            };
+            let line_base = match align {
+                FlowAlign::Right(width) => area.w.saturating_sub(width).saturating_add(2),
+                FlowAlign::Left => gutter,
+            };
+            let mut rendered_any = false;
+            for (index, item) in items.iter().enumerate() {
+                let already_sent = item.claimed
+                    && transcript.iter().rev().take(8).any(|block| {
+                        block.get("type").and_then(Value::as_str) == Some("user")
+                            && block.get("text").and_then(Value::as_str) == Some(item.text.as_str())
+                    });
+                if already_sent {
+                    continue;
+                }
+                rendered_any = true;
+                let bubble_bg = if item.claimed { raised } else { surface };
+                let delivery = if item.mode == "next_round" {
+                    "next model round"
+                } else {
+                    "next turn"
+                };
+                let mut label = if item.claimed {
+                    format!("You · sending to model · {delivery}")
+                } else {
+                    format!("You · queued · {delivery}")
+                };
+                if index == 0
+                    && !item.claimed
+                    && let Some(reason) = paused
+                {
+                    label.push_str(&format!(" · paused: {reason}"));
+                }
+                if !item.attachments.is_empty() {
+                    label.push_str(&format!(" · {} attachment(s)", item.attachments.len()));
+                }
+                let label_style = if item.claimed {
+                    accent.bold()
+                } else {
+                    warning.bold()
+                };
+                flow.push(FlowLine::styled(label, label_style, Some(bubble_bg), align));
+                push_markdown_source(
+                    &mut flow,
+                    view,
+                    &item.text,
+                    theme,
+                    bubble_w.saturating_sub(4),
+                    if item.claimed { fg_style } else { muted },
+                    Some(bubble_bg),
+                    align,
+                    false,
+                    &mut sources,
+                );
+                if let Some(dispatch) = &item.dispatch {
+                    let effort = dispatch.effort.as_deref().unwrap_or("default");
+                    let mut detail = format!(
+                        "  dispatched {}/{effort} {}",
+                        dispatch.model, dispatch.agent
+                    );
+                    if !dispatch.permissions.is_empty() {
+                        detail.push_str(&format!(" · {}", dispatch.permissions));
+                    }
+                    flow.push(FlowLine::styled(detail, muted, Some(bubble_bg), align));
+                }
+                if !item.claimed {
+                    let line_index = flow.len();
+                    flow.push(FlowLine::styled(
+                        "  [ Edit ]  [ Cancel ]",
+                        warning.bold(),
+                        Some(bubble_bg),
+                        align,
+                    ));
+                    actions.push(ActionRegion {
+                        line: line_index,
+                        x_off: line_base.saturating_add(2),
+                        width: 8,
+                        id: format!("queue:edit:{}", item.id),
+                    });
+                    actions.push(ActionRegion {
+                        line: line_index,
+                        x_off: line_base.saturating_add(12),
+                        width: 10,
+                        id: format!("queue:cancel:{}", item.id),
+                    });
+                }
+                flow.push(FlowLine::plain("", fg_style));
+            }
+            if rendered_any {
+                flow.push(FlowLine::plain("", fg_style));
+            }
+        }
+        ConversationDocument {
+            flow,
+            syntax_lines,
+            toggle_lines,
+            actions,
+            sources: std::rc::Rc::new(sources),
+        }
+    };
+    if let Some(key) = key {
+        CONVERSATION_CACHE.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if let Some((existing, document)) = slot.as_ref()
+                && existing == &key
+            {
+                return std::rc::Rc::clone(document);
+            }
+            let document = std::rc::Rc::new(build());
+            *slot = Some((key, std::rc::Rc::clone(&document)));
+            document
+        })
+    } else {
+        std::rc::Rc::new(build())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_conversation(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    style: &str,
+    view: &ViewState,
+    spec: &StyleSpec,
+    area: Rect,
+    composer: Rect,
+    regions: &mut HitMap,
+    show_context: bool,
+) {
+    let document = conversation_document(snapshot, theme, view, spec, area, style);
+    *view.conversation_sources.borrow_mut() = std::rc::Rc::clone(&document.sources);
+    let flow = &document.flow;
+    let syntax_lines = &document.syntax_lines;
+    let toggle_lines = &document.toggle_lines;
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent");
+    let border = fg(theme, "border");
+    let search_term = view.search.as_deref().filter(|term| !term.is_empty());
+    let search_visible: Option<Vec<usize>> = search_term.map(|term| {
+        let needle = term.to_lowercase();
+        flow.iter()
+            .enumerate()
+            .filter(|(_, line)| line.text.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect()
+    });
+    let match_count = search_visible.as_ref().map_or(0, Vec::len);
+    let selected_match = if match_count == 0 {
+        0
+    } else {
+        view.search_selected.min(match_count - 1)
+    };
+    let content_height = area.h;
+    let total_lines = search_visible.as_ref().map_or(flow.len(), Vec::len);
+    let max_scroll = total_lines.saturating_sub(content_height);
+    view.conversation_metrics.set(ConversationMetrics {
+        total_lines,
+        content_height,
+        search_active: search_term.is_some(),
+        viewport_x: area.x,
+        viewport_y: area.y,
+        viewport_w: area.w,
+    });
+    let detached = !view.follow_live && search_term.is_none();
+    let start = if search_term.is_some() && total_lines > 0 {
+        selected_match
+            .saturating_sub(content_height / 2)
+            .min(max_scroll)
+    } else if detached {
+        view.detached_top.unwrap_or(max_scroll).min(max_scroll)
+    } else {
+        max_scroll
+    };
+    let effective_scroll = if detached {
+        max_scroll.saturating_sub(start)
+    } else {
+        0
+    };
+    if search_term.is_some() && total_lines == 0 {
+        write(
+            buffer,
+            area.x + 1,
+            area.y,
+            "No transcript matches",
+            area.w.saturating_sub(1),
+            muted,
+        );
+    }
+    let log_gutter = spec.line_numbers;
+    let gutter = if log_gutter { 5 } else { 1 };
+    view.selection_clip.set(Some(SelectionClip::new(
+        area.x.saturating_add(gutter),
+        area.y,
+        area.w.saturating_sub(gutter + 1),
+        area.h,
+    )));
+    let mut source_rows = Vec::new();
+    let rows_to_draw = total_lines.saturating_sub(start).min(content_height);
+    for offset in 0..rows_to_draw {
+        let display_index = start + offset;
+        let line_index = search_visible
+            .as_ref()
+            .map_or(display_index, |visible| visible[display_index]);
+        let row = area.y + offset;
+        let line = &flow[line_index];
+        source_rows.push((row, line.source_block, line.source_range));
+        for action in document
+            .actions
+            .iter()
+            .filter(|action| action.line == line_index && action.width == 0)
+        {
+            regions.push(
+                action.id.clone(),
+                Rect::new(area.x + gutter, row, area.w.saturating_sub(gutter + 1), 1),
+            );
+        }
+        if let Some(show_id) = toggle_lines.get(&line_index) {
+            regions.push(
+                format!("show:toggle:{show_id}"),
+                Rect::new(area.x + gutter, row, area.w.saturating_sub(gutter + 1), 1),
+            );
+        }
+        for action in document
+            .actions
+            .iter()
+            .filter(|action| action.line == line_index && action.width > 0)
+        {
+            regions.push(
+                action.id.clone(),
+                Rect::new(area.x + action.x_off, row, action.width, 1),
+            );
+        }
+        if search_term.is_some() {
+            let selected = display_index == selected_match;
+            let prefix = if selected { "› " } else { "  " };
+            let prefix_style = if selected { accent.bold() } else { muted };
+            write(buffer, area.x + 1, row, prefix, 2, prefix_style);
+            let x = area.x + 3;
+            let width = area.w.saturating_sub(4);
+            if let Some(spans) = syntax_lines.get(&line_index) {
+                write_spans(buffer, x, row, spans, width);
+            } else if let Some(spans) = &line.spans {
+                write_spans(buffer, x, row, spans, width);
+            } else {
+                let style = if selected { accent.bold() } else { line.style };
+                write(buffer, x, row, &line.text, width, style);
+            }
+            continue;
+        }
+        let content_x;
+        let content_w;
+        if let FlowAlign::Right(bubble_w) = line.align {
+            let bx = area.right().saturating_sub(bubble_w);
+            if let Some(bg_style) = line.bg {
+                fill(buffer, Rect::new(bx, row, bubble_w, 1), bg_style);
+            }
+            content_x = bx + 2;
+            content_w = bubble_w.saturating_sub(4);
+            let available = content_w;
+            if let Some(spans) = &line.spans {
+                write_spans(buffer, content_x, row, spans, available);
+            } else {
+                write(buffer, content_x, row, &line.text, available, line.style);
+            }
+        } else {
+            if log_gutter {
+                write_right(
+                    buffer,
+                    area.x,
+                    row,
+                    3,
+                    &format!("{:03}", line_index + 1),
+                    fg(theme, "faint"),
+                );
+                buffer.set(area.x + 4, row, '│', border);
+            }
+            if let Some(bg_style) = line.bg {
+                fill(buffer, Rect::new(area.x, row, area.w, 1), bg_style);
+            }
+            content_x = area.x + gutter;
+            content_w = area.w.saturating_sub(gutter + 1);
+            if let Some(spans) = syntax_lines.get(&line_index) {
+                write_spans(
+                    buffer,
+                    content_x + 1,
+                    row,
+                    spans,
+                    content_w.saturating_sub(1),
+                );
+            } else if let Some(spans) = &line.spans {
+                write_spans(buffer, content_x, row, spans, content_w);
+            } else {
+                write(buffer, content_x, row, &line.text, content_w, line.style);
+            }
+        }
+    }
+    *view.conversation_source_rows.borrow_mut() = source_rows;
+    render_composer(
+        buffer,
+        snapshot,
+        theme,
+        view,
+        spec,
+        composer,
+        &meta_for_composer(snapshot),
+        search_term,
+        match_count,
+        selected_match,
+        effective_scroll,
+        content_height,
+        regions,
+    );
+    render_dock_footer(
+        buffer,
+        snapshot,
+        theme,
+        view,
+        spec,
+        composer,
+        search_term,
+        match_count,
+        selected_match,
+        effective_scroll,
+        show_context,
+        regions,
+    );
+}
+
+fn meta_for_composer(snapshot: &Value) -> Meta {
+    snapshot_meta(snapshot)
+}
+
+pub struct ComposerDraftLayout {
+    pub lines: Vec<String>,
+    pub cursor_row: usize,
+    pub cursor_char: usize,
+}
+
+pub fn composer_input_width(spec: &StyleSpec, width: usize) -> usize {
+    let inward = if spec.composer == ComposerStyle::Box {
+        2
+    } else {
+        1
+    };
+    let prompt_x = inward;
+    let input_x = prompt_x + 2;
+    let send_w = text_width("[ Send ]");
+    let send_x = width.saturating_sub(send_w + 2);
+    send_x.saturating_sub(input_x + 1)
+}
+
+pub fn layout_composer_draft(draft: &str, cursor: usize, max_width: usize) -> ComposerDraftLayout {
+    let max_width = max_width.max(1);
+    let cursor = cursor.min(draft.chars().count());
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut used = 0usize;
+    let mut cursor_pos: Option<(usize, usize)> = None;
+    for (index, ch) in draft.chars().enumerate() {
+        if index == cursor {
+            cursor_pos = Some((lines.len(), current.chars().count()));
+        }
+        if ch == '\n' {
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+            continue;
+        }
+        if ch == '\r' {
+            continue;
+        }
+        let cw = unicode_width::UnicodeWidthChar::width(ch)
+            .unwrap_or(1)
+            .max(1);
+        if used > 0 && used + cw > max_width {
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        if cw <= max_width {
+            current.push(ch);
+            used += cw;
+        }
+    }
+    let cursor_pos = cursor_pos.unwrap_or((lines.len(), current.chars().count()));
+    lines.push(current);
+    ComposerDraftLayout {
+        lines,
+        cursor_row: cursor_pos.0,
+        cursor_char: cursor_pos.1,
+    }
+}
+
+pub fn layout_composer_draft_lines(draft: &str, max_width: usize) -> Vec<String> {
+    layout_composer_draft(draft, 0, max_width).lines
+}
+
+pub fn composer_height_for(
+    draft: &str,
+    cursor: usize,
+    spec: &StyleSpec,
+    width: usize,
+    height: usize,
+    content_y: usize,
+) -> usize {
+    let input_width = composer_input_width(spec, width).max(1);
+    let layout = layout_composer_draft(draft, cursor, input_width);
+    let max_composer = height.saturating_sub(content_y + 4).max(4);
+    let max_input_lines = max_composer.saturating_sub(3).clamp(1, 8);
+    let visible_lines = layout.lines.len().clamp(1, max_input_lines);
+    (visible_lines + 3).min(max_composer).max(4)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_composer(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    rect: Rect,
+    meta: &Meta,
+    _search_term: Option<&str>,
+    _match_count: usize,
+    _selected_match: usize,
+    _effective_scroll: usize,
+    _content_height: usize,
+    regions: &mut HitMap,
+) {
+    if rect.h < 4 || rect.w < 20 {
+        return;
+    }
+    let glyphs = spec.glyphs();
+    let border = fg(theme, "border");
+    let boxed = spec.composer == ComposerStyle::Box;
+    let plain = spec.composer == ComposerStyle::Plain;
+    let surface = widget_surface(theme, view.transparent_background, "surface", "text");
+    let inward = if boxed { 2 } else { 1 };
+    let input_first_y = rect.y + 1;
+    let chips_y = rect.y + rect.h.saturating_sub(2);
+    let input_rows = chips_y.saturating_sub(input_first_y).max(1);
+    if !plain {
+        fill(
+            buffer,
+            Rect::new(rect.x, rect.y + 1, rect.w, rect.h.saturating_sub(2)),
+            surface,
+        );
+        let ch = spec.divider_char().unwrap_or('─');
+        let bottom = rect.bottom().saturating_sub(1);
+        rule(buffer, rect.x, rect.y, rect.w, ch, border);
+        if boxed {
+            buffer.set(rect.x, rect.y, '┌', border);
+            buffer.set(rect.right().saturating_sub(1), rect.y, '┐', border);
+            for row in (rect.y + 1)..bottom {
+                buffer.set(rect.x, row, '│', border);
+                buffer.set(rect.right().saturating_sub(1), row, '│', border);
+            }
+        }
+        rule(buffer, rect.x, bottom, rect.w, ch, border);
+        if boxed {
+            buffer.set(rect.x, bottom, '└', border);
+            buffer.set(rect.right().saturating_sub(1), bottom, '┘', border);
+        }
+    }
+    let prompt_x = rect.x + inward;
+    let input_x = prompt_x + 2;
+    let send = "[ Send ]";
+    let send_w = text_width(send);
+    let send_x = rect.right().saturating_sub(send_w + 2);
+    let input_w = composer_input_width(spec, rect.w).max(1);
+    let prompt_glyph = if text(snapshot, "status") == "streaming" {
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        FRAMES[view.spinner_frame % FRAMES.len()].to_string()
+    } else {
+        glyphs.prompt.to_owned()
+    };
+    write(
+        buffer,
+        prompt_x,
+        input_first_y,
+        &prompt_glyph,
+        2,
+        fg(theme, "accent").bold(),
+    );
+    let layout = layout_composer_draft(&view.draft, view.cursor, input_w);
+    let max_lines = input_rows.max(1);
+    regions.push(
+        "composer.input",
+        Rect::new(input_x, input_first_y, input_w, max_lines),
+    );
+    let scroll_start = if layout.lines.len() <= max_lines {
+        0
+    } else {
+        layout.cursor_row.saturating_sub(max_lines - 1)
+    };
+    let input_style = if view.draft.is_empty() {
+        fg(theme, "muted")
+    } else {
+        fg(theme, "text")
+    };
+    if view.draft.is_empty() {
+        write_ellipsis(
+            buffer,
+            input_x,
+            input_first_y,
+            "Message the agent…",
+            input_w,
+            input_style,
+        );
+    } else {
+        for (index, line) in layout
+            .lines
+            .iter()
+            .enumerate()
+            .skip(scroll_start)
+            .take(max_lines)
+        {
+            let row = input_first_y + (index - scroll_start);
+            let rendered = if index == layout.cursor_row {
+                let mut chars: Vec<char> = line.chars().collect();
+                let at = layout.cursor_char.min(chars.len());
+                chars.insert(at, if view.caret_on { '▏' } else { ' ' });
+                chars.into_iter().collect::<String>()
+            } else {
+                line.clone()
+            };
+            write(buffer, input_x, row, &rendered, input_w, input_style);
+        }
+    }
+    if rect.w > send_w + 6 {
+        let send_hovered = view.hovered.as_deref() == Some("composer.send");
+        let send_style = if send_hovered {
+            solid(theme, "focus", "bg").bold()
+        } else {
+            solid(theme, "accent", "bg").bold()
+        };
+        write(buffer, send_x, chips_y, send, send_w, send_style);
+        regions.push("composer.send", Rect::new(send_x, chips_y, send_w, 1));
+    }
+    let mut x = rect.x + inward;
+    let max_x = send_x.saturating_sub(1);
+    let mut chips = Vec::new();
+    if matches!(text(snapshot, "status"), "streaming" | "permission") {
+        chips.push((
+            "composer.delivery",
+            format!(
+                " {} ▾ ",
+                if view.queue_next_round {
+                    "next model round"
+                } else {
+                    "next turn"
+                }
+            ),
+        ));
+    }
+    chips.extend([
+        ("composer.model", format!(" {} ▾ ", meta.model)),
+        ("composer.effort", format!(" effort {} ▾ ", meta.effort)),
+        ("composer.agent", format!(" {} ▾ ", meta.agent)),
+    ]);
+    for (id, label) in chips {
+        let chip_w = text_width(&label);
+        if x + chip_w > max_x {
+            break;
+        }
+        let chip_style = if view.pressed.as_deref() == Some(id) {
+            solid(theme, "accent", "bg").bold().underline()
+        } else if view.hovered.as_deref() == Some(id)
+            || view.picker.as_deref() == Some(id.trim_start_matches("composer."))
+        {
+            solid(theme, "focus", "bg").bold()
+        } else {
+            solid(theme, "selection", "text")
+        };
+        write_strip(buffer, x, chips_y, &label, chip_w, chip_style);
+        regions.push(id, Rect::new(x, chips_y, chip_w, 1));
+        x += chip_w + 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dock_footer(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    composer: Rect,
+    search_term: Option<&str>,
+    match_count: usize,
+    selected_match: usize,
+    effective_scroll: usize,
+    show_context: bool,
+    regions: &mut HitMap,
+) {
+    let y = composer.bottom();
+    if y >= buffer.height() || composer.w < 4 {
+        return;
+    }
+    let x = composer.x;
+    let w = composer.w;
+    let bar = spec.footer == FooterStyle::Bar;
+    if bar {
+        fill(
+            buffer,
+            Rect::new(x, y, w, 1),
+            widget_surface(theme, view.transparent_background, "surface", "muted"),
+        );
+    }
+    let hint = if let Some(error) = &view.error {
+        format!("! {error}")
+    } else if let Some(notice) = &view.notice {
+        notice.clone()
+    } else if let Some(selection) = view.selection {
+        let count = selected_text(buffer, selection).chars().count();
+        format!("{count} selected · Ctrl+C or Ctrl+Shift+C copy · Esc clear")
+    } else if !draft_attachments(&view.draft).is_empty() {
+        let attachments = draft_attachments(&view.draft);
+        let names = attachments
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let detail = attachments
+            .first()
+            .and_then(|(id, _)| view.attachment_metadata.get(id))
+            .map_or_else(String::new, |meta| {
+                format!(
+                    " · {}",
+                    automata_ui::projection::AttachmentProjection::from_json(meta).detail()
+                )
+            });
+        format!("Attachments: {} · {names}{detail}", attachments.len())
+    } else if let Some(term) = search_term {
+        format!(
+            "Search: {term}   {}/{}   n/N next/prev   Ctrl-F edit   Esc clear",
+            if match_count == 0 {
+                0
+            } else {
+                selected_match + 1
+            },
+            match_count
+        )
+    } else {
+        let ctx = snapshot.get("context").unwrap_or(&Value::Null);
+        let ctx_label = context_percent_label(ctx);
+        let status = text(snapshot, "status");
+        let queued = snapshot
+            .get("queue")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let paused = snapshot
+            .get("queue_paused")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty());
+        let queue_prefix = match (queued, paused) {
+            (0, _) => String::new(),
+            (count, Some(_)) => format!("{count} queued paused · "),
+            (count, None) => format!("{count} queued · "),
+        };
+        let scroll_prefix = if effective_scroll > 0 {
+            format!("{queue_prefix}↑{effective_scroll}   ")
+        } else {
+            queue_prefix
+        };
+        let stream_suffix = if status == "streaming" {
+            format!("   streaming {}s", view.stream_elapsed)
+        } else {
+            String::new()
+        };
+        let ctx_suffix = if show_context {
+            format!("   ctx {ctx_label}")
+        } else {
+            String::new()
+        };
+        let paused = snapshot
+            .get("paused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let paused_suffix = if paused { "   PAUSED" } else { "" };
+        if !spec.footer_hints {
+            if show_context {
+                format!("{scroll_prefix}ctx {ctx_label}{paused_suffix}{stream_suffix}")
+            } else {
+                format!("{scroll_prefix}{paused_suffix}{stream_suffix}")
+            }
+        } else if w < 66 {
+            format!("{scroll_prefix}F1 help  Ctrl-P cmds  Enter send{ctx_suffix}{paused_suffix}")
+        } else if status == "permission" {
+            format!(
+                "{scroll_prefix}F1 help   Ctrl-P actions   Enter send   Alt-A/D permission{ctx_suffix}{paused_suffix}"
+            )
+        } else {
+            format!(
+                "{scroll_prefix}F1 help   Ctrl-P commands   Shift-Tab agent   Ctrl-T effort{ctx_suffix}{paused_suffix}{stream_suffix}"
+            )
+        }
+    };
+    let style = if view.error.is_some() {
+        if bar {
+            solid(theme, "surface", "danger").bold()
+        } else {
+            fg(theme, "danger").bold()
+        }
+    } else if view.notice.is_some() {
+        if bar {
+            solid(theme, "surface", "accent").bold()
+        } else {
+            fg(theme, "accent").bold()
+        }
+    } else if search_term.is_some() {
+        if bar {
+            solid(theme, "surface", "accent")
+        } else {
+            fg(theme, "accent")
+        }
+    } else if bar {
+        solid(theme, "surface", "muted")
+    } else {
+        fg(theme, "muted")
+    };
+    let jump_label = if view.conversation_detached() {
+        let metrics = view.conversation_metrics.get();
+        if metrics.total_lines > view.detached_baseline {
+            " Jump to current · new "
+        } else {
+            " Jump to current "
+        }
+    } else {
+        ""
+    };
+    let jump_w = if jump_label.is_empty() {
+        0
+    } else {
+        (jump_label.chars().count() + 2).min(w.saturating_sub(2))
+    };
+    // The workspace footer owns the rightmost cells of this row; keep the
+    // jump button immediately to its left so the later draw cannot erase it.
+    let path_reserve = if jump_w > 0 {
+        text_width(&workspace_path(snapshot))
+            .min(w / 2)
+            .saturating_add(2)
+    } else {
+        0
+    };
+    let hint_w = w.saturating_sub(2).saturating_sub(jump_w + path_reserve);
+    write_ellipsis(buffer, x + 1, y, &hint, hint_w, style);
+    if jump_w > 0 {
+        let bx = x + w.saturating_sub(jump_w + path_reserve + 1);
+        let button_style = if bar {
+            solid(theme, "surface", "accent").bold()
+        } else {
+            fg(theme, "accent").bold()
+        };
+        write_ellipsis(
+            buffer,
+            bx,
+            y,
+            &format!("[{jump_label}]"),
+            jump_w,
+            button_style,
+        );
+        regions.push(
+            "conversation.jump_current".to_owned(),
+            Rect::new(bx, y, jump_w, 1),
+        );
+    }
+}
+
+fn render_snapshot_base(
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    style: &str,
+    theme: &Theme,
+    view: &ViewState,
+    regions: &mut HitMap,
+) -> CellBuffer {
+    let mut buffer = CellBuffer::new(width, height);
+    if width < 60 || height < 16 {
+        let line_one = "terminal too small";
+        let line_two = format!("{width}x{height} (min 60x16)");
+        let x1 = width.saturating_sub(line_one.len()) / 2;
+        let x2 = width.saturating_sub(line_two.chars().count()) / 2;
+        let y = height / 2;
+        buffer.write_text(x1, y, line_one, width, Style::default().bold());
+        buffer.write_text(x2, y + 1, &line_two, width, Style::default());
+        return buffer;
+    }
+    let background = if view.transparent_background {
+        Style::default().fg(crate::paint::colour(theme, "text"))
+    } else {
+        Style::default()
+            .fg(crate::paint::colour(theme, "bg"))
+            .bg(crate::paint::colour(theme, "bg"))
+    };
+    fill(&mut buffer, Rect::new(0, 0, width, height), background);
+    let spec = &view.style_spec;
+    let layout = compute_layout(spec, view, width);
+    let show_workspace_in_header = !layout.sidebar;
+    let show_footer_context = !layout.sidebar && !layout.rail && !layout.inspector;
+    let session_tabs_y = if spec.navigation == Navigation::LeftRail
+        && !(spec.sidebar
+            && spec.sidebar_style == SidebarStyle::Rail
+            && view.sidebar_visible
+            && width >= spec.sidebar_min_width)
+    {
+        3
+    } else {
+        spec.header_height()
+    };
+    if spec.navigation == Navigation::LeftRail && !layout.rail {
+        let mut fallback = (*spec).clone();
+        fallback.header = HeaderStyle::Bar;
+        fallback.tabs = TabStyle::Inline;
+        render_ayu_header(
+            &mut buffer,
+            snapshot,
+            theme,
+            view,
+            &fallback,
+            width,
+            regions,
+            show_workspace_in_header,
+        );
+    } else {
+        match spec.header {
+            HeaderStyle::Editorial => {
+                render_paper_header(&mut buffer, snapshot, theme, view, spec, width, regions);
+            }
+            HeaderStyle::Instrument => {
+                render_phosphor_header(&mut buffer, snapshot, theme, view, spec, width, regions);
+            }
+            HeaderStyle::Fields => {
+                render_orchid_header(
+                    &mut buffer,
+                    snapshot,
+                    theme,
+                    view,
+                    spec,
+                    width,
+                    regions,
+                    show_workspace_in_header,
+                );
+            }
+            HeaderStyle::Bar => {
+                render_ayu_header(
+                    &mut buffer,
+                    snapshot,
+                    theme,
+                    view,
+                    spec,
+                    width,
+                    regions,
+                    show_workspace_in_header,
+                );
+            }
+        }
+    }
+    render_workspace_session_tabs(
+        &mut buffer,
+        snapshot,
+        theme,
+        view,
+        spec,
+        session_tabs_y,
+        width,
+        regions,
+    );
+    if layout.rail {
+        render_orchid_rail(
+            &mut buffer,
+            snapshot,
+            theme,
+            view,
+            spec,
+            layout.rail_w,
+            layout.content_y,
+            height,
+            !layout.inspector,
+        );
+    } else if layout.sidebar {
+        render_sidebar(
+            &mut buffer,
+            snapshot,
+            theme,
+            view,
+            spec,
+            layout.sidebar_w,
+            layout.content_y,
+            height,
+            regions,
+        );
+    }
+    if layout.inspector {
+        render_inspector(&mut buffer, snapshot, theme, view, &layout, height);
+    }
+    let open_tabs_empty = snapshot
+        .get("open_sessions")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    if open_tabs_empty {
+        let area = Rect::new(
+            layout.col_x,
+            layout.content_y,
+            layout.col_w,
+            height.saturating_sub(layout.content_y + 1),
+        );
+        let title = "No open session tab";
+        let hint = "Ctrl-P → Sessions: manage sessions to open a session tab";
+        let center_y = area.y + area.h.saturating_sub(2) / 2;
+        let title_w = text_width(title);
+        let hint_w = text_width(hint);
+        write(
+            &mut buffer,
+            area.x + area.w.saturating_sub(title_w) / 2,
+            center_y,
+            title,
+            area.w,
+            fg(theme, "text").bold(),
+        );
+        write_ellipsis(
+            &mut buffer,
+            area.x + area.w.saturating_sub(hint_w.min(area.w)) / 2,
+            center_y + 1,
+            hint,
+            area.w,
+            fg(theme, "muted"),
+        );
+    } else if view.tab == Tab::Conversation {
+        let composer_h = composer_height_for(
+            &view.draft,
+            view.cursor,
+            spec,
+            layout.col_w,
+            height,
+            layout.content_y,
+        );
+        let composer_top = height.saturating_sub(1 + composer_h);
+        let content_h = composer_top.saturating_sub(layout.content_y);
+        let area = Rect::new(layout.col_x, layout.content_y, layout.col_w, content_h);
+        let composer = Rect::new(
+            layout.col_x,
+            composer_top,
+            layout.col_w,
+            composer_h.min(height.saturating_sub(composer_top)),
+        );
+        render_conversation(
+            &mut buffer,
+            snapshot,
+            theme,
+            style,
+            view,
+            spec,
+            area,
+            composer,
+            regions,
+            show_footer_context,
+        );
+    } else {
+        let content_h = height.saturating_sub(layout.content_y).saturating_sub(1);
+        let area = Rect::new(layout.col_x, layout.content_y, layout.col_w, content_h);
+        view.selection_clip
+            .set(Some(SelectionClip::new(area.x, area.y, area.w, area.h)));
+        render_tab_view(&mut buffer, snapshot, theme, view, area, regions);
+        let hint = if show_footer_context {
+            format!(
+                "{}   ctx {}",
+                tab_footer_hint(view.tab),
+                context_percent_label(snapshot.get("context").unwrap_or(&Value::Null))
+            )
+        } else {
+            tab_footer_hint(view.tab).to_owned()
+        };
+        let footer = if spec.footer_hints {
+            hint
+        } else {
+            String::new()
+        };
+        if !footer.is_empty() {
+            let y = height.saturating_sub(1);
+            let bar = spec.footer == FooterStyle::Bar;
+            if bar {
+                fill(
+                    &mut buffer,
+                    Rect::new(layout.col_x, y, layout.col_w, 1),
+                    solid(theme, "surface", "muted"),
+                );
+            }
+            let style = if bar {
+                solid(theme, "surface", "muted")
+            } else {
+                fg(theme, "muted")
+            };
+            write_ellipsis(
+                &mut buffer,
+                layout.col_x + 1,
+                y,
+                &footer,
+                layout.col_w.saturating_sub(2),
+                style,
+            );
+        }
+    }
+    draw_workspace_footer(&mut buffer, snapshot, theme, spec, view, regions);
+    buffer
+}
+
+/// Render the base frame plus one modal overlay: `help`, `palette`,
+/// `artifact` or `permission`. Unknown names render the base frame unchanged.
+#[must_use]
+pub fn render_snapshot_with_modal(
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    style: &str,
+    modal: Option<&str>,
+) -> CellBuffer {
+    let theme = style_theme(style);
+    render_snapshot_themed(snapshot, width, height, style, theme, modal)
+}
+
+fn wrap_name_list(prefix: &str, names: &[&str], max_width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = format!("{prefix}: ");
+    let indent = " ".repeat(prefix.len() + 2);
+    for (index, name) in names.iter().enumerate() {
+        let suffix = if index + 1 == names.len() { "" } else { "," };
+        let piece = format!("{name}{suffix}");
+        let separator = if current.ends_with(": ") || current == indent {
+            ""
+        } else {
+            " "
+        };
+        if current.chars().count() + separator.len() + piece.chars().count() > max_width {
+            lines.push(current.trim_end().to_owned());
+            current = format!("{indent}{piece}");
+        } else {
+            current.push_str(separator);
+            current.push_str(&piece);
+        }
+    }
+    if !current.trim().is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn draw_overlay_lines(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    width: usize,
+    height: usize,
+    title: &str,
+    lines: &[(String, Style)],
+    footer_hint: &str,
+    regions: &mut HitMap,
+    region_prefix: &str,
+) {
+    let text_style = style_for_theme(theme, "text");
+    let border = style_for_theme(theme, "border");
+    let accent = style_for_theme(theme, "accent");
+    let muted = style_for_theme(theme, "muted");
+    let box_width = width.min(76).saturating_sub(4).max(34);
+    let box_height = (lines.len() + 4).min(height.saturating_sub(2));
+    let x = width.saturating_sub(box_width) / 2;
+    let y = height.saturating_sub(box_height) / 2;
+    for row in y..(y + box_height).min(height) {
+        for col in x..(x + box_width).min(width) {
+            buffer.set(col, row, ' ', solid(theme, "surface-raised", "text"));
+        }
+    }
+    let top = format!(
+        "┌ {} {}┐",
+        title,
+        "─".repeat(box_width.saturating_sub(title.chars().count() + 4))
+    );
+    buffer.write_text(x, y, &top, box_width, accent);
+    let visible = box_height.saturating_sub(3);
+    for (index, (line, style)) in lines.iter().take(visible).enumerate() {
+        let row = y + 1 + index;
+        buffer.write_text(x + 2, row, line, box_width.saturating_sub(4), *style);
+        if region_prefix != "theme-editor" {
+            regions.push(
+                format!("{region_prefix}:{index}"),
+                Rect::new(x + 1, row, box_width.saturating_sub(2), 1),
+            );
+        }
+    }
+    let bottom_y = (y + box_height)
+        .saturating_sub(1)
+        .min(height.saturating_sub(1));
+    let hint = format!(
+        "└ {} {}┘",
+        footer_hint,
+        "─".repeat(box_width.saturating_sub(footer_hint.chars().count() + 4))
+    );
+    buffer.write_text(x, bottom_y, &hint, box_width, muted);
+    let _ = (text_style, border);
+}
+
+fn draw_picker_overlay(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    width: usize,
+    height: usize,
+    view: &ViewState,
+    regions: &mut HitMap,
+) {
+    let accent = style_for_theme(theme, "accent");
+    let text = style_for_theme(theme, "text");
+    let muted = style_for_theme(theme, "muted");
+    let selected_style = solid(theme, "selection", "text").bold();
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    if !view.picker_query.is_empty() {
+        lines.push((format!("› {}▏", view.picker_query), accent));
+    }
+    if view.picker_items.is_empty() {
+        lines.push((String::from("No matching options"), muted));
+    } else {
+        let selected = view
+            .picker_selected
+            .min(view.picker_items.len().saturating_sub(1));
+        let window = height.saturating_sub(8).max(3);
+        let start = selected.saturating_sub(window / 2);
+        let end = (start + window).min(view.picker_items.len());
+        let start = end.saturating_sub(window);
+        for (offset, item) in view.picker_items[start..end].iter().enumerate() {
+            let index = start + offset;
+            let is_group = view
+                .picker_ids
+                .get(index)
+                .is_some_and(|id| id == "__group__");
+            if is_group {
+                lines.push((item.clone(), accent.bold()));
+                continue;
+            }
+            let marker = if index == selected { "▸ " } else { "  " };
+            let style = if index == selected {
+                selected_style
+            } else {
+                text
+            };
+            lines.push((format!("{marker}{item}"), style));
+        }
+    }
+    if !view.picker_hint.is_empty() {
+        lines.push((view.picker_hint.clone(), muted));
+    }
+    draw_overlay_lines(
+        buffer,
+        theme,
+        width,
+        height,
+        &view.picker_title,
+        &lines,
+        "Esc close  Enter select  ↑/↓ move",
+        regions,
+        "picker",
+    );
+}
+
+fn draw_theme_editor(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    width: usize,
+    height: usize,
+    editor: &ThemeEditorState,
+    regions: &mut HitMap,
+) {
+    let accent = style_for_theme(theme, "accent");
+    let text = style_for_theme(theme, "text");
+    let muted = style_for_theme(theme, "muted");
+    let selected_style = solid(theme, "selection", "text").bold();
+    let roles = ThemeEditorState::roles();
+    let selected = editor.role_index.min(roles.len().saturating_sub(1));
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    lines.push((
+        format!(
+            "editing copy of {}  (s save user theme, Esc cancel)",
+            editor.original
+        ),
+        muted,
+    ));
+    let window = height.saturating_sub(10).max(4);
+    let start = selected.saturating_sub(window / 2);
+    let end = (start + window).min(roles.len());
+    let start = end.saturating_sub(window);
+    for (offset, role) in roles[start..end].iter().enumerate() {
+        let index = start + offset;
+        let value = if index == selected {
+            if editor.editing {
+                format!("› {role:<22} {}▏", editor.input)
+            } else {
+                format!("› {role:<22} {}", editor.current_value())
+            }
+        } else {
+            let saved = ThemeEditorState {
+                theme: editor.theme.clone(),
+                original: editor.original.clone(),
+                role_index: index,
+                editing: false,
+                input: String::new(),
+                message: String::new(),
+            };
+            format!("  {role:<22} {}", saved.current_value())
+        };
+        let style = if index == selected {
+            selected_style
+        } else {
+            text
+        };
+        lines.push((value, style));
+    }
+    if !editor.message.is_empty() {
+        lines.push((editor.message.clone(), accent));
+    }
+    for (index, (line, style)) in lines.iter().enumerate() {
+        let _ = index;
+        let _ = (line, style, accent);
+    }
+    draw_overlay_lines(
+        buffer,
+        theme,
+        width,
+        height,
+        &format!("Theme editor · {}", editor.theme.name),
+        &lines,
+        "↑/↓ role  Enter edit  b i u d r attrs  s save  Esc cancel",
+        regions,
+        "theme-editor",
+    );
+}
+
+fn session_day_label(updated_ms: u64, now_ms: u64) -> String {
+    const DAY: u64 = 86_400_000;
+    if updated_ms == 0 {
+        return String::from("Undated");
+    }
+    let today = now_ms / DAY;
+    let day = updated_ms / DAY;
+    if day >= today {
+        String::from("Today")
+    } else if day + 1 == today {
+        String::from("Yesterday")
+    } else {
+        let z = day as i64 + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!("{y:04}-{m:02}-{d:02}")
+    }
+}
+
+fn draw_workspace_footer(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    spec: &StyleSpec,
+    view: &ViewState,
+    regions: &mut HitMap,
+) {
+    let height = buffer.height();
+    let width = buffer.width();
+    if height == 0 || width == 0 {
+        return;
+    }
+    if view.error.is_some() {
+        // An error banner needs the whole bottom row.
+        return;
+    }
+    let y = height - 1;
+    let bar = spec.footer == FooterStyle::Bar;
+    let raw_path = workspace_path(snapshot);
+    let display_path = match std::env::var("HOME")
+        .ok()
+        .and_then(|home| raw_path.strip_prefix(&home).map(|rest| format!("~{rest}")))
+    {
+        Some(home_relative) if width_of_text(&home_relative) < width_of_text(&raw_path) => {
+            home_relative
+        }
+        _ => raw_path,
+    };
+    let path = display_path;
+    let label = clip_ellipsis(&path, width.saturating_sub(2).min(60));
+    let label_w = text_width(&label);
+    let x = width.saturating_sub(label_w + 1);
+    fill(
+        buffer,
+        Rect::new(
+            x.saturating_sub(1),
+            y,
+            width.saturating_sub(x.saturating_sub(1)),
+            1,
+        ),
+        if bar {
+            solid(theme, "surface", "muted")
+        } else {
+            widget_surface(theme, view.transparent_background, "bg", "text")
+        },
+    );
+    write(buffer, x, y, &label, label_w, fg(theme, "link").underline());
+    regions.push(String::from("workspace.path"), Rect::new(x, y, label_w, 1));
+}
+
+fn draw_kernel_popup(
+    buffer: &mut CellBuffer,
+    width: usize,
+    height: usize,
+    theme: &Theme,
+    title: &str,
+    message: &str,
+    regions: &mut HitMap,
+) {
+    let accent = style_for_theme(theme, "danger");
+    let border = style_for_theme(theme, "border");
+    let text_style = style_for_theme(theme, "text");
+    let muted = style_for_theme(theme, "muted");
+    let box_width = width.min(76).saturating_sub(4).max(36);
+    let inner = box_width.saturating_sub(4).max(16);
+    let mut lines: Vec<String> = Vec::new();
+    for raw in message.lines() {
+        if raw.trim().is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        lines.extend(wrap(raw, inner));
+    }
+    if lines.is_empty() {
+        lines.push(String::from("the session kernel reported an error"));
+    }
+    let max_lines = height.saturating_sub(8).max(3);
+    let box_height = (lines.len().min(max_lines) + 4)
+        .min(height.saturating_sub(2))
+        .max(6);
+    let x = width.saturating_sub(box_width) / 2;
+    let y = height.saturating_sub(box_height) / 2;
+    regions.push(
+        String::from("modal:kernel_error"),
+        Rect::new(x, y, box_width, box_height),
+    );
+    for row in y..(y + box_height).min(height) {
+        for col in x..(x + box_width).min(width) {
+            buffer.set(col, row, ' ', solid(theme, "surface-raised", "text"));
+        }
+    }
+    let head = format!(
+        "┌ {} {}┐",
+        title,
+        "─".repeat(box_width.saturating_sub(title.chars().count() + 4))
+    );
+    buffer.write_text(x, y, &head, box_width, accent.bold());
+    for (index, line) in lines.iter().take(box_height.saturating_sub(4)).enumerate() {
+        buffer.write_text(x + 2, y + 1 + index, line, inner, text_style);
+    }
+    buffer.write_text(x, y + box_height - 1, "└", 1, border);
+    buffer.write_text(x + box_width - 1, y + box_height - 1, "┘", 1, border);
+    buffer.write_text(
+        x + 2,
+        y + box_height - 1,
+        "Esc dismiss · kernel restarts automatically",
+        box_width.saturating_sub(4),
+        muted,
+    );
+}
+
+fn draw_modal(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    theme: &Theme,
+    view: &ViewState,
+    regions: &mut HitMap,
+) {
+    if let Some(message) = &view.kernel_popup {
+        let title = view.kernel_popup_title.as_deref().unwrap_or("Kernel error");
+        draw_kernel_popup(buffer, width, height, theme, title, message, regions);
+        return;
+    }
+    if view.picker.is_some() {
+        draw_picker_overlay(buffer, theme, width, height, view, regions);
+        return;
+    }
+    if let Some(editor) = &view.theme_editor {
+        if let Some(preview) = view.theme_override.as_ref() {
+            let _ = preview;
+        }
+        draw_theme_editor(buffer, theme, width, height, editor, regions);
+        return;
+    }
+    let Some(modal) = view.modal.as_deref() else {
+        return;
+    };
+    let text_style = style_for_theme(theme, "text");
+    let border = style_for_theme(theme, "border");
+    let accent = style_for_theme(theme, "accent");
+    let muted = style_for_theme(theme, "muted");
+    let (title, mut lines, footer_hint): (&str, Vec<String>, &str) = match modal {
+        "help" => (
+            "Keyboard shortcuts",
+            vec![
+                String::from("Enter    send prompt"),
+                String::from("Alt-Enter insert newline"),
+                String::from("Ctrl+P   command palette"),
+                String::from("Ctrl+F   search transcript"),
+                String::from("Ctrl+O   artifact viewer"),
+                String::from("F1       help"),
+                String::from("Ctrl+B   toggle sidebar"),
+                String::from("Ctrl+T   choose effort level"),
+                String::from("Shift-Tab cycle agent (Plan/Build)"),
+                String::from("F2       cycle recent models"),
+                String::from("Alt-M    model picker"),
+                String::from("Alt-T    theme picker / editor"),
+                String::from("Alt-S    cycle skin layout"),
+                String::from("Ctrl+N   new session"),
+                String::from("Alt-J/K  next / previous session"),
+                String::from("Alt-A/D  approve / deny permission"),
+                String::from("Ctrl-R / Alt-R rename hovered tab"),
+                String::from("Alt-X    delete session"),
+                String::from("Alt-C    plugin controls"),
+                String::from("Esc      close overlay / cancel run / clear"),
+                String::from("Ctrl+C   quit"),
+            ],
+            "Esc close",
+        ),
+        "palette" => {
+            let filtered = filtered_palette_for_view(snapshot, &view.palette_query, view);
+            let mut lines = vec![format!("› {}▏", view.palette_query)];
+            if filtered.is_empty() {
+                lines.push(String::from("No matching commands"));
+            } else {
+                let selected = view.palette_selected.min(filtered.len().saturating_sub(1));
+                for (index, item) in filtered.iter().enumerate() {
+                    let marker = if index == selected { "▸ " } else { "  " };
+                    lines.push(format!("{marker}{}", item.label));
+                }
+            }
+            ("Command palette", lines, "Esc close  Enter run")
+        }
+        "artifact" => {
+            let mut lines = Vec::new();
+            if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+                for block in blocks {
+                    if let Some(artifacts) = block.get("artifacts").and_then(Value::as_array) {
+                        for artifact in artifacts {
+                            lines.push(format!(
+                                "{}  ({})",
+                                text(artifact, "title"),
+                                text(artifact, "summary")
+                            ));
+                        }
+                    }
+                }
+            }
+            if lines.is_empty() {
+                lines.push(String::from("No artifacts in this session."));
+            }
+            ("Artifacts", lines, "Esc close")
+        }
+        "permission" => {
+            let mut lines = Vec::new();
+            let mut pending_question: Option<(&Value, Vec<&str>)> = None;
+            if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
+                for block in blocks {
+                    if text(block, "type") == "permission" {
+                        let action = text(block, "action");
+                        let state = text(block, "state");
+                        if action == "operator.ask" {
+                            lines.push(format!("question  {state}"));
+                            lines.push(text(block, "ask").to_owned());
+                            let options: Vec<&str> = block
+                                .get("options")
+                                .and_then(Value::as_array)
+                                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                                .unwrap_or_default();
+                            if state == "pending" {
+                                pending_question = Some((block, options.clone()));
+                            }
+                        } else {
+                            lines.push(format!("{}  {}", action, text(block, "resource")));
+                            lines.push(format!("state: {state}"));
+                            lines.push(text(block, "ask").to_owned());
+                            lines.extend(permission_provenance_lines(block));
+                        }
+                    }
+                }
+            }
+            if lines.is_empty() {
+                lines.push(String::from("No permission requests."));
+            } else if let Some((block, options)) = pending_question {
+                if options.is_empty() {
+                    lines.push(format!("› {}▏", view.ask_answer));
+                    lines.push(String::from("type answer   Enter send   Alt-D decline"));
+                } else {
+                    let selected = view.ask_selected.min(options.len().saturating_sub(1));
+                    for (index, option) in options.iter().enumerate() {
+                        let marker = if index == selected { "▸ " } else { "  " };
+                        lines.push(format!("{marker}{}. {option}", index + 1));
+                    }
+                    lines.push(String::from(
+                        "Up/Down choose   Enter send   1-9 choose   Alt-D decline",
+                    ));
+                }
+                let _ = block;
+            } else if pending_permission(snapshot) {
+                lines.push(String::from(
+                    "[ Approve once ]   [ Session ]   [ Workspace ]   [ Global ]",
+                ));
+                lines.push(String::from("[ Deny ]"));
+                lines.push(String::from(
+                    "Alt-A approve once   Alt-D deny   click an option for session/workspace/global",
+                ));
+            }
+            ("Permission", lines, "Esc close")
+        }
+        "search" => (
+            "Search transcript",
+            vec![
+                format!("› {}▏", view.search_query),
+                String::from("Enter search   n/N next/prev   Esc cancel"),
+            ],
+            "Esc close",
+        ),
+        "rename" => (
+            "Rename session",
+            vec![
+                format!("› {}▏", view.rename_draft),
+                String::from("Enter save   Esc cancel"),
+            ],
+            "Esc close",
+        ),
+        "attach_path" => (
+            "Attach file",
+            vec![
+                format!("Path: {}▏", view.attach_path_draft),
+                String::from("Enter upload   Esc cancel"),
+                String::from("The file is sent to the session attachment store (max 25 MiB)."),
+            ],
+            "Esc close",
+        ),
+        "attachment_preview" => (
+            "Attachment preview",
+            view.attachment_preview.clone(),
+            "Esc close",
+        ),
+        "attachments" => {
+            let attachments = draft_attachments(&view.draft);
+            let mut lines = Vec::new();
+            if attachments.is_empty() {
+                lines.push(String::from("No attachment mentions in the draft."));
+            } else {
+                let selected = view
+                    .attachment_selected
+                    .min(attachments.len().saturating_sub(1));
+                for (index, (id, name)) in attachments.iter().enumerate() {
+                    let marker = if index == selected { "▸ " } else { "  " };
+                    lines.push(format!("{marker}{name}  [{}…]", &id[..id.len().min(12)]));
+                }
+                if let Some((id, _)) = attachments.get(selected)
+                    && let Some(meta) = view.attachment_metadata.get(id)
+                {
+                    lines.push(format!(
+                        "  {}",
+                        automata_ui::projection::AttachmentProjection::from_json(meta).detail()
+                    ));
+                }
+                lines.push(String::from(
+                    "Attachments are sent to the model provider when submitted.",
+                ));
+                lines.push(String::from(
+                    "Image secrets cannot be removed by text redaction.",
+                ));
+            }
+            (
+                "Draft attachments",
+                lines,
+                "↑/↓ select  Enter show details  Delete remove  Esc close",
+            )
+        }
+        "message_actions" => {
+            let target = view.message_actions_index.and_then(|index| {
+                snapshot
+                    .get("transcript")
+                    .and_then(Value::as_array)
+                    .and_then(|blocks| blocks.get(index))
+            });
+            let mut lines = Vec::new();
+            if let Some(block) = target {
+                let kind = text(block, "type");
+                let label = match kind {
+                    "user" => "You",
+                    "say" => "Assistant",
+                    "closing" => "Closing summary",
+                    "thought" => "Thinking summary",
+                    other => other,
+                };
+                let body = block
+                    .get("text")
+                    .or_else(|| block.get("summary"))
+                    .or_else(|| block.get("prose"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let preview: String = body.lines().next().unwrap_or("").chars().take(56).collect();
+                lines.push(format!("{label}: {preview}"));
+                lines.push(String::new());
+                let options = [
+                    "[ Revert to here ]",
+                    "[ Fork from here ]",
+                    "[ Copy markdown ]",
+                    "[ Close ]",
+                ];
+                for (index, option) in options.iter().enumerate() {
+                    let marker = if index == view.message_actions_selected.min(3) {
+                        "▸ "
+                    } else {
+                        "  "
+                    };
+                    lines.push(format!("{marker}{option}"));
+                }
+                lines.push(String::from(
+                    "Revert hides later messages; files and kernel state are unchanged.",
+                ));
+            } else {
+                lines.push(String::from("That message no longer exists."));
+            }
+            ("Message actions", lines, "↑/↓ choose  Enter run  Esc close")
+        }
+        "rewind" | "confirm_rewind" => {
+            let targets = rewind_targets(snapshot);
+            let selected = view.rewind_selected.min(targets.len().saturating_sub(1));
+            let mut lines = Vec::new();
+            if targets.is_empty() {
+                lines.push(String::from("No complete messages to rewind to."));
+            } else if modal == "rewind" {
+                for (position, (_, label)) in targets.iter().enumerate() {
+                    let marker = if position == selected { "▸ " } else { "  " };
+                    lines.push(format!("{marker}{label}"));
+                }
+            } else {
+                let (index, label) = &targets[selected];
+                let blocks = snapshot
+                    .get("transcript")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                lines.push(format!("Keep: {label}"));
+                if view.rewind_fork {
+                    lines.push(format!(
+                        "Copy {} message(s) into a new forked session.",
+                        index + 1
+                    ));
+                    lines.push(String::from(
+                        "The original session and workspace files are unchanged.",
+                    ));
+                    lines.push(String::from("[ Fork session ]   Esc cancel"));
+                } else if view.rewind_restore_workspace {
+                    lines.push(format!(
+                        "Hide {} later message(s) from this conversation.",
+                        blocks.saturating_sub(index + 1)
+                    ));
+                    lines.push(String::from(
+                        "Workspace restore uses the Git checkpoint: tracked files and untracked files captured at that message are restored; untracked files created later remain; ignored files, submodule contents and effects of external commands are not restored. Kernel state is unchanged.",
+                    ));
+                    lines.push(String::from(
+                        "The audit log keeps the hidden events. Queued prompts are paused.",
+                    ));
+                    lines.push(String::from(
+                        "[ Rewind and restore workspace ]   Esc cancel",
+                    ));
+                } else {
+                    lines.push(format!(
+                        "Hide {} later message(s) from this conversation.",
+                        blocks.saturating_sub(index + 1)
+                    ));
+                    lines.push(String::from(
+                        "Workspace files and kernel state are NOT changed.",
+                    ));
+                    lines.push(String::from(
+                        "The audit log keeps the hidden events. Queued prompts are paused.",
+                    ));
+                    lines.push(String::from("[ Rewind conversation ]   Esc cancel"));
+                }
+            }
+            let title = if modal == "rewind" {
+                if view.rewind_fork {
+                    "Fork session — choose a message"
+                } else if view.rewind_restore_workspace {
+                    "Rewind and restore workspace — choose a message"
+                } else {
+                    "Rewind conversation — choose a message"
+                }
+            } else if view.rewind_fork {
+                "Confirm session fork"
+            } else if view.rewind_restore_workspace {
+                "Confirm rewind and workspace restore"
+            } else {
+                "Confirm conversation rewind"
+            };
+            (
+                title,
+                lines,
+                "↑/↓ choose  Enter continue/confirm  Esc cancel",
+            )
+        }
+        "confirm_delete" => (
+            "Delete session",
+            vec![
+                format!(
+                    "Delete session \"{}\"?",
+                    text(snapshot.get("session").unwrap_or(&Value::Null), "title")
+                ),
+                String::from("[ Delete ]   Esc cancel"),
+            ],
+            "Esc close",
+        ),
+        "connect_provider" => {
+            let mut lines = Vec::new();
+            if !view.connect_key_step {
+                lines.push(String::from("Provider id (for example refuseless):"));
+                lines.push(format!("› {}▏", view.connect_provider));
+                lines.push(String::from("Enter continue   Esc cancel"));
+            } else {
+                lines.push(format!("Provider: {}", view.connect_provider));
+                let masked: String = "•".repeat(view.connect_key.chars().count().min(48));
+                lines.push(String::from("API key (masked; never displayed):"));
+                lines.push(format!("› {masked}▏"));
+                lines.push(String::from(
+                    "Enter save to automata auth store   Esc cancel",
+                ));
+            }
+            ("Connect provider", lines, "Esc close")
+        }
+        "sessions" => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_millis() as u64);
+            let query = view.sessions_query.trim().to_lowercase();
+            let mut rows: Vec<(u64, String, String)> = snapshot
+                .get("sessions")
+                .and_then(Value::as_array)
+                .map(|sessions| {
+                    sessions
+                        .iter()
+                        .filter_map(|item| {
+                            let id = item.get("id").and_then(Value::as_str)?.to_owned();
+                            let title = item
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Session")
+                                .to_owned();
+                            let status = item
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("idle")
+                                .to_owned();
+                            let updated =
+                                item.get("updated_at").and_then(Value::as_u64).unwrap_or(0);
+                            if !query.is_empty()
+                                && !title.to_lowercase().contains(&query)
+                                && !id.to_lowercase().contains(&query)
+                                && !status.to_lowercase().contains(&query)
+                            {
+                                return None;
+                            }
+                            Some((updated, id, title))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+            let selected = view
+                .sessions_selected_id
+                .as_ref()
+                .and_then(|id| rows.iter().position(|(_, row_id, _)| row_id == id))
+                .unwrap_or_else(|| view.sessions_selected.min(rows.len().saturating_sub(1)));
+            let prefix = if view.sessions_filter_mode {
+                "Filter: "
+            } else {
+                "› "
+            };
+            let mut lines = vec![format!("{prefix}{}▏", view.sessions_query)];
+            let mut last_bucket = String::new();
+            if rows.is_empty() {
+                lines.push(String::from("No matching sessions"));
+            }
+            for (index, (updated, id, title)) in rows.iter().enumerate() {
+                let bucket = session_day_label(*updated, now);
+                if bucket != last_bucket {
+                    lines.push(format!("── {bucket} ──"));
+                    last_bucket = bucket;
+                }
+                let marker = if index == selected { "▸ " } else { "  " };
+                let line = format!("{marker}{title}  · {id}");
+                if index == selected {
+                    for (part_index, part) in wrap(&line, 62).into_iter().enumerate() {
+                        if part_index == 0 {
+                            lines.push(part);
+                        } else {
+                            lines.push(format!("   {part}"));
+                        }
+                    }
+                } else {
+                    lines.push(clip_ellipsis(&line, 66));
+                }
+            }
+            if let Some(armed) = view.sessions_delete_armed.as_deref()
+                && view
+                    .sessions_delete_armed_at
+                    .is_some_and(|at| at.elapsed() <= std::time::Duration::from_millis(2000))
+                && rows.get(selected).is_some_and(|(_, id, _)| id == armed)
+            {
+                if let Some((_, _, title)) = rows.get(selected) {
+                    lines.push(format!(
+                        "! Press d again to delete \"{}\"  (Esc cancels)",
+                        clip_ellipsis(title, 42)
+                    ));
+                }
+            }
+            let footer = if view.sessions_filter_mode {
+                "type to filter  Enter apply  Esc leave filter"
+            } else {
+                "↑↓ select  Enter open  / filter  n new  d d delete  Esc close"
+            };
+            ("Sessions", lines, footer)
+        }
+        "providers" => {
+            let mut lines: Vec<String> = Vec::new();
+            match view.provider_step {
+                0 => {
+                    lines.push(format!("› {}▏", view.provider_query));
+                    let needle = view.provider_query.trim().to_lowercase();
+                    let mut visible: Vec<(String, String)> = Vec::new();
+                    for provider in crate::interactive::KNOWN_PROVIDERS {
+                        let label =
+                            format!("{}  {}  {}", provider.label, provider.id, provider.base_url);
+                        if needle.is_empty()
+                            || provider.id.contains(&needle)
+                            || provider.label.to_lowercase().contains(&needle)
+                        {
+                            visible.push((provider.id.to_owned(), label));
+                        }
+                    }
+                    if needle.is_empty() || "custom".contains(&needle) {
+                        visible.push((
+                            String::from("custom"),
+                            String::from("Custom provider…  id · base_url · API key"),
+                        ));
+                    }
+                    let selected = view.provider_selected.min(visible.len().saturating_sub(1));
+                    if visible.is_empty() {
+                        lines.push(String::from("No matching providers"));
+                    }
+                    for (index, (_, label)) in visible.iter().enumerate() {
+                        let marker = if index == selected { "▸ " } else { "  " };
+                        lines.push(format!("{marker}{label}"));
+                    }
+                }
+                1 | 4 => {
+                    lines.push(format!("provider: {}", view.provider_id));
+                    lines.push(format!("endpoint: {}", view.provider_base));
+                    let masked = "•".repeat(view.provider_key.chars().count().min(48));
+                    lines.push(format!("API key (masked, stored securely): › {masked}▏"));
+                    lines.push(String::from("Enter connect + discover models   Esc close"));
+                }
+                2 | 3 => {
+                    if view.provider_step == 2 {
+                        lines.push(String::from(
+                            "Custom provider id (for example my-endpoint):",
+                        ));
+                        lines.push(format!("› {}▏", view.provider_id));
+                    } else {
+                        lines.push(format!("provider: {}", view.provider_id));
+                        lines.push(String::from(
+                            "Base URL (OpenAI-compatible, /models discovered):",
+                        ));
+                        lines.push(format!("› {}▏", view.provider_base));
+                    }
+                    lines.push(String::from("Enter continue   Esc close"));
+                }
+                5 => {
+                    lines.push(format!("Discovered models for {}:", view.provider_id));
+                    if view.provider_models.is_empty() {
+                        lines.push(String::from("No models discovered"));
+                    }
+                    let selected = view
+                        .provider_models_selected
+                        .min(view.provider_models.len().saturating_sub(1));
+                    for (index, model) in view.provider_models.iter().enumerate() {
+                        let marker = if index == selected { "▸ " } else { "  " };
+                        lines.push(format!("{marker}{model}"));
+                    }
+                    lines.push(String::from("Enter choose model   Esc close"));
+                }
+                _ => lines.push(String::from("Esc close")),
+            }
+            ("Providers", lines, "Esc close  Enter select  ↑/↓ move")
+        }
+        "new_session_path" => {
+            let current = snapshot
+                .get("workspace")
+                .and_then(|workspace| workspace.get("path").or(Some(workspace)))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (
+                "New session in workspace",
+                vec![
+                    format!("current: {current}"),
+                    String::from("Absolute workspace path:"),
+                    format!("› {}▏", view.new_workspace_draft),
+                    String::from("Enter create session   Esc cancel"),
+                ],
+                "Esc close",
+            )
+        }
+        "plugin_control" => {
+            let mut lines = Vec::new();
+            if let Some(label) = &view.plugin_label {
+                lines.push(format!("plugin: {label}"));
+            } else {
+                lines.push(String::from(
+                    "plugin: built-in presets (no UI plugin connected)",
+                ));
+            }
+            let mut style_names: Vec<String> = snapshot
+                .get("plugin_control")
+                .and_then(|control| control.get("styles"))
+                .and_then(Value::as_array)
+                .map(|styles| {
+                    styles
+                        .iter()
+                        .filter_map(|item| item.get("name").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if style_names.is_empty() {
+                style_names = view.control_styles.clone();
+            }
+            if style_names.is_empty() {
+                style_names = BUILTIN_PRESET_STYLES
+                    .iter()
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect();
+            }
+            let mut theme_names: Vec<String> = snapshot
+                .get("plugin_control")
+                .and_then(|control| control.get("themes"))
+                .and_then(Value::as_array)
+                .map(|themes| {
+                    themes
+                        .iter()
+                        .filter_map(|item| item.get("name").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if theme_names.is_empty() {
+                theme_names = view.control_themes.clone();
+            }
+            if theme_names.is_empty() {
+                theme_names = BUILTIN_PRESET_STYLES
+                    .iter()
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect();
+            }
+            let style_refs: Vec<&str> = style_names.iter().map(String::as_str).collect();
+            let theme_refs: Vec<&str> = theme_names.iter().map(String::as_str).collect();
+            lines.extend(wrap_name_list("styles", &style_refs, 56));
+            lines.extend(wrap_name_list("themes", &theme_refs, 56));
+            if let Some(bindings) = snapshot
+                .get("plugin_control")
+                .and_then(|control| control.get("keybindings"))
+                .and_then(Value::as_array)
+            {
+                for binding in bindings {
+                    let id = binding.get("id").and_then(Value::as_str).unwrap_or("");
+                    let label = binding.get("label").and_then(Value::as_str).unwrap_or(id);
+                    let keys = binding
+                        .get("keys")
+                        .and_then(Value::as_array)
+                        .map(|keys| {
+                            keys.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        })
+                        .unwrap_or_default();
+                    lines.push(format!("key: {keys} -> {label} ({id})"));
+                }
+            }
+            let mut hints: Vec<String> = snapshot
+                .get("plugin_control")
+                .and_then(|control| control.get("key_hints"))
+                .and_then(Value::as_array)
+                .map(|hints| {
+                    hints
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if hints.is_empty() {
+                hints = view.plugin_hints.clone();
+            }
+            if hints.is_empty() {
+                hints = vec![
+                    String::from("Alt-1..7 switch tabs"),
+                    String::from("Ctrl-P palette: plugin styles/themes"),
+                ];
+            }
+            for hint in hints {
+                lines.push(format!("hint: {hint}"));
+            }
+            if lines.len() == 1 {
+                lines.push(String::from("No plugin controls available."));
+            }
+            lines.push(String::from("Use Ctrl-P to pick plugin styles/themes"));
+            lines.push(String::from("r reload user skins from disk"));
+            ("Plugin controls", lines, "Esc close  r reload")
+        }
+        other if other.starts_with("panel:") => {
+            let panel_id = other.strip_prefix("panel:").unwrap_or("");
+            let panel = snapshot
+                .get("plugin_control")
+                .and_then(|control| control.get("sidebar"))
+                .and_then(Value::as_array)
+                .and_then(|panels| {
+                    panels
+                        .iter()
+                        .find(|panel| panel.get("id").and_then(Value::as_str) == Some(panel_id))
+                });
+            let mut lines = Vec::new();
+            if let Some(panel) = panel {
+                let items = panel
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    lines.push(String::from("No todo items."));
+                } else {
+                    let selected = view.panel_selected.min(items.len().saturating_sub(1));
+                    for (index, item) in items.iter().enumerate() {
+                        let label = item
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .or_else(|| item.as_str())
+                            .unwrap_or("");
+                        let state = item.get("state").and_then(Value::as_str).unwrap_or("");
+                        let marker = if index == selected { "▸" } else { " " };
+                        let glyph = if state.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} ", sidebar_state_glyph(state))
+                        };
+                        lines.push(format!("{marker} {glyph}{label}"));
+                    }
+                    lines.push(String::new());
+                    if let Some(detail) = items[selected].get("detail") {
+                        let title = text(detail, "title");
+                        if !title.is_empty() {
+                            lines.push(title.to_owned());
+                        }
+                        let subtitle = text(detail, "subtitle");
+                        if !subtitle.is_empty() {
+                            lines.push(subtitle.to_owned());
+                        }
+                        if let Some(sections) = detail.get("sections").and_then(Value::as_array) {
+                            for section in sections {
+                                let label = text(section, "label");
+                                if !label.is_empty() {
+                                    lines.push(String::new());
+                                    lines.push(format!("{label}:"));
+                                }
+                                if let Some(body) = section.get("text").and_then(Value::as_str) {
+                                    for line in wrap(body, 60) {
+                                        lines.push(format!("  {line}"));
+                                    }
+                                }
+                                if let Some(entries) =
+                                    section.get("items").and_then(Value::as_array)
+                                {
+                                    for entry in entries {
+                                        if let Some(body) = entry.as_str() {
+                                            lines.push(format!("  • {body}"));
+                                        } else {
+                                            let body = text(entry, "text");
+                                            let mark =
+                                                match entry.get("ok").and_then(Value::as_bool) {
+                                                    Some(true) => "✓",
+                                                    Some(false) => "✗",
+                                                    None => "○",
+                                                };
+                                            lines.push(format!("  {mark} {body}"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                lines.push(String::from("This panel is no longer available."));
+            }
+            ("Todolist", lines, "↑/↓ select  Esc close")
+        }
+        _ => return,
+    };
+    if modal == "help" && !view.plugin_hints.is_empty() {
+        for hint in &view.plugin_hints {
+            lines.push(format!("plugin: {hint}"));
+        }
+    }
+    let box_width = width.min(72).saturating_sub(4).max(30);
+    let box_height = (lines.len() + 4).min(height.saturating_sub(2));
+    let x = width.saturating_sub(box_width) / 2;
+    let y = height.saturating_sub(box_height) / 2;
+    regions.push(
+        format!("modal:{modal}"),
+        Rect::new(
+            x,
+            y,
+            box_width.min(width.saturating_sub(x)),
+            box_height.min(height.saturating_sub(y)),
+        ),
+    );
+    for row in y..(y + box_height).min(height) {
+        for col in x..(x + box_width).min(width) {
+            buffer.set(col, row, ' ', solid(theme, "surface-raised", "text"));
+        }
+    }
+    let top = format!(
+        "┌ {} {}┐",
+        title,
+        "─".repeat(box_width.saturating_sub(title.len() + 4))
+    );
+    buffer.write_text(x, y, &top, box_width, accent);
+    for (index, line) in lines.iter().take(box_height.saturating_sub(3)).enumerate() {
+        let style = if modal == "palette" && index > 0 && line.starts_with("▸ ") {
+            accent.bold()
+        } else {
+            text_style
+        };
+        buffer.write_text(
+            x + 2,
+            y + 1 + index,
+            line,
+            box_width.saturating_sub(4),
+            style,
+        );
+    }
+    buffer.write_text(x, y + box_height - 1, "└", 1, border);
+    buffer.write_text(x + box_width - 1, y + box_height - 1, "┘", 1, border);
+    buffer.write_text(
+        x + 2,
+        y + box_height - 1,
+        footer_hint,
+        box_width.saturating_sub(4),
+        muted,
+    );
+}
+/// Render with ANSI truecolour.
+#[must_use]
+pub fn render_snapshot_coloured(
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    style: &str,
+) -> String {
+    render_snapshot(snapshot, width, height, style).ansi_full()
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{TextPoint, TextSelection, selected_text};
+    use crate::buffer::CellBuffer;
+
+    #[test]
+    fn selected_text_normalises_order_and_trims_row_padding() {
+        let mut buffer = CellBuffer::new(12, 3);
+        buffer.write_text(0, 0, "alpha beta", 12, crate::buffer::Style::default());
+        buffer.write_text(0, 1, "gamma delta", 12, crate::buffer::Style::default());
+        buffer.write_text(0, 2, "omega", 12, crate::buffer::Style::default());
+        let selection = TextSelection {
+            anchor: TextPoint { x: 4, y: 1 },
+            focus: TextPoint { x: 2, y: 0 },
+        };
+        assert_eq!(selected_text(&buffer, selection), "pha beta\ngamma");
+        let single = TextSelection {
+            anchor: TextPoint { x: 0, y: 2 },
+            focus: TextPoint { x: 4, y: 2 },
+        };
+        assert_eq!(selected_text(&buffer, single), "omega");
+    }
+
+    #[test]
+    fn inline_markdown_spans_preserve_styles_and_link_destinations() {
+        use super::{fg, inline_spans, ordered_item, task_item};
+        let theme = crate::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let base = fg(&theme, "text");
+        let line =
+            "**bold** and *italic* and [docs](https://x) and \u{0060}code\u{0060} \u{001b}[31m";
+        let spans = inline_spans(line, &theme, base);
+        let text: String = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+        assert_eq!(text, "bold and italic and docs (https://x) and code ·[31m");
+        assert!(
+            !text.contains("\u{001b}]8;;"),
+            "untrusted links must not become OSC 8 hyperlinks"
+        );
+        let bold = spans
+            .iter()
+            .find(|(chunk, _)| chunk == "bold")
+            .expect("bold span");
+        assert!(bold.1.bold);
+        let italic = spans
+            .iter()
+            .find(|(chunk, _)| chunk == "italic")
+            .expect("italic span");
+        assert!(italic.1.italic);
+        let code = spans
+            .iter()
+            .find(|(chunk, _)| chunk == "code")
+            .expect("code span");
+        assert_eq!(code.1, fg(&theme, "accent"));
+        assert!(
+            text.contains("(https://x)"),
+            "link destination must stay visible"
+        );
+        assert_eq!(ordered_item("12. item"), Some("item"));
+        assert_eq!(task_item("- [x] done"), Some("done"));
+        assert_eq!(task_item("- [ ] todo"), Some("todo"));
+    }
+
+    #[test]
+    fn markdown_tables_fall_back_to_stacked_rows_and_nested_lists_indent() {
+        use super::{
+            FlowAlign, fg, is_table_separator, push_markdown_with_fences, render_table, table_cells,
+        };
+        let theme = crate::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let base = fg(&theme, "text");
+        let header = table_cells("| Name | Value |").expect("header");
+        let separator = table_cells("|---|---|").expect("separator");
+        assert!(is_table_separator(&separator));
+        let rows = vec![table_cells("| alpha | one |").expect("row")];
+        let mut wide = Vec::new();
+        render_table(&mut wide, &header, &rows, &theme, 60, base, base.bold());
+        assert_eq!(wide[0].text, "  Name │ Value");
+        assert!(wide[0].style.bold);
+        assert_eq!(wide[1].text, "  alpha │ one");
+        let mut narrow = Vec::new();
+        render_table(&mut narrow, &header, &rows, &theme, 12, base, base.bold());
+        let stacked: String = narrow
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(stacked.contains("Name:") && stacked.contains("alpha"));
+        assert!(stacked.contains("Value:") && stacked.contains("one"));
+
+        let mut flow = Vec::new();
+        push_markdown_with_fences(
+            &mut flow,
+            "| Name | Value |\n|---|---|\n| alpha | one |\n\n- outer\n  - nested",
+            &theme,
+            60,
+            base,
+            None,
+            FlowAlign::Left,
+            false,
+        );
+        assert!(flow.iter().any(|line| line.text.contains("Name │ Value")));
+        assert!(flow.iter().any(|line| line.text.contains("alpha │ one")));
+        let joined_flow = flow
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            flow.iter().any(|line| line.text.contains("    • nested")),
+            "{joined_flow}"
+        );
+    }
+
+    #[test]
+    fn indented_code_blocks_render_while_nested_list_items_do_not_become_code() {
+        use super::{FlowAlign, fg, push_markdown_with_fences};
+        let theme = crate::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let base = fg(&theme, "text");
+        let source = "prose\n\n    let x = 1;\n    println!(x);\n\n- outer\n    - nested";
+        let mut flow = Vec::new();
+        push_markdown_with_fences(
+            &mut flow,
+            source,
+            &theme,
+            60,
+            base,
+            None,
+            FlowAlign::Left,
+            false,
+        );
+        assert!(flow.iter().any(|line| line.text.contains("let x = 1;")));
+        assert!(flow.iter().any(|line| line.text.contains("println!(x);")));
+        assert!(flow.iter().any(|line| line.text.contains("• outer")));
+        assert!(flow.iter().any(|line| line.text.contains("    • nested")));
+    }
+
+    #[test]
+    fn markdown_lines_carry_source_ranges_for_selection_mapping() {
+        use super::{FlowAlign, fg, push_markdown_with_fences};
+        let theme = crate::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let base = fg(&theme, "text");
+        let source = "intro paragraph\n\n## Heading\n\n    let code = 1;\n\n- item";
+        let mut flow = Vec::new();
+        push_markdown_with_fences(
+            &mut flow,
+            source,
+            &theme,
+            60,
+            base,
+            None,
+            FlowAlign::Left,
+            false,
+        );
+        let intro = flow
+            .iter()
+            .find(|line| line.text.contains("intro paragraph"))
+            .expect("intro flow line");
+        let (start, end) = intro.source_range.expect("intro source range");
+        assert_eq!(&source[start..end], "intro paragraph");
+        let heading = flow
+            .iter()
+            .find(|line| line.text.contains("Heading"))
+            .expect("heading flow line");
+        let (start, end) = heading.source_range.expect("heading range");
+        assert!(source[start..end].contains("## Heading"));
+        let code = flow
+            .iter()
+            .find(|line| line.text.contains("let code"))
+            .expect("code line");
+        let (start, end) = code.source_range.expect("code range");
+        assert!(source[start..end].contains("let code"));
+        let item = flow
+            .iter()
+            .find(|line| line.text.contains("item"))
+            .expect("item line");
+        let (start, end) = item.source_range.expect("item range");
+        assert!(source[start..end].contains("- item"));
+    }
+
+    #[test]
+    fn rendered_conversation_rows_map_back_to_markdown_source_range() {
+        use super::{TextPoint, TextSelection, render_snapshot_view_frame};
+        use crate::ViewState;
+        let source = "intro\n\n## Heading\n\nbody";
+        let snapshot = serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [{"type": "say", "id": "say-1", "say_kind": "markdown", "title": "", "text": source}],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let view = ViewState::default();
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let row = (0..buffer.height())
+            .find(|row| buffer.row_text(*row).contains("Heading"))
+            .expect("rendered heading row");
+        let selection = TextSelection {
+            anchor: TextPoint { x: 2, y: row },
+            focus: TextPoint { x: 8, y: row },
+        };
+        let source_selection = view
+            .source_selection_for_selection(selection)
+            .expect("source selection for rendered heading");
+        let (start, end) = source_selection.normalized();
+        assert!(source[start..end].contains("## Heading"));
+        assert!(
+            view.selected_source_text(selection, source)
+                .is_some_and(|text| text.contains("## Heading"))
+        );
+        let markdown = view
+            .selected_markdown(selection)
+            .expect("markdown source for selected row");
+        assert!(markdown.contains("## Heading"), "{markdown}");
+        assert!(!markdown.contains("You"), "{markdown}");
+        let clip = view.selection_clip.get().expect("selection clip");
+        assert!(clip.x > 0 && clip.w > 0 && clip.h > 0, "{clip:?}");
+        let (cell_start, cell_end) = view
+            .source_range_at_cell(TextPoint { x: 3, y: row })
+            .expect("cell source range");
+        assert!(source[cell_start..cell_end].contains("## Heading"));
+    }
+
+    #[test]
+    fn queue_strip_labels_both_delivery_modes_and_composer_shows_selected_mode() {
+        use super::render_snapshot_view_frame;
+        use crate::ViewState;
+        let snapshot = serde_json::json!({
+            "status": "streaming",
+            "session": {"id": "s", "title": "s", "status": "streaming", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"},
+            "queue": [
+                {"id": "q1", "text": "after this", "mode": "queue", "attachments": ["abc"],
+                 "dispatch": {"model": "m", "effort": "high", "agent": "build",
+                              "permissions": "2 permission layer(s) evaluated"}},
+                {"id": "q2", "text": "between tools", "mode": "next_round", "attachments": []}
+            ],
+            "queue_paused": null
+        });
+        let mut view = ViewState::default();
+        view.queue_next_round = true;
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 140, 36, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("You · queued · next turn"), "{rendered}");
+        assert!(
+            rendered.contains("dispatched m/high build") || rendered.contains("permission layer"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("You · queued · next model round"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("[ Edit ]"), "{rendered}");
+        assert!(rendered.contains("[ Cancel ]"), "{rendered}");
+        assert!(rendered.contains("next model round ▾"), "{rendered}");
+        assert!(rendered.contains("1 attachment(s)"), "{rendered}");
+    }
+
+    #[test]
+    fn unavailable_reasoning_renders_an_explicit_encrypted_label() {
+        use super::render_snapshot_view_frame;
+        use crate::ViewState;
+        let snapshot = serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [
+                {"type": "thought", "id": "t1", "kind": "redacted_thinking", "unavailable": true, "seconds": 0.0, "text": ""}
+            ],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let view = ViewState::default();
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("Reasoning summary unavailable (encrypted)"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Thinking summary"), "{rendered}");
+    }
+
+    #[test]
+    fn footer_attachment_tray_shows_type_size_and_dimensions() {
+        use super::render_snapshot_view_frame;
+        use crate::ViewState;
+        let digest = "a".repeat(64);
+        let mut view = ViewState::default();
+        view.draft = format!("look @attachment:{digest} (shot.png)");
+        view.attachment_metadata.insert(
+            digest,
+            serde_json::json!({
+                "kind": "image", "mime": "image/png", "bytes": 1234,
+                "width": 800, "height": 600
+            }),
+        );
+        let snapshot = serde_json::json!({
+            "status": "idle",
+            "session": {"id": "s", "title": "s", "status": "idle", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 140, 30, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("shot.png"), "{rendered}");
+        assert!(rendered.contains("image/png"), "{rendered}");
+        assert!(rendered.contains("800x600"), "{rendered}");
+        assert!(rendered.contains("1234 bytes"), "{rendered}");
+    }
+
+    #[test]
+    fn malformed_partial_markdown_and_long_text_render_safely() {
+        use super::{FlowAlign, fg, push_markdown_with_fences};
+        let theme = crate::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let base = fg(&theme, "text");
+        let fence = char::from(96).to_string().repeat(3);
+        let source = format!(
+            "intro\n\n{fence}rust\nfn main() {{\n    let x = 1;\n\n## no close\n| a | b |\n|---|---|\n| 1 | 2 |"
+        );
+        let mut flow = Vec::new();
+        push_markdown_with_fences(
+            &mut flow,
+            &source,
+            &theme,
+            40,
+            base,
+            None,
+            FlowAlign::Left,
+            false,
+        );
+        assert!(flow.iter().any(|line| line.text.contains("rust")));
+        assert!(flow.iter().any(|line| line.text.contains("fn main")));
+        assert!(
+            flow.iter()
+                .any(|line| line.text.starts_with("    let x = 1;")),
+            "fenced code must preserve leading whitespace"
+        );
+        let long = "x".repeat(500);
+        let mut long_flow = Vec::new();
+        push_markdown_with_fences(
+            &mut long_flow,
+            &long,
+            &theme,
+            30,
+            base,
+            None,
+            FlowAlign::Left,
+            false,
+        );
+        assert!(long_flow.len() > 1);
+        assert!(
+            long_flow
+                .iter()
+                .all(|line| unicode_width::UnicodeWidthStr::width(line.text.as_str()) <= 30)
+        );
+        for (block, needle) in [
+            (
+                serde_json::json!({"type": "say", "id": "m", "say_kind": "math", "title": "", "text": "x^2 + y^2 = z^2"}),
+                "x^2",
+            ),
+            (
+                serde_json::json!({"type": "say", "id": "d", "say_kind": "diagram", "title": "", "text": "a -> b", "labels": ["a", "b"]}),
+                "[diagram]",
+            ),
+            (
+                serde_json::json!({"type": "say", "id": "c", "say_kind": "code", "title": "source", "text": "fn f() {}"}),
+                "SOURCE",
+            ),
+            (
+                serde_json::json!({"type": "cell", "id": "cell-0", "n": 0, "code": "print(1)", "state": "ok", "stdout": "1", "result": "", "annotations": []}),
+                "print(1)",
+            ),
+        ] {
+            let snapshot = serde_json::json!({
+                "status": "complete",
+                "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+                "sessions": [{"id": "s", "title": "s", "active": true}],
+                "open_sessions": [{"id": "s", "title": "s", "active": true}],
+                "transcript": [block],
+                "context": {"rounds": []},
+                "workspace": {"name": "w", "path": "/tmp"}
+            });
+            let view = crate::ViewState::default();
+            let (buffer, _) =
+                super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+            for y in 0..buffer.height() {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(buffer.row_text(y).as_str())
+                        <= buffer.width()
+                );
+            }
+            assert!(buffer.as_text().contains(needle), "{}", buffer.as_text());
+        }
+        let snapshot = serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [{"type": "say", "id": "say-1", "say_kind": "markdown", "title": "", "text": format!("你好世界🙂 **bold**\n\n{}", "a".repeat(200))}],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let view = crate::ViewState::default();
+        for width in [60usize, 80, 120] {
+            let (buffer, _) =
+                super::render_snapshot_view_frame(&snapshot, width, 30, "loom", "ayu-slate", &view);
+            for y in 0..buffer.height() {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(buffer.row_text(y).as_str())
+                        <= buffer.width()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_constructs_render_headings_quotes_rules_lists_and_inline_styles() {
+        use super::{FlowAlign, fg, push_markdown_with_fences};
+        let theme = crate::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let base = fg(&theme, "text");
+        let source = "# Head\n\n> quote\n\n---\n\n1. ordered\n- [ ] task\n\n**bold** [link](https://x) {0}code{0}";
+        let source = source.replace("{0}", &char::from(96).to_string());
+        let mut flow = Vec::new();
+        push_markdown_with_fences(
+            &mut flow,
+            &source,
+            &theme,
+            60,
+            base,
+            None,
+            FlowAlign::Left,
+            false,
+        );
+        let joined = flow
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("Head"));
+        assert!(joined.contains("│ quote"));
+        assert!(joined.contains("─"));
+        assert!(joined.contains("1. ordered"));
+        assert!(joined.contains("• task"));
+        assert!(joined.contains("bold"));
+        assert!(joined.contains("(https://x)"));
+        assert!(joined.contains("code"));
+    }
+    #[test]
+    fn attachment_preview_modal_renders_bounded_cell_safe_lines() {
+        use super::ViewState;
+        use serde_json::json;
+        let snapshot = json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "context": {"rounds": []}
+        });
+        let view = ViewState {
+            modal: Some(String::from("attachment_preview")),
+            attachment_preview: vec![
+                String::from("shot.png · image · image/png"),
+                String::from("Will send exactly 123 bytes (123 fetched)"),
+                String::from("Dimensions: 800x600"),
+                String::from("Cell-safe PNG preview (source 800x600, bounded 36x12):"),
+                String::from(" ░▒▓█"),
+            ],
+            ..ViewState::default()
+        };
+        let (buffer, _) =
+            super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|y| buffer.row_text(y))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        assert!(rendered.contains("Attachment preview"), "{rendered}");
+        assert!(
+            rendered.contains("Will send exactly 123 bytes"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Cell-safe PNG preview"), "{rendered}");
+        assert!(rendered.contains("░▒▓█"), "{rendered}");
+    }
+    #[test]
+    fn markdown_blocks_are_cached_until_streamed_text_changes() {
+        use super::ViewState;
+        let snapshot = serde_json::json!({
+            "status": "streaming",
+            "session": {"id": "s", "title": "s", "status": "streaming", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [{"type": "say", "id": "delta-1", "say_kind": "markdown", "title": "", "text": "hello **world**"}],
+            "context": {"rounds": []}
+        });
+        let view = ViewState::default();
+        let (first, _) =
+            super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert!(first.as_text().contains("hello"));
+        let cached = view.markdown_cache.borrow().len();
+        assert!(
+            cached >= 1,
+            "rendered markdown block must populate the cache"
+        );
+        let (second, _) =
+            super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert_eq!(first.as_text(), second.as_text());
+        let mut changed = snapshot.clone();
+        changed["transcript"][0]["text"] = serde_json::json!("hello final text");
+        let (third, _) =
+            super::render_snapshot_view_frame(&changed, 80, 24, "loom", "ayu-slate", &view);
+        assert!(third.as_text().contains("final text"));
+        assert!(view.markdown_cache.borrow().len() >= 2);
+    }
+
+    #[test]
+    fn selection_copy_survives_streaming_append_and_resize() {
+        use super::{TextPoint, TextSelection, ViewState, selected_text};
+        let snapshot = serde_json::json!({
+            "status": "streaming",
+            "session": {"id": "s", "title": "s", "status": "streaming", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [{"type": "say", "id": "delta-1", "say_kind": "markdown", "title": "", "text": "alpha βeta 東京 🙂"}],
+            "context": {"rounds": []}
+        });
+        let view = ViewState::default();
+        let (buffer, _) =
+            super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        let row = (0..buffer.height())
+            .find(|y| buffer.row_text(*y).contains("alpha"))
+            .expect("rendered row");
+        let text_row = buffer.row_text(row);
+        let x = text_row.find("alpha").expect("alpha position");
+        let selection = TextSelection {
+            anchor: TextPoint { x, y: row },
+            focus: TextPoint {
+                x: x + "alpha".len(),
+                y: row,
+            },
+        };
+        assert!(selected_text(&buffer, selection).contains("alpha"));
+        let mut streamed = snapshot.clone();
+        streamed["transcript"][0]["text"] =
+            serde_json::json!("alpha βeta 東京 🙂 appended streaming text");
+        let (streamed_buffer, _) =
+            super::render_snapshot_view_frame(&streamed, 80, 24, "loom", "ayu-slate", &view);
+        assert!(selected_text(&streamed_buffer, selection).contains("alpha"));
+        let (resized, _) =
+            super::render_snapshot_view_frame(&streamed, 60, 24, "loom", "ayu-slate", &view);
+        let row = (0..resized.height())
+            .find(|y| resized.row_text(*y).contains("alpha"))
+            .expect("resized row");
+        let text_row = resized.row_text(row);
+        let x = text_row.find("alpha").expect("alpha position");
+        let selection = TextSelection {
+            anchor: TextPoint { x, y: row },
+            focus: TextPoint {
+                x: x + "alpha".len(),
+                y: row,
+            },
+        };
+        assert_eq!(selected_text(&resized, selection), "alpha");
+    }
+}

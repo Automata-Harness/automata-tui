@@ -1,0 +1,41 @@
+[package]
+name = "automata-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Cell-grid Rust terminal client for Automata."
+
+[[bin]]
+name = "automata-tui"
+path = "src/main.rs"
+
+[dependencies]
+crossterm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-glsl.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-luau.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+unicode-width = "0.2.0"
+png = "0.17"
+image = { version = "0.25", default-features = false, features = [
+  "png",
+  "jpeg",
+  "webp",
+] }
+automata-ui = { path = "../../../automata-base/crates/automata-ui" }
+
+[dev-dependencies]
+automata-web = { path = "../../../automata-daemon/crates/automata-web" }
+
+[lints]
+workspace = true

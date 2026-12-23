@@ -1,0 +1,17 @@
+# Generated, lock and vendor outputs are outside formatting.
+package-lock.json
+**/package-lock.json
+**/node_modules/
+**/target/
+**/dist/
+**/.venv/
+tests/web/artifacts/
+**/*.lock
+# Test fixture data is intentionally literal.
+fixtures/
+**/fixtures/
+# Vendored skill documents keep their upstream formatting.
+.opencode/skills/
+.github/commit-format-grandfathered.txt
+# Prompt sources are byte-pinned by automata-roles fingerprints.
+prompts/

@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a defect in a private repository
+labels: ['bug', 'needs-triage']
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One sentence describing the defect.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Numbered steps or a command.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence/logs
+      description: Remove secrets and session data before pasting.
+  - type: input
+    id: commit
+    attributes:
+      label: Commit/version
+    validations:
+      required: true

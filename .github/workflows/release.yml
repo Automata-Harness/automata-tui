@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build (must exist)'
+        required: true
+      dry_run:
+        description: 'Build artifacts without creating a GitHub release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tag and build private release artifacts
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          case "$TAG" in v*) ;; *) echo "release tags must start with v" >&2; exit 1 ;; esac
+          git rev-parse -q --verify "refs/tags/$TAG" >/dev/null
+          git rev-parse --verify "refs/remotes/origin/main" >/dev/null
+          git merge-base --is-ancestor "$TAG^{commit}" refs/remotes/origin/main
+          bash scripts/gates/release.sh "$TAG"
+      - name: Create private GitHub Release
+        if: github.event_name == 'push' || inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* --title "$TAG" --notes-file CHANGELOG.md --verify-tag

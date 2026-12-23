@@ -1,0 +1,1172 @@
+//! Custom styles, theme-colour overrides and plugin control projection.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use automata_ui::{SyntaxStyle, SyntaxTokens, Theme, ThemeCatalog, Tokens};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::preferences::Preferences;
+use crate::style::{StyleCatalog, StyleSpec};
+
+/// Theme file entry with base theme and colour overrides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeSpec {
+    name: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    dark: Option<bool>,
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    tokens: BTreeMap<String, String>,
+    #[serde(default)]
+    syntax: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    syntax_styles: BTreeMap<String, SyntaxStyle>,
+    #[serde(default)]
+    base16: BTreeMap<String, String>,
+}
+
+/// The active TUI customisation catalogs.
+#[derive(Debug, Clone)]
+pub struct UiCatalogs {
+    /// Available layout styles.
+    pub styles: StyleCatalog,
+    /// Built-in plus custom theme colours.
+    pub themes: ThemeCatalog,
+    /// Plugin-provided ergonomic hints.
+    pub plugin_hints: Vec<String>,
+    /// Plugin label for status/help surfaces.
+    pub plugin_label: Option<String>,
+    /// Plugin-suggested default layout style (applied when user did not pass one).
+    pub default_style: Option<String>,
+    /// Plugin-suggested default theme (applied when user did not pass one).
+    pub default_theme: Option<String>,
+    /// Style names exposed by the latest plugin control (built-in presets by default).
+    pub control_styles: Vec<String>,
+    /// Theme names exposed by the latest plugin control (built-in presets by default).
+    pub control_themes: Vec<String>,
+    locked_styles: Vec<String>,
+    locked_themes: Vec<String>,
+    /// Explicit style file source for reloads.
+    style_file: Option<PathBuf>,
+    /// Explicit theme file source for reloads.
+    theme_file: Option<PathBuf>,
+    /// User skin directories discovered at startup.
+    skin_dirs: Vec<PathBuf>,
+    /// Last accepted plugin control document, reapplied on reload.
+    applied_control: Option<Value>,
+    /// Persistent appearance preferences file, when a config root exists.
+    preferences_path: Option<PathBuf>,
+}
+
+impl Default for UiCatalogs {
+    fn default() -> Self {
+        Self::bundled()
+    }
+}
+
+/// Built-in preset style names shown when no plugin control document is present.
+#[must_use]
+pub fn preset_style_names() -> Vec<String> {
+    crate::style::bundled_skins()
+        .into_iter()
+        .map(|style| style.name)
+        .collect()
+}
+
+/// Built-in preset theme names shown when no plugin control document is present.
+#[must_use]
+pub fn preset_theme_names() -> Vec<String> {
+    preset_style_names()
+}
+
+impl UiCatalogs {
+    /// Built-in catalogs.
+    #[must_use]
+    pub fn bundled() -> Self {
+        let mut catalogs = Self {
+            styles: StyleCatalog::bundled(),
+            themes: ThemeCatalog::bundled(),
+            plugin_hints: Vec::new(),
+            plugin_label: None,
+            default_style: Some(String::from("ayu-slate")),
+            default_theme: Some(String::from("ayu-slate")),
+            control_styles: preset_style_names(),
+            control_themes: preset_theme_names(),
+            locked_styles: Vec::new(),
+            locked_themes: Vec::new(),
+            style_file: None,
+            theme_file: None,
+            skin_dirs: Vec::new(),
+            applied_control: None,
+            preferences_path: None,
+        };
+        if let Ok(doc) = serde_json::from_str::<Value>(include_str!("bundled_skins.json")) {
+            let mut extra = Vec::new();
+            if let Some(themes) = doc.get("themes").and_then(Value::as_array) {
+                for item in themes {
+                    if let Ok(theme) = build_theme(&catalogs.themes, item) {
+                        extra.push(theme);
+                    }
+                }
+            }
+            if let Ok(themes) = catalogs.themes.clone().with_extra(extra) {
+                catalogs.themes = themes;
+            }
+        }
+        catalogs
+    }
+
+    /// Load optional style and theme files on top of the bundled catalogs.
+    ///
+    /// # Errors
+    /// Returns a validation message for any unreadable or malformed file.
+    pub fn load_files(
+        style_file: Option<&Path>,
+        theme_file: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut catalogs = Self::bundled();
+        if let Some(path) = style_file {
+            let (styles, defined) = StyleCatalog::load_file_with_defined(path)?;
+            catalogs.styles = styles;
+            catalogs.locked_styles = defined;
+        }
+        if let Some(path) = theme_file {
+            let (themes, defined) = load_theme_file(&catalogs.themes, path)?;
+            catalogs.themes = themes;
+            catalogs.locked_themes = defined;
+        }
+        Ok(catalogs)
+    }
+
+    /// Resolve a style definition, falling back to Loom.
+    #[must_use]
+    pub fn resolve_style(&self, name: &str) -> StyleSpec {
+        self.styles
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| StyleSpec::builtin("loom").unwrap_or_default())
+    }
+
+    /// Resolve a theme, falling back to the catalog default.
+    #[must_use]
+    pub fn resolve_theme(&self, name: &str) -> Theme {
+        self.themes.get(name).cloned().unwrap_or_else(|_| {
+            self.themes
+                .get(self.themes.default_name())
+                .cloned()
+                .unwrap_or_else(|_| {
+                    ThemeCatalog::bundled()
+                        .get("ayu-dark")
+                        .cloned()
+                        .unwrap_or_else(|_| unreachable!())
+                })
+        })
+    }
+
+    /// Apply a plugin control document, validating every entry before commit.
+    ///
+    /// Accepted shape: {"version":1,"label":"...","styles":[...],
+    /// "themes":[...],"key_hints":["..."]}. Invalid entries reject the whole
+    /// document and leave the previous catalogs active.
+    ///
+    /// # Errors
+    /// Returns a message naming the invalid style, theme token or field.
+    pub fn apply_plugin_control(&mut self, control: &Value) -> Result<(), String> {
+        let Some(object) = control.as_object() else {
+            return Err(String::from("plugin control must be a JSON object"));
+        };
+        if let Some(version) = object.get("version").and_then(Value::as_u64)
+            && version != 1
+            && version != 2
+        {
+            return Err(format!("unsupported plugin control version {version}"));
+        }
+        let mut styles = self.styles.clone();
+        let mut control_styles = self.control_styles.clone();
+        if let Some(items) = object.get("styles") {
+            let items = items
+                .as_array()
+                .ok_or_else(|| String::from("plugin control 'styles' must be an array"))?;
+            let mut names = Vec::new();
+            for item in items {
+                let spec: StyleSpec = serde_json::from_value(item.clone())
+                    .map_err(|error| format!("plugin style: {error}"))?;
+                names.push(spec.name.clone());
+                if self.locked_styles.iter().any(|name| name == &spec.name) {
+                    return Err(format!(
+                        "plugin style '{}' conflicts with a user style definition",
+                        spec.name
+                    ));
+                }
+                styles
+                    .insert(spec)
+                    .map_err(|error| format!("plugin style: {error}"))?;
+            }
+            control_styles = names;
+        }
+        let mut themes = self.themes.clone();
+        let mut control_themes = self.control_themes.clone();
+        if let Some(items) = object.get("themes") {
+            let items = items
+                .as_array()
+                .ok_or_else(|| String::from("plugin control 'themes' must be an array"))?;
+            let mut extra = Vec::new();
+            let mut names = Vec::new();
+            for item in items {
+                let built =
+                    build_theme(&themes, item).map_err(|error| format!("plugin theme: {error}"))?;
+                if self.locked_themes.iter().any(|name| name == &built.name) {
+                    return Err(format!(
+                        "plugin theme '{}' conflicts with a user theme definition",
+                        built.name
+                    ));
+                }
+                names.push(built.name.clone());
+                extra.push(built);
+            }
+            themes = themes
+                .with_extra(extra)
+                .map_err(|error| format!("plugin theme: {error}"))?;
+            control_themes = names;
+        }
+        let mut hints = self.plugin_hints.clone();
+        if let Some(items) = object.get("key_hints") {
+            let items = items
+                .as_array()
+                .ok_or_else(|| String::from("plugin control 'key_hints' must be an array"))?;
+            hints.clear();
+            for item in items {
+                let hint = item.as_str().ok_or_else(|| {
+                    String::from("plugin control 'key_hints' entries must be strings")
+                })?;
+                if !hint.trim().is_empty() {
+                    hints.push(hint.trim().to_owned());
+                }
+            }
+        }
+        let label = object
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let default_style = match object.get("default_style") {
+            Some(Value::String(name)) => {
+                if styles.get(name).is_none() {
+                    return Err(format!("plugin default style '{name}' is not defined"));
+                }
+                Some(name.clone())
+            }
+            Some(Value::Null) | None => self.default_style.clone(),
+            Some(_) => {
+                return Err(String::from(
+                    "plugin control 'default_style' must be a string",
+                ));
+            }
+        };
+        let default_theme = match object.get("default_theme") {
+            Some(Value::String(name)) => {
+                if themes.get(name).is_err() {
+                    return Err(format!("plugin default theme '{name}' is not defined"));
+                }
+                Some(name.clone())
+            }
+            Some(Value::Null) | None => self.default_theme.clone(),
+            Some(_) => {
+                return Err(String::from(
+                    "plugin control 'default_theme' must be a string",
+                ));
+            }
+        };
+        self.styles = styles;
+        self.themes = themes;
+        self.plugin_hints = hints;
+        self.default_style = default_style;
+        self.default_theme = default_theme;
+        self.control_styles = control_styles;
+        self.control_themes = control_themes;
+        if label.is_some() {
+            self.plugin_label = label;
+        }
+        self.applied_control = Some(control.clone());
+        Ok(())
+    }
+
+    /// Record the sources used for skin discovery and reloads.
+    pub fn set_sources(
+        &mut self,
+        style_file: Option<PathBuf>,
+        theme_file: Option<PathBuf>,
+        skin_dirs: Vec<PathBuf>,
+    ) {
+        self.style_file = style_file;
+        self.theme_file = theme_file;
+        self.skin_dirs = skin_dirs;
+    }
+
+    /// Record the persistent appearance preferences path.
+    pub fn set_preferences_path(&mut self, path: Option<PathBuf>) {
+        self.preferences_path = path;
+    }
+
+    /// Persist the current committed appearance choices when a path is set.
+    ///
+    /// # Errors
+    /// Returns a message when the preferences file cannot be written.
+    pub fn save_preferences(
+        &self,
+        theme: &str,
+        style: &str,
+        transparent_background: bool,
+        copy_on_select: bool,
+    ) -> Result<(), String> {
+        let Some(path) = self.preferences_path.as_ref() else {
+            return Ok(());
+        };
+        let preferences = Preferences {
+            theme: Some(theme.to_owned()),
+            style: Some(style.to_owned()),
+            transparent_background,
+            copy_on_select,
+            ..Preferences::default()
+        };
+        preferences.save(path)
+    }
+
+    /// Reload bundled, explicit and discovered user skins from disk.
+    ///
+    /// # Errors
+    /// Returns a validation or I/O message; on failure the previous catalogs
+    /// stay active.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let mut fresh = Self::bundled();
+        fresh.style_file = self.style_file.clone();
+        fresh.theme_file = self.theme_file.clone();
+        fresh.skin_dirs = self.skin_dirs.clone();
+        fresh.preferences_path = self.preferences_path.clone();
+        if let Some(path) = self.style_file.clone() {
+            let (styles, defined) = StyleCatalog::load_file_with_defined(&path)?;
+            fresh.styles = styles;
+            fresh.locked_styles = defined;
+        }
+        if let Some(path) = self.theme_file.clone() {
+            let (themes, defined) = load_theme_file(&fresh.themes, &path)?;
+            fresh.themes = themes;
+            fresh.locked_themes = defined;
+        }
+        for dir in &self.skin_dirs {
+            fresh.load_skin_dir(dir)?;
+        }
+        if let Some(control) = &self.applied_control {
+            fresh
+                .apply_plugin_control(control)
+                .map_err(|error| format!("plugin control: {error}"))?;
+        }
+        *self = fresh;
+        Ok(())
+    }
+
+    /// Load one user skin file (combined skin, style wrapper, theme wrapper or
+    /// a Base16 YAML palette).
+    ///
+    /// # Errors
+    /// Returns a message naming the file and the invalid field.
+    pub fn load_skin_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let text =
+            fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(extension.as_str(), "yaml" | "yml")
+            && let Some((label, dark, slots)) = parse_base16_yaml(&text)
+        {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("skin");
+            let name = format!("base16-{}", slugify(stem));
+            let mut style = StyleSpec::builtin("ayu-slate").unwrap_or_default();
+            style.name = name.clone();
+            style.label = label.clone();
+            style.description = format!("Base16 pass-through ({stem})");
+            self.styles
+                .insert(style)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            self.lock_style(&name);
+            let theme_value = serde_json::json!({
+                "name": name,
+                "label": label,
+                "description": "Base16 pass-through palette",
+                "dark": dark,
+                "base16": slots,
+            });
+            let theme = build_theme(&self.themes, &theme_value)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            self.insert_theme(theme)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            return Ok(vec![name]);
+        }
+        let value: Value = if extension == "toml" {
+            let parsed: toml::Value =
+                toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+            serde_json::to_value(parsed).map_err(|error| format!("{}: {error}", path.display()))?
+        } else {
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?
+        };
+        self.load_skin_value(&value)
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    fn lock_style(&mut self, name: &str) {
+        if !self.locked_styles.iter().any(|item| item == name) {
+            self.locked_styles.push(name.to_owned());
+        }
+        if !self.control_styles.iter().any(|item| item == name) {
+            self.control_styles.push(name.to_owned());
+        }
+    }
+
+    fn lock_theme(&mut self, name: &str) {
+        if !self.locked_themes.iter().any(|item| item == name) {
+            self.locked_themes.push(name.to_owned());
+        }
+        if !self.control_themes.iter().any(|item| item == name) {
+            self.control_themes.push(name.to_owned());
+        }
+    }
+
+    fn insert_theme(&mut self, theme: Theme) -> Result<(), String> {
+        let name = theme.name.clone();
+        self.themes = self
+            .themes
+            .clone()
+            .with_extra(vec![theme])
+            .map_err(|error| error.to_string())?;
+        self.lock_theme(&name);
+        Ok(())
+    }
+
+    fn load_skin_value(&mut self, value: &Value) -> Result<Vec<String>, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| String::from("skin file must be a JSON/TOML object"))?;
+        let mut names = Vec::new();
+        if let (Some(style), Some(theme)) = (object.get("style"), object.get("theme")) {
+            if let Some(schema) = object.get("schema").and_then(Value::as_u64)
+                && schema != 1
+            {
+                return Err(format!("unsupported skin schema {schema}"));
+            }
+            let style: StyleSpec =
+                serde_json::from_value(style.clone()).map_err(|error| format!("style: {error}"))?;
+            let name = style.name.clone();
+            self.styles.insert(style)?;
+            self.lock_style(&name);
+            let theme = build_theme(&self.themes, theme)?;
+            let theme_name = theme.name.clone();
+            self.insert_theme(theme)?;
+            if theme_name != name {
+                self.lock_theme(&theme_name);
+            }
+            names.push(name);
+            return Ok(names);
+        }
+        if let Some(styles) = object.get("styles") {
+            let items: Vec<StyleSpec> = serde_json::from_value(styles.clone())
+                .map_err(|error| format!("styles: {error}"))?;
+            for style in items {
+                let name = style.name.clone();
+                self.styles.insert(style)?;
+                self.lock_style(&name);
+                names.push(name);
+            }
+        }
+        if let Some(themes) = object.get("themes") {
+            let items: Vec<Value> = serde_json::from_value(themes.clone())
+                .map_err(|error| format!("themes: {error}"))?;
+            for item in items {
+                let theme = build_theme(&self.themes, &item)?;
+                let name = theme.name.clone();
+                self.insert_theme(theme)?;
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            if object.contains_key("tokens")
+                || object.contains_key("syntax")
+                || object.contains_key("base16")
+                || object.contains_key("base")
+            {
+                let theme = build_theme(&self.themes, value)?;
+                let name = theme.name.clone();
+                self.insert_theme(theme)?;
+                names.push(name);
+            } else {
+                let style: StyleSpec =
+                    serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+                let name = style.name.clone();
+                self.styles.insert(style)?;
+                self.lock_style(&name);
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Load every skin file in a directory in deterministic name order.
+    ///
+    /// # Errors
+    /// Returns a message naming the invalid file.
+    pub fn load_skin_dir(&mut self, dir: &Path) -> Result<Vec<String>, String> {
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+            .map_err(|error| format!("{}: {error}", dir.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "json" | "toml" | "yaml" | "yml"
+                        )
+                    })
+            })
+            .collect();
+        paths.sort();
+        let mut names = Vec::new();
+        for path in paths {
+            names.extend(self.load_skin_file(&path)?);
+        }
+        Ok(names)
+    }
+
+    /// Export one skin as a self-contained TOML document that
+    /// `load_skin_file` accepts back.
+    ///
+    /// # Errors
+    /// Returns a message when the skin or its theme does not exist.
+    pub fn export_skin(&self, name: &str) -> Result<String, String> {
+        let style = self
+            .styles
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("unknown skin '{name}'"))?;
+        let theme = self
+            .themes
+            .get(name)
+            .cloned()
+            .map_err(|_| format!("skin '{name}' has no theme"))?;
+        let tokens = serde_json::to_value(&theme.tokens)
+            .map_err(|error| error.to_string())?
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| value.as_str().map(|text| (key, text.to_owned())))
+            .collect();
+        let syntax = serde_json::to_value(&theme.syntax)
+            .map_err(|error| error.to_string())?
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| value.as_str().map(|text| (key, text.to_owned())))
+            .collect();
+        let syntax_styles = theme
+            .syntax_styles
+            .iter()
+            .map(|(role, style)| (role.clone(), style.clone()))
+            .collect();
+        let file = SkinFile {
+            schema: Some(1),
+            style,
+            theme: ThemeSpec {
+                name: theme.name,
+                label: Some(theme.label),
+                description: Some(theme.description),
+                dark: Some(theme.dark),
+                base: None,
+                tokens,
+                syntax,
+                syntax_styles,
+                base16: BTreeMap::new(),
+            },
+        };
+        toml::to_string_pretty(&file).map_err(|error| error.to_string())
+    }
+}
+
+impl UiCatalogs {
+    /// Write a theme as a user theme TOML in the first discovery directory.
+    ///
+    /// # Errors
+    /// Returns a message when no directory is writable or the theme is invalid.
+    pub fn save_theme(&self, theme: &Theme) -> Result<PathBuf, String> {
+        let dir = self
+            .skin_dirs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(".automata/skins"));
+        fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let tokens = serde_json::to_value(&theme.tokens)
+            .map_err(|error| error.to_string())?
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| value.as_str().map(|text| (key, text.to_owned())))
+            .collect();
+        let syntax = serde_json::to_value(&theme.syntax)
+            .map_err(|error| error.to_string())?
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, value)| value.as_str().map(|text| (key, text.to_owned())))
+            .collect();
+        let spec = ThemeSpec {
+            name: theme.name.clone(),
+            label: Some(theme.label.clone()),
+            description: Some(theme.description.clone()),
+            dark: Some(theme.dark),
+            base: None,
+            tokens,
+            syntax,
+            syntax_styles: theme.syntax_styles.clone(),
+            base16: BTreeMap::new(),
+        };
+        let text = toml::to_string_pretty(&spec).map_err(|error| error.to_string())?;
+        let path = dir.join(format!("{}.toml", slugify(&theme.name)));
+        fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(path)
+    }
+}
+
+/// A combined user skin document: layout style plus palette.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkinFile {
+    #[serde(default)]
+    schema: Option<u32>,
+    style: StyleSpec,
+    theme: ThemeSpec,
+}
+
+fn slugify(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Parse a Base16 scheme YAML (the tinted-theming flat format).
+fn parse_base16_yaml(text: &str) -> Option<(String, bool, BTreeMap<String, String>)> {
+    if !text.contains("system:") || !text.contains("palette:") {
+        return None;
+    }
+    let mut label = String::new();
+    let mut dark = true;
+    let mut slots = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("name:") {
+            label = rest.trim().trim_matches('"').trim_matches('\'').to_owned();
+        } else if let Some(rest) = line.strip_prefix("variant:") {
+            dark = !rest.contains("light");
+        } else if let Some((key, rest)) = line.split_once(':') {
+            let key = key.trim();
+            if key.len() == 6
+                && key.starts_with("base")
+                && let Some(pos) = rest.find('#')
+            {
+                let hex = &rest[pos..];
+                if hex.len() >= 7 && hex[1..7].chars().all(|ch| ch.is_ascii_hexdigit()) {
+                    slots.insert(key.to_owned(), hex[..7].to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    let required = [
+        "base00", "base01", "base02", "base03", "base04", "base05", "base06", "base07", "base08",
+        "base09", "base0A", "base0B", "base0C", "base0D", "base0E", "base0F",
+    ];
+    if required.iter().all(|key| slots.contains_key(*key)) {
+        if label.is_empty() {
+            label = String::from("Base16");
+        }
+        Some((label, dark, slots))
+    } else {
+        None
+    }
+}
+
+fn load_theme_file(
+    base: &ThemeCatalog,
+    path: &Path,
+) -> Result<(ThemeCatalog, Vec<String>), String> {
+    let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    let value: Value = match extension {
+        "toml" => {
+            let toml_value: toml::Value =
+                toml::from_str(&text).map_err(|error| error.to_string())?;
+            serde_json::to_value(toml_value).map_err(|error| error.to_string())?
+        }
+        _ => serde_json::from_str(&text).map_err(|error| error.to_string())?,
+    };
+    let items = if let Some(list) = value.get("themes") {
+        list.as_array()
+            .ok_or_else(|| String::from("'themes' must be an array"))?
+            .clone()
+    } else if value.is_array() {
+        value.as_array().cloned().unwrap_or_default()
+    } else {
+        vec![value]
+    };
+    let mut extra = Vec::new();
+    let mut defined = Vec::new();
+    for item in items {
+        let theme =
+            build_theme(base, &item).map_err(|error| format!("{}: {error}", path.display()))?;
+        defined.push(theme.name.clone());
+        extra.push(theme);
+    }
+    let catalog = base
+        .clone()
+        .with_extra(extra)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((catalog, defined))
+}
+
+/// Build a validated Theme from a plain JSON theme definition.
+///
+/// # Errors
+/// Returns a message for unknown roles, invalid colours or low contrast.
+pub fn build_theme(base: &ThemeCatalog, value: &Value) -> Result<Theme, String> {
+    let spec: ThemeSpec =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let name = spec.name.trim();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        return Err(format!(
+            "theme name '{}' must contain only letters, digits, '-' or '_'",
+            spec.name
+        ));
+    }
+    let label = spec
+        .label
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| name.to_owned());
+    let existing_same_name = base.get(name).ok().cloned();
+    let mut theme = if !spec.base16.is_empty() {
+        automata_ui::colour::theme_from_base16(
+            name,
+            &label,
+            spec.description.as_deref().unwrap_or(""),
+            spec.dark.unwrap_or(true),
+            &spec.base16,
+        )
+        .map_err(|error| format!("theme '{name}': {error}"))?
+    } else {
+        let base_name = spec.base.as_deref().unwrap_or_else(|| {
+            if existing_same_name.is_some() {
+                name
+            } else {
+                base.default_name()
+            }
+        });
+        let base_theme = base
+            .get(base_name)
+            .map_err(|_| format!("unknown base theme '{base_name}'"))?;
+        let mut theme = base_theme.clone();
+        theme.name = name.to_owned();
+        theme.label = label;
+        if let Some(description) = spec.description.clone() {
+            theme.description = description;
+        }
+        if let Some(dark) = spec.dark {
+            theme.dark = dark;
+        }
+        theme
+    };
+    for (role, value) in &spec.tokens {
+        set_token(&mut theme.tokens, role, value)
+            .map_err(|error| format!("theme '{name}': {error}"))?;
+    }
+    theme
+        .tokens
+        .validate()
+        .map_err(|error| format!("theme '{name}': {error}"))?;
+    let same_tokens = existing_same_name
+        .as_ref()
+        .is_some_and(|existing| existing.tokens == theme.tokens);
+    let mut syntax = if spec.tokens.is_empty() || same_tokens {
+        theme.syntax.clone()
+    } else {
+        SyntaxTokens::from_tokens(&theme.tokens)
+    };
+    for (role, value) in &spec.syntax {
+        set_syntax(&mut syntax, role, value).map_err(|error| format!("theme '{name}': {error}"))?;
+    }
+    syntax
+        .validate()
+        .map_err(|error| format!("theme '{name}': {error}"))?;
+    theme.syntax = syntax;
+    for (role, style) in &spec.syntax_styles {
+        let normalized = role.replace('_', "-");
+        automata_ui::colour::rgb_from_hex(&style.fg)
+            .map_err(|reason| format!("theme '{name}': syntax style '{normalized}': {reason}"))?;
+        theme.syntax_styles.insert(normalized, style.clone());
+    }
+    // Validate contrast by extending a single-theme catalog.
+    let single = ThemeCatalog::bundled()
+        .with_extra(vec![theme.clone()])
+        .map_err(|error| format!("theme '{name}': {error}"))?;
+    single
+        .get(name)
+        .cloned()
+        .map_err(|error| format!("theme '{name}': {error}"))
+}
+
+fn set_token(tokens: &mut Tokens, role: &str, value: &str) -> Result<(), String> {
+    let normal = role.replace('_', "-");
+    match normal.as_str() {
+        "bg" => tokens.bg = value.to_owned(),
+        "surface" => tokens.surface = value.to_owned(),
+        "text" => tokens.text = value.to_owned(),
+        "muted" => tokens.muted = value.to_owned(),
+        "faint" => tokens.faint = value.to_owned(),
+        "accent" => tokens.accent = value.to_owned(),
+        "success" => tokens.success = value.to_owned(),
+        "warning" => tokens.warning = value.to_owned(),
+        "danger" => tokens.danger = value.to_owned(),
+        "border" => tokens.border = value.to_owned(),
+        "diff-add" => tokens.diff_add = value.to_owned(),
+        "diff-remove" => tokens.diff_remove = value.to_owned(),
+        "selection" => tokens.selection = value.to_owned(),
+        "surface-raised" => tokens.surface_raised = value.to_owned(),
+        "focus" => tokens.focus = value.to_owned(),
+        "link" => tokens.link = value.to_owned(),
+        other => return Err(format!("unknown theme role '{other}'")),
+    }
+    Ok(())
+}
+
+fn set_syntax(syntax: &mut SyntaxTokens, role: &str, value: &str) -> Result<(), String> {
+    let normal = role.replace('_', "-");
+    match normal.as_str() {
+        "keyword" => syntax.keyword = value.to_owned(),
+        "string" => syntax.string = value.to_owned(),
+        "comment" => syntax.comment = value.to_owned(),
+        "number" => syntax.number = value.to_owned(),
+        "function" => syntax.function = value.to_owned(),
+        "type-name" => syntax.type_name = value.to_owned(),
+        "operator" => syntax.operator = value.to_owned(),
+        "constant" => syntax.constant = value.to_owned(),
+        "variable" => syntax.variable = value.to_owned(),
+        "punctuation" => syntax.punctuation = value.to_owned(),
+        other => return Err(format!("unknown syntax role '{other}'")),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UiCatalogs, build_theme};
+    use automata_ui::ThemeCatalog;
+    use serde_json::json;
+
+    #[test]
+    fn custom_theme_overrides_base_colours_and_rejects_bad_roles() {
+        let base = ThemeCatalog::bundled();
+        let theme = build_theme(
+            &base,
+            &json!({
+                "name": "custom-night",
+                "label": "Custom Night",
+                "base": "ayu-dark",
+                "tokens": {"accent": "#ffb454", "bg": "#101418"},
+                "syntax": {"keyword": "#ffb454"}
+            }),
+        )
+        .expect("valid custom theme");
+        assert_eq!(theme.name, "custom-night");
+        assert_eq!(theme.tokens.accent, "#ffb454");
+        assert_eq!(theme.syntax.keyword, "#ffb454");
+        assert!(
+            build_theme(
+                &base,
+                &json!({"name": "bad", "tokens": {"nope": "#ffffff"}})
+            )
+            .is_err()
+        );
+        assert!(
+            build_theme(
+                &base,
+                &json!({"name": "bad", "tokens": {"bg": "not-a-colour"}})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn token_only_same_name_theme_keeps_designed_syntax_palette() {
+        let base = ThemeCatalog::bundled();
+        let existing = UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("bundled ayu-slate")
+            .clone();
+        let tokens = serde_json::to_value(&existing.tokens).expect("tokens json");
+        let rebuilt = build_theme(
+            &base,
+            &json!({"name": "ayu-slate", "dark": true, "tokens": tokens}),
+        )
+        .expect("token-only overlay");
+        assert_eq!(rebuilt.syntax.keyword, "#ff8f70");
+        assert_eq!(rebuilt.syntax.string, "#a5e075");
+    }
+
+    #[test]
+    fn load_files_reads_json_and_toml_and_locks_user_definitions() {
+        let dir = std::path::PathBuf::from("/tmp/opencode").join(format!(
+            "automata-tui-custom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let style_path = dir.join("styles.json");
+        std::fs::write(
+            &style_path,
+            r#"{"styles":[{"name":"file-compact","label":"File Compact","sidebar":false,"sidebar_width":20,"sidebar_min_width":100,"footer_hints":false}]}"#,
+        )
+        .expect("write style");
+        let theme_path = dir.join("themes.toml");
+        std::fs::write(
+            &theme_path,
+            r##"name = "file-night"
+label = "File Night"
+base = "ayu-dark"
+[tokens]
+accent = "#ff00aa"
+[syntax]
+keyword = "#ff00aa"
+"##,
+        )
+        .expect("write theme");
+        let mut catalogs =
+            UiCatalogs::load_files(Some(&style_path), Some(&theme_path)).expect("load files");
+        assert_eq!(catalogs.resolve_style("file-compact").sidebar, false);
+        assert_eq!(catalogs.resolve_style("missing-style").name, "loom");
+        assert_eq!(
+            catalogs.resolve_theme("file-night").tokens.accent,
+            "#ff00aa"
+        );
+        assert_eq!(catalogs.resolve_theme("missing-theme").name, "ayu-dark");
+        assert!(
+            catalogs
+                .locked_styles
+                .contains(&String::from("file-compact"))
+        );
+        assert!(catalogs.locked_themes.contains(&String::from("file-night")));
+        let style_conflict = catalogs.apply_plugin_control(&json!({
+            "styles": [{"name": "file-compact", "sidebar": true, "sidebar_width": 22, "sidebar_min_width": 90}]
+        }));
+        assert!(style_conflict.is_err());
+        let theme_conflict = catalogs.apply_plugin_control(&json!({
+            "themes": [{"name": "file-night", "base": "ayu-dark", "tokens": {"accent": "#ffffff"}}]
+        }));
+        assert!(theme_conflict.is_err());
+        catalogs
+            .apply_plugin_control(&json!({
+                "styles": [{"name": "plugin-new", "sidebar": true, "sidebar_width": 24, "sidebar_min_width": 90}],
+                "themes": [{"name": "plugin-new-theme", "base": "ayu-dark", "tokens": {"accent": "#00ffaa"}}]
+            }))
+            .expect("non-conflicting plugin definitions still apply");
+        assert!(catalogs.styles.get("plugin-new").is_some());
+        assert_eq!(
+            catalogs
+                .themes
+                .get("plugin-new-theme")
+                .expect("theme")
+                .tokens
+                .accent,
+            "#00ffaa"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_shape_and_syntax_errors_are_rejected() {
+        let base = ThemeCatalog::bundled();
+        assert!(build_theme(&base, &json!({"name": "", "base": "ayu-dark"})).is_err());
+        assert!(build_theme(&base, &json!({"name": "bad name", "base": "ayu-dark"})).is_err());
+        assert!(build_theme(&base, &json!({"name": "ok", "base": "nope"})).is_err());
+        assert!(build_theme(&base, &json!({"name": "ok", "syntax": {"nope": "#ffffff"}})).is_err());
+        assert!(build_theme(&base, &json!({"name": "ok", "syntax": {"keyword": "bad"}})).is_err());
+        let ok = build_theme(
+            &base,
+            &json!({"name": "ok", "label": "  ", "syntax": {"keyword": "#ffb454"}}),
+        )
+        .expect("theme");
+        assert_eq!(ok.label, "ok");
+        let mut catalogs = UiCatalogs::bundled();
+        assert!(catalogs.apply_plugin_control(&json!(null)).is_err());
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"version": 3}))
+                .is_err()
+        );
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"styles": {}}))
+                .is_err()
+        );
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"themes": {}}))
+                .is_err()
+        );
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"key_hints": "x"}))
+                .is_err()
+        );
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"key_hints": [1]}))
+                .is_err()
+        );
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"default_style": "missing"}))
+                .is_err()
+        );
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"default_theme": "missing"}))
+                .is_err()
+        );
+        catalogs
+            .apply_plugin_control(&json!({
+                "label": "Plugin", "key_hints": ["  Alt-C controls  ", ""],
+                "styles": [{"name": "p", "sidebar": true, "sidebar_width": 22, "sidebar_min_width": 90}],
+                "themes": [{"name": "pt", "base": "ayu-dark", "tokens": {"accent": "#ffb454"}}]
+            }))
+            .expect("valid control");
+        assert_eq!(catalogs.plugin_hints, vec!["Alt-C controls"]);
+        assert_eq!(catalogs.plugin_label.as_deref(), Some("Plugin"));
+    }
+
+    #[test]
+    fn plugin_control_adds_style_theme_and_hints_atomically() {
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs
+            .apply_plugin_control(&json!({
+                "version": 1,
+                "label": "Test plugin",
+                "default_style": "compact",
+                "default_theme": "plugin-theme",
+                "styles": [{"name": "compact", "label": "Compact", "sidebar": true, "sidebar_width": 22, "sidebar_min_width": 90}],
+                "themes": [{"name": "plugin-theme", "base": "ayu-dark", "tokens": {"accent": "#ffb454"}}],
+                "key_hints": ["Alt-C controls"]
+            }))
+            .expect("control applies");
+        assert_eq!(catalogs.default_style.as_deref(), Some("compact"));
+        assert_eq!(catalogs.default_theme.as_deref(), Some("plugin-theme"));
+        assert!(catalogs.styles.get("compact").is_some());
+        assert_eq!(
+            catalogs
+                .themes
+                .get("plugin-theme")
+                .expect("theme")
+                .tokens
+                .accent,
+            "#ffb454"
+        );
+        assert_eq!(catalogs.plugin_hints, vec!["Alt-C controls"]);
+        let before = catalogs.clone();
+        assert!(
+            catalogs
+                .apply_plugin_control(&json!({"styles": [{"name": "bad name"}]}))
+                .is_err()
+        );
+        assert_eq!(
+            catalogs.styles, before.styles,
+            "invalid control must not partially commit"
+        );
+    }
+
+    #[test]
+    fn saved_user_theme_roundtrips_with_syntax_styles() {
+        let dir = std::path::PathBuf::from("/tmp/opencode").join(format!(
+            "automata-tui-save-theme-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs.set_sources(None, None, vec![dir.clone()]);
+        let mut theme = catalogs
+            .themes
+            .get("ayu-slate")
+            .expect("base theme")
+            .clone();
+        theme.name = String::from("my-exact-theme");
+        theme.label = String::from("My Exact Theme");
+        theme.tokens.bg = String::from("#112233");
+        theme.syntax_styles.insert(
+            String::from("keyword"),
+            automata_ui::SyntaxStyle {
+                fg: String::from("#ff00aa"),
+                bold: true,
+                italic: true,
+                underline: false,
+                dim: false,
+                reverse: false,
+            },
+        );
+        let path = catalogs.save_theme(&theme).expect("save theme");
+        assert!(path.is_file());
+        let names = catalogs.load_skin_file(&path).expect("load saved theme");
+        assert_eq!(names, vec![String::from("my-exact-theme")]);
+        let loaded = catalogs.themes.get("my-exact-theme").expect("loaded theme");
+        assert_eq!(loaded.tokens.bg, "#112233");
+        let style = loaded.syntax_style("keyword");
+        assert_eq!(style.fg, "#ff00aa");
+        assert!(style.bold && style.italic);
+        assert!(loaded.syntax_style("function.method").fg != style.fg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

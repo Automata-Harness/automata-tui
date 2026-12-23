@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a change for this private repository
+labels: ['enhancement', 'needs-triage']
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What need or defect motivates this?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should change and which repository owns it?
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: Verification idea
+      description: How would a gate or test prove this?

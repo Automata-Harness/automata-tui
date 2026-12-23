@@ -1,0 +1,14 @@
+required_check = "ci-required"
+workflow = ".github/workflows/ci.yml"
+[[job]]
+name = "metadata"
+command = "python3 scripts/ci/check_commits.py"
+[[job]]
+name = "hygiene"
+command = "python3 scripts/ci/hygiene.py"
+[[job]]
+name = "config"
+command = "bash scripts/gates/config.sh"
+[[job]]
+name = "gates"
+command = "bash scripts/ci/gates.sh"

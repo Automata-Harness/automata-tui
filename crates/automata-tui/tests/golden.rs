@@ -1,0 +1,345 @@
+// Recovered TUI client code predates strict clippy adoption; covered by TUI gate tests.
+#![allow(
+    clippy::assert_is_empty,
+    clippy::assigning_clones,
+    clippy::bool_assert_comparison,
+    clippy::bool_to_int_with_if,
+    clippy::branches_sharing_code,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::collapsible_if,
+    clippy::collapsible_match,
+    dead_code,
+    clippy::derivable_impls,
+    clippy::doc_link_with_quotes,
+    clippy::doc_markdown,
+    clippy::double_must_use,
+    clippy::empty_line_after_doc_comments,
+    clippy::expect_used,
+    clippy::field_reassign_with_default,
+    clippy::format_collect,
+    clippy::format_push_string,
+    clippy::future_not_send,
+    clippy::if_not_else,
+    clippy::if_same_then_else,
+    clippy::items_after_statements,
+    clippy::manual_assert_eq,
+    clippy::manual_checked_ops,
+    clippy::manual_clamp,
+    clippy::manual_div_ceil,
+    clippy::manual_is_multiple_of,
+    clippy::manual_is_variant_and,
+    clippy::map_unwrap_or,
+    clippy::match_like_matches_macro,
+    clippy::match_same_arms,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::needless_borrow,
+    clippy::needless_continue,
+    clippy::needless_pass_by_ref_mut,
+    clippy::needless_pass_by_value,
+    clippy::nonminimal_bool,
+    clippy::option_if_let_else,
+    clippy::or_fun_call,
+    clippy::redundant_clone,
+    clippy::semicolon_if_nothing_returned,
+    clippy::significant_drop_in_scrutinee,
+    clippy::significant_drop_tightening,
+    clippy::single_char_pattern,
+    clippy::single_match_else,
+    clippy::struct_excessive_bools,
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::uninlined_format_args,
+    clippy::unnested_or_patterns,
+    clippy::unnecessary_join,
+    clippy::unreadable_literal,
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::unwrap_used,
+    clippy::useless_format,
+    clippy::useless_let_if_seq
+)]
+
+use automata_tui::{
+    CellBuffer, render_snapshot, render_snapshot_coloured, render_snapshot_themed,
+    render_snapshot_with_modal,
+};
+use automata_web::test_state;
+
+fn showcase() -> serde_json::Value {
+    let mut snapshot = test_state(0).snapshot();
+    // Pin plugin contributions so golden frames do not depend on whether the
+    // sibling Go plugin binary was built in the local checkout.
+    if let Some(object) = snapshot.as_object_mut() {
+        object.remove("plugin_pane");
+        object.insert(
+            String::from("plugin_control"),
+            serde_json::json!({
+                "label": "Go UI plugin",
+                "sidebar": [
+                    {
+                        "id": "plugin.activity",
+                        "title": "Plugin activity",
+                        "items": ["Go ui-panels", "Automata.pty"]
+                    }
+                ]
+            }),
+        );
+    }
+    snapshot["workspace"] = serde_json::json!({"name": "automata", "path": "/workspace/automata"});
+    snapshot
+}
+
+fn assert_width(buffer: &CellBuffer) {
+    for y in 0..buffer.height() {
+        let row = buffer.row_text(y);
+        let width = unicode_width::UnicodeWidthStr::width(row.as_str());
+        assert!(
+            width <= buffer.width(),
+            "row {y} is {width} wide > {}",
+            buffer.width()
+        );
+    }
+}
+
+#[test]
+fn showcase_frames_fit_at_every_target_size_and_keep_identity() {
+    let snapshot = showcase();
+    for (width, height) in [(120, 36), (100, 30), (80, 24), (60, 20)] {
+        let buffer = render_snapshot(&snapshot, width, height, "loom");
+        assert_width(&buffer);
+        let text = buffer.as_text();
+        assert!(
+            text.contains("automata / harness"),
+            "brand missing at {width}x{height}"
+        );
+        assert!(
+            text.contains("Fix streamed parser"),
+            "session missing at {width}x{height}"
+        );
+        assert!(
+            text.contains("Complete"),
+            "status missing at {width}x{height}"
+        );
+        if width >= 100 {
+            assert!(
+                text.contains("Subagents ("),
+                "sidebar missing at {width}x{height}"
+            );
+            assert!(
+                text.contains("Context") && text.contains("53,760 / 1,048,576 tokens"),
+                "context missing at {width}x{height}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_block_kind_reaches_the_frame_at_120x36() {
+    let snapshot = showcase();
+    let buffer = render_snapshot(&snapshot, 140, 120, "loom");
+    let text = buffer.as_text();
+    for needle in [
+        "You",
+        "Thinking summary",
+        "REPL cell",
+        "Permission approved",
+        "action: fs.write",
+        "patch",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` in frame:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn floor_reports_terminal_too_small_with_minimum() {
+    let snapshot = showcase();
+    let buffer = render_snapshot(&snapshot, 40, 10, "loom");
+    let text = buffer.as_text();
+    assert!(text.contains("terminal too small"));
+    assert!(text.contains("60x16"));
+}
+
+#[test]
+fn coloured_frame_uses_ansi_and_respects_theme() {
+    let snapshot = showcase();
+    let coloured = render_snapshot_coloured(&snapshot, 100, 30, "folio");
+    assert!(coloured.contains("\x1b[38;2;"));
+    let plain = render_snapshot(&snapshot, 100, 30, "folio").as_text();
+    assert!(!plain.contains("\x1b["));
+    assert!(plain.contains("automata / harness"));
+}
+
+#[test]
+fn dirty_diff_only_reaches_changed_cells() {
+    let snapshot = showcase();
+    let before = render_snapshot(&snapshot, 100, 30, "loom");
+    let mut after = before.clone();
+    after.set(2, 2, 'X', automata_tui::Style::default());
+    let diff = after.ansi_diff(&before);
+    assert!(diff.contains("X"));
+    assert!(diff.len() < 64, "diff should be tiny, got {diff:?}");
+    assert_eq!(after.diff(&before), vec![(2, 2)]);
+}
+
+#[test]
+fn frame_render_meets_16ms_budget() {
+    let snapshot = showcase();
+    let start = std::time::Instant::now();
+    for _ in 0..30 {
+        let frame = render_snapshot(&snapshot, 120, 36, "loom");
+        std::hint::black_box(frame);
+    }
+    let average_ms = start.elapsed().as_secs_f64() * 1000.0 / 30.0;
+    assert!(
+        average_ms < 16.0,
+        "average frame render {average_ms:.2}ms exceeds 16ms"
+    );
+}
+
+#[test]
+fn ast_syntax_roles_emit_theme_colours_and_themes_differ() {
+    let snapshot = showcase();
+    let tokyo = render_snapshot_themed(&snapshot, 120, 40, "loom", "tokyo-night", None).ansi_full();
+    // tokyo-night keyword colour is #7aa2f7 = 122;162;247
+    assert!(
+        tokyo.contains("38;2;122;162;247"),
+        "missing tokyo keyword colour"
+    );
+    let mocha =
+        render_snapshot_themed(&snapshot, 120, 40, "loom", "catppuccin-mocha", None).ansi_full();
+    // catppuccin-mocha keyword colour is #89b4fa = 137;180;250
+    assert!(
+        mocha.contains("38;2;137;180;250"),
+        "missing mocha keyword colour"
+    );
+    assert_ne!(tokyo, mocha);
+}
+
+#[test]
+fn layout_styles_are_distinct_and_fit() {
+    let snapshot = showcase();
+    let loom = render_snapshot(&snapshot, 120, 36, "loom");
+    let folio = render_snapshot(&snapshot, 120, 36, "folio");
+    let signal = render_snapshot(&snapshot, 120, 36, "signal");
+    assert_width(&loom);
+    assert_width(&folio);
+    assert_width(&signal);
+    assert!(loom.as_text().contains("Subagents ("));
+    assert!(
+        !folio.as_text().contains("Subagents ("),
+        "folio hides the sidebar"
+    );
+    assert!(folio.as_text().contains("automata / harness"));
+    assert!(signal.as_text().contains("Subagents ("));
+}
+
+#[test]
+fn modal_overlays_render_and_keep_width() {
+    let snapshot = showcase();
+    for (modal, expected) in [
+        ("help", "Keyboard shortcuts"),
+        ("palette", "Command palette"),
+        ("artifact", "patch.diff"),
+        ("permission", "fs.write"),
+    ] {
+        let buffer = render_snapshot_with_modal(&snapshot, 100, 30, "loom", Some(modal));
+        assert_width(&buffer);
+        let text = buffer.as_text();
+        assert!(
+            text.contains(expected),
+            "modal {modal} missing `{expected}`: {text}"
+        );
+        assert!(text.contains("Esc close"), "modal {modal} close hint");
+    }
+}
+
+#[test]
+fn backend_client_parses_loopback_only() {
+    assert!(automata_tui::BackendClient::parse("http://127.0.0.1:8792").is_ok());
+    assert!(automata_tui::BackendClient::parse("http://10.0.0.1:8792").is_err());
+}
+
+#[test]
+fn four_ported_skins_match_golden_frames() {
+    let snapshot = showcase();
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    std::fs::create_dir_all(&dir).ok();
+    for skin in [
+        "ayu-slate",
+        "paper-editorial",
+        "phosphor-lab",
+        "orchid-blueprint",
+    ] {
+        let buffer = render_snapshot(&snapshot, 120, 36, skin);
+        let text = format!("{}\n", buffer.as_text());
+        let path = dir.join(format!("{skin}-120x36.ansi"));
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, &text).expect("write golden");
+        }
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("missing golden frame {}", path.display()));
+        assert_eq!(text, expected, "golden frame mismatch for {skin}");
+    }
+}
+
+#[test]
+fn conversation_ergonomics_fixtures_fit_at_60x16_80x24_and_120x36() {
+    let mut snapshot = showcase();
+    snapshot["status"] = serde_json::json!("streaming");
+    snapshot["transcript"] = serde_json::json!([
+        {"type": "user", "id": "u1", "text": "Investigate the failing stream"},
+        {"type": "thought", "id": "thought-run-1", "seconds": 1.4, "text": "checking parser state\nlooking at chunks"},
+        {"type": "say", "id": "s1", "say_kind": "markdown", "title": "", "text": "## Findings\n\n- **bold** item\n- code item\n\n| Name | Value |\n|---|---|\n| chunk | missing |\n\n```rust\nfn main() { let x = 1; }\n```"},
+        {"type": "say", "id": "s2", "say_kind": "markdown", "title": "", "text": format!("long streaming output: {}", "word ".repeat(80))}
+    ]);
+    snapshot["queue"] = serde_json::json!([
+        {"id": "q1", "text": "follow up", "mode": "queue", "attachments": ["abc"]},
+        {"id": "q2", "text": "interject", "mode": "next_round", "attachments": []}
+    ]);
+    snapshot["queue_paused"] = serde_json::Value::Null;
+    let mut view = automata_tui::ViewState::default();
+    view.queue_next_round = true;
+    view.follow_live = false;
+    view.detached_top = Some(2);
+    view.detached_baseline = 10;
+    for (width, height) in [(60, 16), (80, 24), (120, 36)] {
+        let (buffer, regions) = automata_tui::render_snapshot_view_frame(
+            &snapshot,
+            width,
+            height,
+            "loom",
+            "ayu-slate",
+            &view,
+        );
+        assert_width(&buffer);
+        let text = buffer.as_text();
+        assert!(
+            text.contains("Thinking summary"),
+            "{width}x{height}: {text}"
+        );
+        assert!(
+            text.contains("queued") || text.contains("QUEUED"),
+            "{width}x{height}: {text}"
+        );
+        assert!(
+            text.contains("next model round"),
+            "{width}x{height}: {text}"
+        );
+        assert!(
+            text.contains("Jump to current"),
+            "{width}x{height}: detached jump control missing: {text}"
+        );
+        assert!(
+            regions.regions().iter().any(|region| {
+                region.id == "conversation.jump_current" || region.id.starts_with("tab:")
+            }),
+            "hit targets must remain addressable at {width}x{height}"
+        );
+    }
+}

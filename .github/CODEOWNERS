@@ -1,0 +1,12 @@
+# Owner-only default until the private GitHub organization/teams are created.
+* @Automata-Harness/owners
+/.github/ @Automata-Harness/owners
+/.github/workflows/ @Automata-Harness/owners
+/scripts/check-commit-msg @Automata-Harness/owners
+/scripts/ci/ @Automata-Harness/owners
+Cargo.toml @Automata-Harness/owners
+Cargo.lock @Automata-Harness/owners
+pyproject.toml @Automata-Harness/owners
+uv.lock @Automata-Harness/owners
+go.mod @Automata-Harness/owners
+go.sum @Automata-Harness/owners

@@ -1,0 +1,773 @@
+//! Layout and chrome style definitions, including user/plugin-provided skins.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Primary navigation layout for a style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Navigation {
+    /// Horizontal tab strip under the header.
+    #[default]
+    TopTabs,
+    /// Vertical view rail on the left (Orchid Blueprint).
+    LeftRail,
+}
+
+/// Header recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeaderStyle {
+    /// Single bar with breadcrumb left, model/status right.
+    #[default]
+    Bar,
+    /// Editorial three-line masthead with actions and underline tabs.
+    Editorial,
+    /// Reverse-video instrument bar with numbered tabs.
+    Instrument,
+    /// Field header with brand chip and hairline rule.
+    Fields,
+}
+
+/// Tab strip recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabStyle {
+    /// Inline labels with counts and active raised background.
+    #[default]
+    Inline,
+    /// Spaced labels with an accent underline on the divider row.
+    Underline,
+    /// Reverse-video numbered tabs.
+    Numbered,
+    /// Rounded pill tabs.
+    Pills,
+    /// Vertical navigation rail.
+    Rail,
+}
+
+/// Divider glyph recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DividerStyle {
+    /// Solid rule (`─`).
+    #[default]
+    Rule,
+    /// Dotted hairline (`┄`).
+    Hairline,
+    /// Dashed rule (`┄`).
+    Dashed,
+    /// Double rule (`═`).
+    Double,
+    /// ASCII hyphen rule (`-`).
+    Ascii,
+    /// No divider.
+    None,
+}
+
+/// Sidebar recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarStyle {
+    /// Surface panel with brand, workspace and session list.
+    #[default]
+    Panel,
+    /// Log-style sidebar with section comments and gauges.
+    Log,
+    /// Flat background sidebar without surface fill.
+    Plain,
+    /// Vertical view rail.
+    Rail,
+    /// No sidebar.
+    None,
+}
+
+/// Composer recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComposerStyle {
+    /// Top and bottom rules with vertical sides.
+    #[default]
+    Box,
+    /// Top and bottom rules only.
+    Rule,
+    /// No borders, whitespace separation.
+    Plain,
+}
+
+/// Footer recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FooterStyle {
+    /// Hint text on the page background.
+    #[default]
+    Plain,
+    /// Filled status-bar row.
+    Bar,
+}
+
+/// Vertical rhythm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Density {
+    /// Tight spacing.
+    Compact,
+    /// Default spacing.
+    #[default]
+    Comfy,
+    /// Generous spacing.
+    Spacious,
+}
+
+/// Named glyph family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GlyphSet {
+    /// Geometric markers (◆ ● ○ ⑂ ❯).
+    #[default]
+    Geometric,
+    /// Minimal markers (◆ ◇ › ·).
+    Minimal,
+    /// Pure ASCII markers (`* - > |`).
+    Ascii,
+    /// Braille markers.
+    Braille,
+}
+
+/// User bubble alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BubbleStyle {
+    /// Right-aligned bubble.
+    #[default]
+    Right,
+    /// Left-aligned full-width block.
+    Left,
+}
+
+/// Code cell chrome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodeStyle {
+    /// Background surface with rules.
+    #[default]
+    Ruled,
+    /// Indented text without a background or rules.
+    Bare,
+}
+
+/// Resolved glyphs for a skin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Glyphs {
+    pub brand: &'static str,
+    pub active: &'static str,
+    pub idle: &'static str,
+    pub branch: &'static str,
+    pub prompt: &'static str,
+    pub bullet: &'static str,
+    pub warning: &'static str,
+    pub arrow: &'static str,
+    pub rail_active: &'static str,
+    pub permission: &'static str,
+    pub trace: &'static str,
+    pub tab_icons: [&'static str; 7],
+}
+
+/// One layout and chrome style definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StyleSpec {
+    /// Stable style name.
+    pub name: String,
+    /// Human-readable label.
+    #[serde(default)]
+    pub label: String,
+    /// Short description shown in pickers.
+    #[serde(default)]
+    pub description: String,
+    /// Whether the sidebar is shown when there is room.
+    #[serde(default = "default_true")]
+    pub sidebar: bool,
+    /// Sidebar / left-rail width in columns.
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: usize,
+    /// Minimum terminal width before the sidebar appears.
+    #[serde(default = "default_sidebar_min_width")]
+    pub sidebar_min_width: usize,
+    /// Whether the footer shows key hints.
+    #[serde(default = "default_true")]
+    pub footer_hints: bool,
+    /// Top tab strip or left vertical rail.
+    #[serde(default)]
+    pub navigation: Navigation,
+    /// Persistent right-hand inspector (Orchid Blueprint).
+    #[serde(default)]
+    pub inspector: bool,
+    /// Inspector width in columns.
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: usize,
+    /// Maximum centered content width in columns; zero means full width.
+    #[serde(default)]
+    pub content_width: usize,
+    /// Header recipe.
+    #[serde(default)]
+    pub header: HeaderStyle,
+    /// Tab strip recipe.
+    #[serde(default)]
+    pub tabs: TabStyle,
+    /// Divider glyph recipe.
+    #[serde(default)]
+    pub divider: DividerStyle,
+    /// Sidebar recipe.
+    #[serde(default)]
+    pub sidebar_style: SidebarStyle,
+    /// Composer recipe.
+    #[serde(default)]
+    pub composer: ComposerStyle,
+    /// Footer recipe.
+    #[serde(default)]
+    pub footer: FooterStyle,
+    /// Vertical rhythm.
+    #[serde(default)]
+    pub density: Density,
+    /// Glyph family.
+    #[serde(default)]
+    pub glyph_set: GlyphSet,
+    /// User bubble alignment.
+    #[serde(default)]
+    pub bubble: BubbleStyle,
+    /// Code cell chrome.
+    #[serde(default)]
+    pub code_style: CodeStyle,
+    /// Show a line-number gutter in the transcript.
+    #[serde(default)]
+    pub line_numbers: bool,
+    /// Render section labels in upper case.
+    #[serde(default = "default_true")]
+    pub upper_labels: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_sidebar_width() -> usize {
+    28
+}
+
+fn default_sidebar_min_width() -> usize {
+    100
+}
+
+fn default_inspector_width() -> usize {
+    34
+}
+
+impl Default for StyleSpec {
+    fn default() -> Self {
+        Self::builtin("loom").unwrap_or(Self {
+            name: String::from("loom"),
+            label: String::from("Loom"),
+            description: String::new(),
+            sidebar: true,
+            sidebar_width: 28,
+            sidebar_min_width: 100,
+            footer_hints: true,
+            navigation: Navigation::TopTabs,
+            inspector: false,
+            inspector_width: 34,
+            content_width: 0,
+            header: HeaderStyle::Bar,
+            tabs: TabStyle::Inline,
+            divider: DividerStyle::Rule,
+            sidebar_style: SidebarStyle::Panel,
+            composer: ComposerStyle::Box,
+            footer: FooterStyle::Plain,
+            density: Density::Comfy,
+            glyph_set: GlyphSet::Geometric,
+            bubble: BubbleStyle::Right,
+            code_style: CodeStyle::Ruled,
+            line_numbers: false,
+            upper_labels: true,
+        })
+    }
+}
+
+impl StyleSpec {
+    /// A built-in style, or None for an unknown name.
+    ///
+    /// The full generated catalogue lives in `bundled_skins.json`; this
+    /// function covers the legacy names and the four original presets so
+    /// unit tests and direct renderers keep working.
+    #[must_use]
+    pub fn builtin(name: &str) -> Option<Self> {
+        let mut style = Self {
+            name: name.to_owned(),
+            label: String::new(),
+            description: String::new(),
+            sidebar: true,
+            sidebar_width: 28,
+            sidebar_min_width: 100,
+            footer_hints: true,
+            navigation: Navigation::TopTabs,
+            inspector: false,
+            inspector_width: 34,
+            content_width: 0,
+            header: HeaderStyle::Bar,
+            tabs: TabStyle::Inline,
+            divider: DividerStyle::Rule,
+            sidebar_style: SidebarStyle::Panel,
+            composer: ComposerStyle::Box,
+            footer: FooterStyle::Plain,
+            density: Density::Comfy,
+            glyph_set: GlyphSet::Geometric,
+            bubble: BubbleStyle::Right,
+            code_style: CodeStyle::Ruled,
+            line_numbers: false,
+            upper_labels: true,
+        };
+        match name {
+            "loom" => style.label = String::from("Loom"),
+            "folio" => {
+                style.label = String::from("Folio");
+                style.sidebar = false;
+                style.sidebar_style = SidebarStyle::None;
+                style.content_width = 104;
+                style.header = HeaderStyle::Editorial;
+                style.tabs = TabStyle::Underline;
+                style.divider = DividerStyle::Hairline;
+                style.composer = ComposerStyle::Rule;
+                style.glyph_set = GlyphSet::Minimal;
+                style.code_style = CodeStyle::Bare;
+            }
+            "signal" => {
+                style.label = String::from("Signal");
+                style.sidebar_width = 24;
+                style.sidebar_style = SidebarStyle::Log;
+                style.header = HeaderStyle::Instrument;
+                style.tabs = TabStyle::Numbered;
+                style.divider = DividerStyle::Double;
+                style.composer = ComposerStyle::Rule;
+                style.density = Density::Compact;
+                style.bubble = BubbleStyle::Left;
+                style.line_numbers = true;
+            }
+            "ayu-slate" => {
+                style.label = String::from("Ayu Slate");
+                style.sidebar_width = 28;
+                style.description =
+                    String::from("Ink-blue cockpit with cyan tabs and amber syntax");
+            }
+            "paper-editorial" => {
+                style.label = String::from("Paper Editorial");
+                style.description = String::from("Warm paper reading room with terracotta accent");
+                style.sidebar = false;
+                style.sidebar_style = SidebarStyle::None;
+                style.content_width = 104;
+                style.header = HeaderStyle::Editorial;
+                style.tabs = TabStyle::Underline;
+                style.divider = DividerStyle::Hairline;
+                style.composer = ComposerStyle::Rule;
+                style.glyph_set = GlyphSet::Minimal;
+                style.code_style = CodeStyle::Bare;
+            }
+            "phosphor-lab" => {
+                style.label = String::from("Phosphor Lab");
+                style.description = String::from("Green CRT instrument with line-numbered log");
+                style.sidebar_width = 28;
+                style.sidebar_style = SidebarStyle::Log;
+                style.header = HeaderStyle::Instrument;
+                style.tabs = TabStyle::Numbered;
+                style.divider = DividerStyle::Double;
+                style.composer = ComposerStyle::Rule;
+                style.density = Density::Compact;
+                style.bubble = BubbleStyle::Left;
+                style.line_numbers = true;
+            }
+            "orchid-blueprint" => {
+                style.label = String::from("Orchid Blueprint");
+                style.description = String::from("Violet rail, persistent inspector, mint focus");
+                style.sidebar_width = 28;
+                style.navigation = Navigation::LeftRail;
+                style.tabs = TabStyle::Rail;
+                style.header = HeaderStyle::Fields;
+                style.inspector = true;
+                style.inspector_width = 36;
+                style.sidebar_style = SidebarStyle::Rail;
+            }
+            _ => return None,
+        }
+        Some(style)
+    }
+
+    /// Resolved glyph set for this style.
+    #[must_use]
+    pub fn glyphs(&self) -> Glyphs {
+        match self.glyph_set {
+            GlyphSet::Geometric => Glyphs {
+                brand: "◆",
+                active: "●",
+                idle: "○",
+                branch: "⑂",
+                prompt: "❯",
+                bullet: "●",
+                warning: "▲",
+                arrow: "→",
+                rail_active: "▌",
+                permission: "◆",
+                trace: "▸",
+                tab_icons: ["◆", "▤", "◇", "§", "ƒ", "⑂", "{}"],
+            },
+            GlyphSet::Minimal => Glyphs {
+                brand: "◆",
+                active: "◆",
+                idle: "◇",
+                branch: "⑂",
+                prompt: "›",
+                bullet: "·",
+                warning: "!",
+                arrow: "›",
+                rail_active: "▏",
+                permission: "◆",
+                trace: "›",
+                tab_icons: ["·", "›", "·", "›", "·", "›", "·"],
+            },
+            GlyphSet::Ascii => Glyphs {
+                brand: "*",
+                active: "*",
+                idle: "-",
+                branch: "Y",
+                prompt: ">",
+                bullet: "*",
+                warning: "!",
+                arrow: "->",
+                rail_active: "|",
+                permission: "*",
+                trace: ">",
+                tab_icons: ["*", ">", "-", "#", "f", "Y", "{}"],
+            },
+            GlyphSet::Braille => Glyphs {
+                brand: "⣿",
+                active: "⣿",
+                idle: "⠶",
+                branch: "⣿",
+                prompt: "❯",
+                bullet: "⠂",
+                warning: "⠠",
+                arrow: "→",
+                rail_active: "⣿",
+                permission: "⣿",
+                trace: "⠐",
+                tab_icons: ["⣿", "⠶", "⠂", "⠤", "⠒", "⠲", "⠿"],
+            },
+        }
+    }
+
+    /// Divider glyph for this style.
+    #[must_use]
+    pub fn divider_char(&self) -> Option<char> {
+        match self.divider {
+            DividerStyle::Rule | DividerStyle::Hairline => Some('─'),
+            DividerStyle::Dashed => Some('┄'),
+            DividerStyle::Double => Some('═'),
+            DividerStyle::Ascii => Some('-'),
+            DividerStyle::None => None,
+        }
+    }
+
+    /// Number of rows the header occupies before the content starts.
+    #[must_use]
+    pub fn header_height(&self) -> usize {
+        match self.header {
+            HeaderStyle::Bar | HeaderStyle::Instrument => 3,
+            HeaderStyle::Editorial => 5,
+            HeaderStyle::Fields => {
+                if self.tabs == TabStyle::Rail && self.navigation == Navigation::LeftRail {
+                    2
+                } else {
+                    3
+                }
+            }
+        }
+    }
+
+    /// Validate names and bounds for a style definition.
+    ///
+    /// # Errors
+    /// Returns a message naming the invalid field.
+    pub fn validate(&self) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Err(format!(
+                "style name '{}' must contain only letters, digits, '-' or '_'",
+                self.name
+            ));
+        }
+        if !(16..=60).contains(&self.sidebar_width) {
+            return Err(format!(
+                "style '{}' sidebar_width {} is outside 16..=60",
+                self.name, self.sidebar_width
+            ));
+        }
+        if !(40..=200).contains(&self.sidebar_min_width) {
+            return Err(format!(
+                "style '{}' sidebar_min_width {} is outside 40..=200",
+                self.name, self.sidebar_min_width
+            ));
+        }
+        if !(20..=60).contains(&self.inspector_width) {
+            return Err(format!(
+                "style '{}' inspector_width {} is outside 20..=60",
+                self.name, self.inspector_width
+            ));
+        }
+        if self.content_width != 0 && !(40..=160).contains(&self.content_width) {
+            return Err(format!(
+                "style '{}' content_width {} must be 0 or inside 40..=160",
+                self.name, self.content_width
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The active style catalog: built-ins plus custom/plugin definitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleCatalog {
+    styles: Vec<StyleSpec>,
+}
+
+impl Default for StyleCatalog {
+    fn default() -> Self {
+        Self::bundled()
+    }
+}
+
+/// Skins generated from the Go design catalogue (`bundled_skins.json`).
+#[must_use]
+pub fn bundled_skins() -> Vec<StyleSpec> {
+    let value: Value =
+        serde_json::from_str(include_str!("bundled_skins.json")).unwrap_or(Value::Null);
+    value
+        .get("styles")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl StyleCatalog {
+    /// Built-in layouts.
+    #[must_use]
+    pub fn bundled() -> Self {
+        let mut catalog = Self {
+            styles: ["loom", "folio", "signal"]
+                .into_iter()
+                .filter_map(StyleSpec::builtin)
+                .collect(),
+        };
+        for style in bundled_skins() {
+            let _ = catalog.insert(style);
+        }
+        catalog
+    }
+
+    /// Look up one style by name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&StyleSpec> {
+        self.styles.iter().find(|style| style.name == name)
+    }
+
+    /// Style names in cycle order.
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        self.styles
+            .iter()
+            .map(|style| style.name.as_str())
+            .collect()
+    }
+
+    /// All style definitions.
+    #[must_use]
+    pub fn styles(&self) -> &[StyleSpec] {
+        &self.styles
+    }
+
+    /// Next style name after current, wrapping.
+    #[must_use]
+    pub fn next(&self, current: &str) -> String {
+        if self.styles.is_empty() {
+            return String::from("loom");
+        }
+        let index = self
+            .styles
+            .iter()
+            .position(|style| style.name == current)
+            .map_or(0, |index| (index + 1) % self.styles.len());
+        self.styles[index].name.clone()
+    }
+
+    /// Insert or replace a validated style.
+    ///
+    /// # Errors
+    /// Returns a validation message.
+    pub fn insert(&mut self, style: StyleSpec) -> Result<(), String> {
+        style.validate()?;
+        let mut style = style;
+        style.label = if style.label.trim().is_empty() {
+            style.name.clone()
+        } else {
+            style.label.trim().to_owned()
+        };
+        if let Some(index) = self.styles.iter().position(|item| item.name == style.name) {
+            self.styles[index] = style;
+        } else {
+            self.styles.push(style);
+        }
+        Ok(())
+    }
+
+    /// Load custom styles from a JSON or TOML file.
+    ///
+    /// # Errors
+    /// Returns a message for unreadable files, malformed files or invalid styles.
+    pub fn load_file(path: &Path) -> Result<Self, String> {
+        Self::load_file_with_defined(path).map(|(catalog, _)| catalog)
+    }
+
+    /// Load custom styles and report only the names defined by the file.
+    ///
+    /// # Errors
+    /// Returns a message for unreadable files, malformed files or invalid styles.
+    pub fn load_file_with_defined(path: &Path) -> Result<(Self, Vec<String>), String> {
+        let text =
+            fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut catalog = Self::bundled();
+        let specs = parse_style_file(path, &text)?;
+        let mut defined = Vec::new();
+        for style in specs {
+            defined.push(style.name.clone());
+            catalog
+                .insert(style)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Ok((catalog, defined))
+    }
+}
+
+fn parse_style_file(path: &Path, text: &str) -> Result<Vec<StyleSpec>, String> {
+    #[derive(Deserialize)]
+    struct Wrapper {
+        styles: Vec<StyleSpec>,
+    }
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    match extension {
+        "toml" => {
+            let wrapper: Wrapper = toml::from_str(text).map_err(|error| error.to_string())?;
+            Ok(wrapper.styles)
+        }
+        _ => {
+            let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+            if value.is_array() {
+                serde_json::from_value(value).map_err(|error| error.to_string())
+            } else {
+                let wrapper: Wrapper =
+                    serde_json::from_value(value).map_err(|error| error.to_string())?;
+                Ok(wrapper.styles)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeaderStyle, Navigation, StyleCatalog, StyleSpec, TabStyle};
+
+    #[test]
+    fn builtins_cycle_and_validate() {
+        let catalog = StyleCatalog::bundled();
+        let names = catalog.names();
+        assert_eq!(names[0], "loom");
+        assert_eq!(names[1], "folio");
+        assert_eq!(names[2], "signal");
+        assert!(names.contains(&"ayu-slate"));
+        assert!(names.contains(&"paper-editorial"));
+        assert!(names.contains(&"phosphor-lab"));
+        assert!(names.contains(&"orchid-blueprint"));
+        assert_eq!(catalog.next("loom"), "folio");
+        assert_eq!(catalog.next("signal"), "ayu-slate");
+        assert!(StyleSpec::builtin("folio").is_some_and(|style| !style.sidebar));
+        let orchid = StyleSpec::builtin("orchid-blueprint").expect("orchid");
+        assert_eq!(orchid.navigation, Navigation::LeftRail);
+        assert_eq!(orchid.tabs, TabStyle::Rail);
+        assert!(orchid.inspector);
+        let paper = StyleSpec::builtin("paper-editorial").expect("paper");
+        assert_eq!(paper.header, HeaderStyle::Editorial);
+        assert_eq!(paper.content_width, 104);
+        assert!(!paper.sidebar);
+    }
+
+    #[test]
+    fn generated_catalogue_has_fourteen_skins() {
+        let catalog = StyleCatalog::bundled();
+        let names = catalog.names();
+        for skin in [
+            "ayu-slate",
+            "paper-editorial",
+            "phosphor-lab",
+            "orchid-blueprint",
+            "nord-fjord",
+            "gruvbox-cabin",
+            "solarized-daylight",
+            "tokyo-signal",
+            "mono-press",
+            "ember-atelier",
+            "cobalt-ledger",
+            "rose-dusk",
+            "verdant-field",
+            "base16-tomorrow",
+        ] {
+            assert!(names.contains(&skin), "missing skin {skin}");
+            assert!(catalog.get(skin).is_some());
+        }
+    }
+
+    #[test]
+    fn custom_style_is_validated_and_inserted() {
+        let mut catalog = StyleCatalog::bundled();
+        catalog
+            .insert(StyleSpec {
+                name: String::from("compact"),
+                label: String::from("Compact"),
+                sidebar: true,
+                sidebar_width: 22,
+                sidebar_min_width: 90,
+                footer_hints: false,
+                ..StyleSpec::default()
+            })
+            .expect("valid style");
+        assert_eq!(catalog.names().last().copied(), Some("compact"));
+        let bad = catalog.insert(StyleSpec {
+            name: String::from("bad name"),
+            ..StyleSpec::default()
+        });
+        assert!(bad.is_err());
+        let bad_width = catalog.insert(StyleSpec {
+            name: String::from("narrow-inspector"),
+            inspector_width: 5,
+            ..StyleSpec::default()
+        });
+        assert!(bad_width.is_err());
+    }
+}

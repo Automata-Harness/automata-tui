@@ -1,0 +1,2098 @@
+//! Deterministic loopback backend used by the TUI MCP path tests.
+//!
+//! It speaks the same tiny HTTP contract as `automata-web` (`/api/health`,
+//! `/api/state`, `/api/action`) but owns its state in-process so tests can set
+//! scenarios, step streaming work and inspect recorded TUI actions without
+//! spawning a daemon or depending on wall-clock timing.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// One deterministic fixture backend.
+pub struct Fixture {
+    addr: String,
+    state: Arc<Mutex<Value>>,
+    actions: Arc<Mutex<Vec<Value>>>,
+    action_error: Arc<AtomicBool>,
+    state_error: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Fixture {
+    /// Start a deterministic fixture server on an ephemeral loopback port.
+    ///
+    /// # Errors
+    /// Returns a message when the listener cannot bind.
+    pub fn start(scenario: &str) -> Result<Self, String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|error| format!("fixture bind: {error}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|error| format!("fixture address: {error}"))?
+            .to_string();
+        let state =
+            Arc::new(Mutex::new(scenario_value(scenario).unwrap_or_else(|| {
+                scenario_value("showcase").unwrap_or(Value::Null)
+            })));
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let action_error = Arc::new(AtomicBool::new(false));
+        let state_error = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_state = Arc::clone(&state);
+        let thread_actions = Arc::clone(&actions);
+        let thread_action_error = Arc::clone(&action_error);
+        let thread_state_error = Arc::clone(&state_error);
+        let thread_stop = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name(String::from("automata-tui-fixture"))
+            .spawn(move || {
+                let _ = listener.set_nonblocking(true);
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let _ = handle_connection(
+                                stream,
+                                &thread_state,
+                                &thread_actions,
+                                &thread_action_error,
+                                &thread_state_error,
+                            );
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(4));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .map_err(|error| format!("fixture thread: {error}"))?;
+        Ok(Self {
+            addr,
+            state,
+            actions,
+            action_error,
+            state_error,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    /// The base URL the TUI should use as `--backend`.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Current backend snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> Value {
+        lock(&self.state).clone()
+    }
+
+    /// Replace the backend snapshot directly.
+    pub fn set_snapshot(&self, value: Value) {
+        *lock(&self.state) = value;
+    }
+
+    /// Recorded actions posted by the TUI.
+    #[must_use]
+    pub fn recorded_actions(&self) -> Vec<Value> {
+        lock(&self.actions).clone()
+    }
+
+    /// Clear the recorded action log.
+    pub fn clear_actions(&self) {
+        lock(&self.actions).clear();
+    }
+
+    /// Set or clear action error injection.
+    pub fn set_action_error(&self, enabled: bool) {
+        self.action_error.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Set or clear state error injection.
+    pub fn set_state_error(&self, enabled: bool) {
+        self.state_error.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Apply a fixture-only operation from the MCP tool.
+    ///
+    /// # Errors
+    /// Returns a message for unknown operations or malformed parameters.
+    pub fn control(&self, operation: &str, params: &Value) -> Result<Value, String> {
+        match operation {
+            "plugin_control" => {
+                let Some(control) = params.get("control") else {
+                    return Err(String::from("`control` is required for plugin_control"));
+                };
+                let mut state = lock(&self.state);
+                if control.is_null() {
+                    if let Some(object) = state.as_object_mut() {
+                        object.remove("plugin_control");
+                    }
+                } else {
+                    state["plugin_control"] = control.clone();
+                }
+                bump_revision(&mut state);
+                Ok(json!({"ok": true, "snapshot": state.clone()}))
+            }
+            "scenario" => {
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("showcase");
+                let Some(value) = scenario_value(name) else {
+                    return Err(format!("unknown fixture scenario `{name}`"));
+                };
+                let mut state = lock(&self.state);
+                *state = value;
+                bump_revision(&mut state);
+                lock(&self.actions).clear();
+                Ok(json!({"ok": true, "scenario": name, "snapshot": state.clone()}))
+            }
+            "set_state" => {
+                let Some(value) = params.get("state") else {
+                    return Err(String::from("`state` is required"));
+                };
+                let mut state = lock(&self.state);
+                *state = value.clone();
+                bump_revision(&mut state);
+                Ok(json!({"ok": true, "snapshot": state.clone()}))
+            }
+            "patch_state" => {
+                let Some(patch) = params.get("patch").and_then(Value::as_object) else {
+                    return Err(String::from("`patch` must be an object"));
+                };
+                let mut state = lock(&self.state);
+                if let Some(object) = state.as_object_mut() {
+                    for (key, value) in patch {
+                        object.insert(key.clone(), value.clone());
+                    }
+                    if !patch.contains_key("open_sessions") {
+                        if let Some(sessions) = object.get("sessions").cloned() {
+                            object.insert(String::from("open_sessions"), sessions);
+                        }
+                    }
+                }
+                sync_open_sessions(&mut state);
+                bump_revision(&mut state);
+                Ok(json!({"ok": true, "snapshot": state.clone()}))
+            }
+            "step" => {
+                let mut state = lock(&self.state);
+                advance_streaming(&mut state);
+                bump_revision(&mut state);
+                Ok(json!({"ok": true, "snapshot": state.clone()}))
+            }
+            "snapshot" => Ok(json!({"ok": true, "snapshot": lock(&self.state).clone()})),
+            "actions" => Ok(json!({"ok": true, "actions": lock(&self.actions).clone()})),
+            "clear_actions" => {
+                lock(&self.actions).clear();
+                Ok(json!({"ok": true}))
+            }
+            "fault" => {
+                if let Some(value) = params.get("action_error").and_then(Value::as_bool) {
+                    self.set_action_error(value);
+                }
+                if let Some(value) = params.get("state_error").and_then(Value::as_bool) {
+                    self.set_state_error(value);
+                }
+                Ok(json!({
+                    "ok": true,
+                    "action_error": self.action_error.load(Ordering::SeqCst),
+                    "state_error": self.state_error.load(Ordering::SeqCst),
+                }))
+            }
+            other => Err(format!("unknown fixture operation `{other}`")),
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    state: &Arc<Mutex<Value>>,
+    actions: &Arc<Mutex<Vec<Value>>>,
+    action_error: &Arc<AtomicBool>,
+    state_error: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end;
+    loop {
+        let read = stream.read(&mut chunk).map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(index) = find_subslice(&buffer, b"\r\n\r\n") {
+            header_end = index + 4;
+            break;
+        }
+        if buffer.len() > 1_000_000 {
+            return Err(String::from("request too large"));
+        }
+    }
+    let (method, path, content_length) = {
+        let head = String::from_utf8_lossy(&buffer[..header_end]);
+        let request_line = head.lines().next().unwrap_or("");
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_owned();
+        let path = parts.next().unwrap_or("").to_owned();
+        let content_length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        (method, path, content_length)
+    };
+    while buffer.len() < header_end + content_length {
+        let read = stream.read(&mut chunk).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let body =
+        String::from_utf8_lossy(&buffer[header_end..buffer.len().min(header_end + content_length)])
+            .to_owned();
+    let (path_only, query) = path
+        .split_once('?')
+        .map_or((path.as_str(), ""), |(head, tail)| (head, tail));
+    let (status, response) = match (method.as_str(), path_only) {
+        ("GET", "/api/health") => {
+            let state = lock(state);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "service": "automata-web",
+                    "url": null,
+                    "epoch": state.get("epoch"),
+                    "revision": state.get("revision"),
+                    "daemon": null,
+                }),
+            )
+        }
+        ("GET", "/api/state" | "/api/tui/state") => {
+            if state_error.load(Ordering::SeqCst) {
+                (
+                    500,
+                    json!({"error": "fixture state failure", "code": "fixture_state_error"}),
+                )
+            } else {
+                (200, lock(state).clone())
+            }
+        }
+        ("GET", "/api/tui/context") => {
+            let state = lock(state);
+            let rounds = state
+                .get("context")
+                .and_then(|context| context.get("rounds"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let turn = query.split('&').find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                (key == "turn").then(|| value.parse::<u64>().ok()).flatten()
+            });
+            let number = query.split('&').find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                (key == "round")
+                    .then(|| value.parse::<u64>().ok())
+                    .flatten()
+            });
+            if let (Some(turn), Some(number)) = (turn, number) {
+                match rounds.into_iter().find(|round| {
+                    round.get("turn").and_then(Value::as_u64) == Some(turn)
+                        && round.get("round").and_then(Value::as_u64) == Some(number)
+                }) {
+                    Some(round) => (200, json!({"round": round})),
+                    None => (404, json!({"error": "context round not found"})),
+                }
+            } else {
+                (200, json!({"rounds": rounds}))
+            }
+        }
+        ("POST", "/api/action") => {
+            let action: Value =
+                serde_json::from_str(&body).map_err(|error| format!("action json: {error}"))?;
+            let mut recorded = action.clone();
+            if recorded.get("type").and_then(Value::as_str) == Some("credential_set") {
+                recorded["value"] = json!("***");
+            }
+            if recorded.get("type").and_then(Value::as_str) == Some("provider_connect") {
+                recorded["api_key"] = json!("***");
+            }
+            lock(actions).push(recorded);
+            if action_error.load(Ordering::SeqCst) {
+                (
+                    500,
+                    json!({"error": "fixture action failure", "code": "fixture_action_error"}),
+                )
+            } else {
+                let mut state = lock(state);
+                match apply_action(&mut state, &action) {
+                    Ok(extra) => {
+                        bump_revision(&mut state);
+                        let mut response = state.clone();
+                        if let Some(extra) = extra
+                            && let (Some(target), Some(fields)) =
+                                (response.as_object_mut(), extra.as_object())
+                        {
+                            for (key, value) in fields {
+                                target.insert(key.clone(), value.clone());
+                            }
+                        }
+                        (200, response)
+                    }
+                    Err(error) => (
+                        400,
+                        json!({"error": error, "code": "fixture_invalid_action"}),
+                    ),
+                }
+            }
+        }
+        _ => (404, json!({"error": "not found"})),
+    };
+    let reason = if status == 200 { "OK" } else { "ERROR" };
+    let body = response.to_string();
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(response.as_bytes())
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn bump_revision(state: &mut Value) {
+    let revision = state
+        .get("revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    if let Some(object) = state.as_object_mut() {
+        object.insert(String::from("revision"), json!(revision));
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn apply_action(state: &mut Value, action: &Value) -> Result<Option<Value>, String> {
+    let result = apply_action_inner(state, action);
+    if result.is_ok() {
+        sync_open_sessions(state);
+    }
+    result
+}
+
+fn open_session_ids(state: &Value) -> Vec<String> {
+    state
+        .get("open_sessions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            state
+                .get("sessions")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            item.get("id").and_then(Value::as_str).map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+}
+
+fn sync_open_sessions(state: &mut Value) {
+    let ids = open_session_ids(state);
+    let sessions = state
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let active_id = state
+        .get("session")
+        .and_then(|session| session.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            sessions
+                .iter()
+                .find(|item| item.get("active") == Some(&json!(true)))
+                .and_then(|item| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    let mut open = Vec::new();
+    for id in ids {
+        if let Some(source) = sessions
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            let mut item = source.clone();
+            if let Some(object) = item.as_object_mut() {
+                object.insert(
+                    String::from("active"),
+                    json!(active_id.as_deref() == Some(id.as_str())),
+                );
+            }
+            open.push(item);
+        }
+    }
+    if let Some(object) = state.as_object_mut() {
+        object.insert(String::from("open_sessions"), Value::Array(open));
+    }
+}
+
+fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>, String> {
+    let kind = action
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| String::from("`type` is required"))?;
+    if let Some(object) = state.as_object_mut() {
+        object.remove("plugin_effects");
+    }
+    match kind {
+        "reset" => {
+            let scenario = action
+                .get("scenario")
+                .and_then(Value::as_str)
+                .unwrap_or("showcase");
+            *state =
+                scenario_value(scenario).ok_or_else(|| format!("unknown scenario `{scenario}`"))?;
+        }
+        "submit" => {
+            let text = action
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                return Err(String::from("a prompt must not be empty"));
+            }
+            let (topic, title_source) = generated_topic(state, text);
+            let generated_title = session_title(state, &topic);
+            if let Some(object) = state.as_object_mut() {
+                let session_id = object
+                    .get("session")
+                    .and_then(|session| session.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("sess_fixture")
+                    .to_owned();
+                let revision = object.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
+                let lower = text.to_lowercase();
+                object.insert(String::from("revision"), json!(revision));
+                object.insert(String::from("error"), Value::Null);
+                let session_id_active = object
+                    .get("session")
+                    .and_then(|session| session.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let current_title = object
+                    .get("session")
+                    .and_then(|session| session.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if current_title.contains("New session") || current_title.is_empty() {
+                    let generated = if current_title.contains("New session") {
+                        current_title.replacen("New session", &topic, 1)
+                    } else {
+                        generated_title
+                    };
+                    if let Some(session) = object.get_mut("session").and_then(Value::as_object_mut)
+                    {
+                        session.insert(String::from("title"), json!(generated));
+                        session.insert(String::from("title_source"), json!(title_source));
+                    }
+                    if let Some(sessions) = object.get_mut("sessions").and_then(Value::as_array_mut)
+                    {
+                        for item in sessions {
+                            if item.get("id").and_then(Value::as_str)
+                                == Some(session_id_active.as_str())
+                            {
+                                item["title"] = json!(generated);
+                                item["updated_at"] = json!(now_ms());
+                            }
+                        }
+                    }
+                }
+                if let Some(session) = object.get_mut("session").and_then(Value::as_object_mut) {
+                    session.insert(String::from("status"), json!("streaming"));
+                }
+                let lower_permission = lower.contains("permission") || lower.contains("write");
+                let status = if lower_permission {
+                    "permission"
+                } else {
+                    "streaming"
+                };
+                object.insert(String::from("status"), json!(status));
+                if let Some(sessions) = object.get_mut("sessions").and_then(Value::as_array_mut) {
+                    for item in sessions {
+                        if item.get("id").and_then(Value::as_str) == Some(session_id.as_str()) {
+                            item["status"] = json!(status);
+                            item["active"] = json!(true);
+                        } else {
+                            item["active"] = json!(false);
+                        }
+                    }
+                }
+                if let Some(transcript) = object.get_mut("transcript").and_then(Value::as_array_mut)
+                {
+                    transcript.push(
+                        json!({"type": "user", "id": format!("user-{revision}"), "text": text}),
+                    );
+                    if lower_permission {
+                        transcript.push(json!({
+                            "type": "permission", "id": "perm_demo", "action": "fs.write",
+                            "resource": "allowed.txt", "ask": "Allow fs.write on allowed.txt?",
+                            "state": "pending"
+                        }));
+                    } else {
+                        transcript.push(json!({
+                            "type": "thought", "id": format!("thought-{revision}"), "seconds": 0.4,
+                            "text": "Inspecting the request and preparing a probe."
+                        }));
+                        transcript.push(json!({
+                            "type": "cell", "id": "cell_fixture", "n": transcript.len(),
+                            "code": "value = 6 * 7\nprint('computed', value)\nvalue",
+                            "state": "running", "stdout": "", "result": "", "annotations": []
+                        }));
+                    }
+                }
+            }
+        }
+        "cancel" => {
+            let status = state
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            if status != "streaming" && status != "permission" {
+                return Err(String::from("there is no run to stop"));
+            }
+            set_status(state, "stopped");
+            if let Some(transcript) = state.get_mut("transcript").and_then(Value::as_array_mut) {
+                for block in transcript {
+                    if block.get("type") == Some(&json!("cell"))
+                        && block.get("state") == Some(&json!("running"))
+                    {
+                        block["state"] = json!("cancelled");
+                        block["stdout"] = json!("interrupted by user\n");
+                    }
+                    if block.get("type") == Some(&json!("permission"))
+                        && block.get("state") == Some(&json!("pending"))
+                    {
+                        block["state"] = json!("denied");
+                    }
+                }
+            }
+        }
+        "permission_answer" => {
+            let permission = action
+                .get("permission")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let decision = action.get("decision").and_then(Value::as_str).unwrap_or("");
+            let new_state = match decision {
+                "approve" | "approved" | "allow" | "once" | "session" | "workspace" | "global" => {
+                    "approved"
+                }
+                "deny" | "denied" => "denied",
+                _ => return Err(format!("unknown permission decision `{decision}`")),
+            };
+            let mut found = false;
+            if let Some(transcript) = state.get_mut("transcript").and_then(Value::as_array_mut) {
+                for block in transcript {
+                    if block.get("type") == Some(&json!("permission"))
+                        && (permission.is_empty()
+                            || block.get("id").and_then(Value::as_str) == Some(permission))
+                    {
+                        block["state"] = json!(new_state);
+                        found = true;
+                    }
+                }
+            }
+            if !found {
+                return Err(String::from("unknown permission"));
+            }
+            set_status(
+                state,
+                if new_state == "approved" {
+                    "complete"
+                } else {
+                    "stopped"
+                },
+            );
+        }
+        "new_session" => {
+            let revision = state.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
+            let id = format!("sess_new_{revision}");
+            let title = action
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    session_title(
+                        state,
+                        action
+                            .get("topic")
+                            .and_then(Value::as_str)
+                            .unwrap_or("New session"),
+                    )
+                });
+            let workspace_path = action
+                .get("workspace")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| {
+                    state
+                        .get("workspace")
+                        .and_then(|w| w.get("path"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| String::from("/workspace/automata"));
+            let updated = now_ms();
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("revision"), json!(revision));
+                let created = json!({"id": id, "title": title, "status": "idle", "cells": 0, "active": true, "updated_at": updated, "workspace": workspace_path});
+                if let Some(sessions) = object.get_mut("sessions").and_then(Value::as_array_mut) {
+                    for item in sessions.iter_mut() {
+                        item["active"] = json!(false);
+                    }
+                    sessions.insert(0, created.clone());
+                }
+                if let Some(open) = object
+                    .get_mut("open_sessions")
+                    .and_then(Value::as_array_mut)
+                {
+                    open.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    for item in open.iter_mut() {
+                        item["active"] = json!(false);
+                    }
+                    open.insert(0, created);
+                }
+                object.insert(
+                    String::from("session"),
+                    json!({
+                        "id": id, "title": title, "branch": "main",
+                        "model": "deepseek-flash", "status": "idle", "effort": null, "workspace": workspace_path
+                    }),
+                );
+                object.insert(String::from("transcript"), json!([]));
+                object.insert(String::from("status"), json!("idle"));
+                object.insert(
+                    String::from("repl"),
+                    json!({"count": 0, "annotations": [], "cells": []}),
+                );
+                object.insert(String::from("instructions"), json!([]));
+                object.insert(String::from("symbols"), json!([]));
+                object.insert(String::from("subagents"), json!([]));
+                if let Some(context) = object.get_mut("context").and_then(Value::as_object_mut) {
+                    context.insert(String::from("rounds"), json!([]));
+                }
+            }
+        }
+        "select_session" => {
+            let Some(session_id) = action.get("session").and_then(Value::as_str) else {
+                return Err(String::from("`session` is required"));
+            };
+            if !select_session(state, session_id) {
+                return Err(format!("unknown session `{session_id}`"));
+            }
+        }
+        "close_session_tab" => {
+            let target = action.get("session").and_then(Value::as_str);
+            let active_id = state
+                .get("session")
+                .and_then(|session| session.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let closing = target
+                .map(str::to_owned)
+                .unwrap_or_else(|| active_id.clone());
+            let next = {
+                let Some(open) = state.get_mut("open_sessions").and_then(Value::as_array_mut)
+                else {
+                    return Err(String::from("that session is not open in a tab"));
+                };
+                let Some(position) = open.iter().position(|item| {
+                    item.get("id").and_then(Value::as_str) == Some(closing.as_str())
+                }) else {
+                    return Err(String::from("that session is not open in a tab"));
+                };
+                open.remove(position);
+                if closing == active_id {
+                    open.get(position)
+                        .or_else(|| {
+                            position
+                                .checked_sub(1)
+                                .and_then(|previous| open.get(previous))
+                        })
+                        .and_then(|item| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            };
+            if let Some(id) = next {
+                let _ = select_session(state, &id);
+            }
+        }
+        "rename_session" => {
+            let title = action
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if title.is_empty() {
+                return Err(String::from("a session title must not be empty"));
+            }
+            let target = action.get("session").and_then(Value::as_str);
+            if let Some(session) = state.get_mut("session").and_then(Value::as_object_mut) {
+                if target.is_none() || session.get("id").and_then(Value::as_str) == target {
+                    session.insert(String::from("title"), json!(title));
+                }
+            }
+            if let Some(sessions) = state.get_mut("sessions").and_then(Value::as_array_mut) {
+                for item in sessions {
+                    if target.is_none() && item.get("active") == Some(&json!(true))
+                        || item.get("id").and_then(Value::as_str) == target
+                    {
+                        item["title"] = json!(title);
+                    }
+                }
+            }
+        }
+        "delete_session" => {
+            let target = action.get("session").and_then(Value::as_str);
+            let mut remove_index = None;
+            if let Some(sessions) = state.get("sessions").and_then(Value::as_array) {
+                if sessions.len() <= 1 {
+                    return Err(String::from("cannot delete the last session"));
+                }
+                for (index, item) in sessions.iter().enumerate() {
+                    let is_target = match target {
+                        Some(id) => item.get("id").and_then(Value::as_str) == Some(id),
+                        None => item.get("active") == Some(&json!(true)),
+                    };
+                    if is_target {
+                        remove_index = Some(index);
+                        break;
+                    }
+                }
+            }
+            let Some(index) = remove_index else {
+                return Err(String::from("unknown session"));
+            };
+            let next_active =
+                state
+                    .get("sessions")
+                    .and_then(Value::as_array)
+                    .and_then(|sessions| {
+                        sessions
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != index)
+                            .find(|(_, item)| item.get("active") == Some(&json!(true)))
+                            .or_else(|| sessions.iter().enumerate().find(|(i, _)| *i != index))
+                            .and_then(|(_, item)| item.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+            let removed_id = state
+                .get("sessions")
+                .and_then(Value::as_array)
+                .and_then(|sessions| sessions.get(index))
+                .and_then(|item| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(sessions) = state.get_mut("sessions").and_then(Value::as_array_mut) {
+                sessions.remove(index);
+            }
+            if let Some(removed_id) = &removed_id {
+                if let Some(open) = state.get_mut("open_sessions").and_then(Value::as_array_mut) {
+                    open.retain(|item| {
+                        item.get("id").and_then(Value::as_str) != Some(removed_id.as_str())
+                    });
+                }
+            }
+            if let Some(id) = next_active {
+                let _ = select_session(state, &id);
+            }
+        }
+        "plugin_control" => {
+            let kind = action
+                .get("action")
+                .and_then(|action| action.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("describe");
+            match kind {
+                "configure_naming" => {
+                    if let Some(template) = action
+                        .get("action")
+                        .and_then(|action| action.get("template"))
+                        .and_then(Value::as_str)
+                    {
+                        if let Some(naming) = state
+                            .get_mut("plugin_control")
+                            .and_then(|control| control.get_mut("session_naming"))
+                            .and_then(Value::as_object_mut)
+                        {
+                            naming.insert(String::from("template"), json!(template));
+                        }
+                    }
+                }
+                "apply" => {
+                    if let Some(theme) = action
+                        .get("action")
+                        .and_then(|action| action.get("theme"))
+                        .and_then(Value::as_str)
+                    {
+                        if let Some(control) = state
+                            .get_mut("plugin_control")
+                            .and_then(Value::as_object_mut)
+                        {
+                            control["applied"]["theme"] = json!(theme);
+                        }
+                        if let Some(object) = state.as_object_mut() {
+                            object.insert(String::from("theme"), json!(theme));
+                        }
+                    }
+                    if let Some(style) = action
+                        .get("action")
+                        .and_then(|action| action.get("style"))
+                        .and_then(Value::as_str)
+                    {
+                        if let Some(control) = state
+                            .get_mut("plugin_control")
+                            .and_then(Value::as_object_mut)
+                        {
+                            control["applied"]["style"] = json!(style);
+                        }
+                        if let Some(object) = state.as_object_mut() {
+                            object.insert(String::from("style"), json!(style));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "provider_connect" => {
+            let provider = action
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let base_url = action.get("base_url").and_then(Value::as_str).unwrap_or("");
+            let api_key = action.get("api_key").and_then(Value::as_str).unwrap_or("");
+            if provider.is_empty() || base_url.trim().is_empty() || api_key.is_empty() {
+                return Err(String::from(
+                    "provider_connect requires provider, base_url and api_key",
+                ));
+            }
+            let models: Vec<String> = if provider == "refuseless" {
+                vec![
+                    String::from("deepseek-v4.1-flash-1214"),
+                    String::from("deepseek-v4.1-flash-fast"),
+                ]
+            } else if provider == "openai" {
+                vec![String::from("gpt-5"), String::from("gpt-4.1")]
+            } else {
+                vec![format!("{provider}-reasoner"), format!("{provider}-chat")]
+            };
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("provider_models"), json!(&models));
+                object.insert(String::from("provider_connected"), json!(provider));
+                if let Some(list) = object.get_mut("models").and_then(Value::as_array_mut) {
+                    for model in &models {
+                        if !list.iter().any(|item| {
+                            item.get("id").and_then(Value::as_str) == Some(model.as_str())
+                        }) {
+                            let known = provider == "refuseless";
+                            list.push(json!({
+                                "id": model, "label": model, "provider": provider,
+                                "context": known.then_some(1048576_u64),
+                                "max_output": known.then_some(262144_u64),
+                                "efforts": if known { json!(["off", "low", "high", "max"]) } else { json!([]) },
+                                "default_effort": if known { json!("low") } else { Value::Null },
+                                "capabilities": if known { json!(["tools", "streaming", "reasoning", "image_input"]) } else { json!([]) },
+                                "auth": "present", "current": false
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        "credential_set" => {
+            let provider = action.get("provider").and_then(Value::as_str).unwrap_or("");
+            let value = action.get("value").and_then(Value::as_str).unwrap_or("");
+            if provider.trim().is_empty() || value.is_empty() {
+                return Err(String::from("credential_set requires provider and value"));
+            }
+            if let Some(models) = state.get_mut("models").and_then(Value::as_array_mut) {
+                for model in models {
+                    if model.get("provider").and_then(Value::as_str) == Some(provider) {
+                        model["auth"] = json!("present");
+                    }
+                }
+            }
+            if let Some(provider_state) = state.get_mut("provider").and_then(Value::as_object_mut) {
+                provider_state.insert(String::from("auth"), json!("present"));
+            }
+            if let Some(control) = state
+                .get_mut("plugin_control")
+                .and_then(Value::as_object_mut)
+            {
+                control.insert(String::from("credential_saved"), json!(provider));
+            }
+        }
+        "plugin_action" => {
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            if id == "goal.command" {
+                let args = action
+                    .get("context")
+                    .and_then(|context| context.get("args"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let effect = fixture_goal_command(state, args);
+                if let Some(object) = state.as_object_mut() {
+                    object.insert(String::from("plugin_effects"), json!([effect]));
+                }
+                return Ok(None);
+            }
+            let effects: Vec<Value> = match id {
+                "ui-panels.cycle-theme" => {
+                    const THEMES: [&str; 14] = [
+                        "ayu-slate",
+                        "paper-editorial",
+                        "phosphor-lab",
+                        "orchid-blueprint",
+                        "nord-fjord",
+                        "gruvbox-cabin",
+                        "solarized-daylight",
+                        "tokyo-signal",
+                        "mono-press",
+                        "ember-atelier",
+                        "cobalt-ledger",
+                        "rose-dusk",
+                        "verdant-field",
+                        "base16-tomorrow",
+                    ];
+                    let current = state
+                        .get("theme")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ayu-slate");
+                    let next = THEMES
+                        .iter()
+                        .position(|name| *name == current)
+                        .map(|index| THEMES[(index + 1) % THEMES.len()])
+                        .unwrap_or("ayu-slate");
+                    if let Some(object) = state.as_object_mut() {
+                        object.insert(String::from("theme"), json!(next));
+                    }
+                    vec![json!({"type": "apply_theme", "theme": next})]
+                }
+                "ui-panels.status" => vec![json!({
+                    "type": "notify",
+                    "text": "Go ui-panels plugin active: 14 skins, theme ".to_owned()
+                        + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
+                })],
+                "ui-panels.open-pane" => vec![json!({"type": "open_pane", "pane": "ui-panels"})],
+                other => return Err(format!("unknown plugin action `{other}`")),
+            };
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("plugin_effects"), json!(effects));
+            }
+        }
+        "rerun" | "rerun_cell" | "annotate_symbol" => {}
+        "stop_subagent" => {
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(agents) = state.get_mut("subagents").and_then(Value::as_array_mut) {
+                for agent in agents {
+                    if agent.get("id").and_then(Value::as_str) == Some(id) {
+                        agent["status"] = json!("stopped");
+                    }
+                }
+            }
+        }
+        "set_style" => {
+            let style = action.get("style").and_then(Value::as_str).unwrap_or("");
+            const STYLES: [&str; 17] = [
+                "loom",
+                "folio",
+                "signal",
+                "ayu-slate",
+                "paper-editorial",
+                "phosphor-lab",
+                "orchid-blueprint",
+                "nord-fjord",
+                "gruvbox-cabin",
+                "solarized-daylight",
+                "tokyo-signal",
+                "mono-press",
+                "ember-atelier",
+                "cobalt-ledger",
+                "rose-dusk",
+                "verdant-field",
+                "base16-tomorrow",
+            ];
+            if !STYLES.contains(&style) {
+                return Err(String::from("unknown style"));
+            }
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("style"), json!(style));
+                object.insert(
+                    String::from("theme"),
+                    json!(match style {
+                        "folio" => "paper",
+                        "signal" => "signal",
+                        "loom" => "ayu-dark",
+                        other => other,
+                    }),
+                );
+            }
+        }
+        "set_effort" => {
+            let level = action.get("level").and_then(Value::as_str).unwrap_or("");
+            let model = state
+                .get("session")
+                .and_then(|session| session.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let offered: Vec<String> = state
+                .get("models")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("id").and_then(Value::as_str) == Some(model.as_str()))
+                })
+                .and_then(|item| item.get("efforts"))
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !offered.iter().any(|item| item == level) {
+                return Err(format!("effort level `{level}` is not offered"));
+            }
+            if let Some(effort) = state.get_mut("effort").and_then(Value::as_object_mut) {
+                effort.insert(String::from("level"), json!(level));
+                effort.insert(String::from("model"), json!(model));
+                effort.insert(String::from("offered"), json!(offered));
+            }
+            if let Some(session) = state.get_mut("session").and_then(Value::as_object_mut) {
+                session.insert(String::from("effort"), json!(level));
+            }
+        }
+        "set_model" => {
+            let model = action.get("model").and_then(Value::as_str).unwrap_or("");
+            let found = state
+                .get("models")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("id").and_then(Value::as_str) == Some(model))
+                })
+                .cloned()
+                .ok_or_else(|| format!("unknown model `{model}`"))?;
+            let provider = found
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("refuseless")
+                .to_owned();
+            let offered: Vec<String> = found
+                .get("efforts")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let default_effort = found
+                .get("default_effort")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| offered.first().cloned())
+                .unwrap_or_default();
+            if let Some(session) = state.get_mut("session").and_then(Value::as_object_mut) {
+                session.insert(String::from("model"), json!(model));
+                session.insert(String::from("provider"), json!(provider));
+                if !session
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .is_some_and(|level| offered.iter().any(|item| item == level))
+                {
+                    session.insert(String::from("effort"), json!(default_effort));
+                }
+            }
+            let level = state
+                .get("session")
+                .and_then(|s| s.get("effort"))
+                .and_then(Value::as_str)
+                .unwrap_or(default_effort.as_str())
+                .to_owned();
+            if let Some(effort) = state.get_mut("effort").and_then(Value::as_object_mut) {
+                effort.insert(String::from("level"), json!(level));
+                effort.insert(String::from("model"), json!(model));
+                effort.insert(String::from("offered"), json!(offered));
+            }
+            if let Some(provider) = state.get_mut("provider").and_then(Value::as_object_mut) {
+                provider.insert(String::from("name"), json!(provider_name(&model)));
+            }
+        }
+        "set_agent" => {
+            let agent = action.get("agent").and_then(Value::as_str).unwrap_or("");
+            if !["plan", "implementer"].contains(&agent) {
+                return Err(format!("unknown agent `{agent}`"));
+            }
+            if let Some(session) = state.get_mut("session").and_then(Value::as_object_mut) {
+                session.insert(String::from("agent"), json!(agent));
+            }
+        }
+        "goal_action" => {
+            let goal_action = action
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("get");
+            apply_fixture_goal(
+                state,
+                goal_action,
+                action.get("objective").and_then(Value::as_str),
+                action.get("evidence").and_then(Value::as_str),
+                action.get("tokens").and_then(Value::as_u64),
+                action.get("turns").and_then(Value::as_u64),
+            );
+        }
+        "queue_take" => {
+            let wanted = action.get("id").and_then(Value::as_str);
+            let Some(taken) = fixture_take_queue_item(state, wanted)? else {
+                return Err(String::from("no queued prompt to take"));
+            };
+            return Ok(Some(json!({
+                "taken": {
+                    "id": taken.get("id").cloned().unwrap_or(Value::Null),
+                    "text": taken.get("text").cloned().unwrap_or(Value::Null),
+                    "created_at": taken
+                        .get("created_at_ms")
+                        .cloned()
+                        .unwrap_or_else(|| json!(0)),
+                }
+            })));
+        }
+        "queue_cancel" => {
+            let wanted = action.get("id").and_then(Value::as_str);
+            if fixture_take_queue_item(state, wanted)?.is_none() {
+                return Err(String::from("no queued prompt to cancel"));
+            }
+        }
+        "queue_update" => {
+            let id = action
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| String::from("queue update needs an item id"))?;
+            let text = action
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| String::from("queue update needs non-empty text"))?;
+            let mode = action.get("mode").and_then(Value::as_str);
+            let mut found = false;
+            if let Some(queue) = state.get_mut("queue").and_then(Value::as_array_mut) {
+                for item in queue {
+                    if item.get("id").and_then(Value::as_str) == Some(id) {
+                        if item.get("claimed").and_then(Value::as_bool) == Some(true) {
+                            return Err(String::from("a claimed queue item cannot be updated"));
+                        }
+                        item["text"] = json!(text);
+                        if let Some(mode) = mode {
+                            item["mode"] = json!(mode);
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if !found {
+                return Err(format!("no queued prompt `{id}`"));
+            }
+        }
+        "queue_clear" => {
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("queue"), json!([]));
+            }
+        }
+        "harness_pause" | "harness_resume" | "pause_harness" | "resume_harness" => {
+            let paused = matches!(kind, "harness_pause" | "pause_harness");
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("paused"), json!(paused));
+                if paused {
+                    object.insert(
+                        String::from("queue_paused"),
+                        json!("harness paused by operator"),
+                    );
+                } else {
+                    object.insert(String::from("queue_paused"), Value::Null);
+                }
+            }
+        }
+        "refresh" => {
+            let revision = state.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("revision"), json!(revision));
+            }
+        }
+        other => return Err(format!("unknown action `{other}`")),
+    }
+    Ok(None)
+}
+
+fn fixture_take_queue_item(
+    state: &mut Value,
+    wanted: Option<&str>,
+) -> Result<Option<Value>, String> {
+    let Some(queue) = state.get_mut("queue").and_then(Value::as_array_mut) else {
+        return Ok(None);
+    };
+    let Some(index) = queue.iter().position(|item| {
+        item.get("claimed").and_then(Value::as_bool) != Some(true)
+            && wanted.is_none_or(|id| item.get("id").and_then(Value::as_str) == Some(id))
+    }) else {
+        return Ok(None);
+    };
+    Ok(Some(queue.remove(index)))
+}
+
+fn apply_fixture_goal(
+    state: &mut Value,
+    action: &str,
+    objective: Option<&str>,
+    evidence: Option<&str>,
+    tokens: Option<u64>,
+    turns: Option<u64>,
+) {
+    let existing = state.get("goal").filter(|goal| goal.is_object()).cloned();
+    match action {
+        "get" => {}
+        "set" => {
+            if let Some(objective) = objective.map(str::trim).filter(|value| !value.is_empty()) {
+                if let Some(object) = state.as_object_mut() {
+                    object.insert(
+                        String::from("goal"),
+                        json!({
+                            "objective": objective,
+                            "status": "active",
+                            "tokens_used": 0,
+                            "token_budget": tokens.unwrap_or(2_000_000).max(1),
+                            "turns_used": 0,
+                            "turn_budget": turns.unwrap_or(24).max(1),
+                        }),
+                    );
+                }
+            }
+        }
+        "pause" => {
+            if let Some(mut goal) = existing
+                && goal.get("status").and_then(Value::as_str) != Some("complete")
+            {
+                goal["status"] = json!("paused");
+                if let Some(object) = state.as_object_mut() {
+                    object.insert(String::from("goal"), goal);
+                }
+            }
+        }
+        "resume" => {
+            if let Some(mut goal) = existing
+                && goal.get("status").and_then(Value::as_str) != Some("complete")
+            {
+                let used = goal.get("tokens_used").and_then(Value::as_u64).unwrap_or(0);
+                let budget = goal
+                    .get("token_budget")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let turns_used = goal.get("turns_used").and_then(Value::as_u64).unwrap_or(0);
+                let turn_budget = goal.get("turn_budget").and_then(Value::as_u64).unwrap_or(0);
+                if used < budget && turns_used < turn_budget {
+                    goal["status"] = json!("active");
+                    if let Some(object) = state.as_object_mut() {
+                        object.insert(String::from("goal"), goal);
+                    }
+                }
+            }
+        }
+        "complete" => {
+            if let (Some(mut goal), Some(evidence)) = (
+                existing,
+                evidence.map(str::trim).filter(|value| !value.is_empty()),
+            ) {
+                goal["status"] = json!("complete");
+                goal["evidence"] = json!(evidence);
+                if let Some(object) = state.as_object_mut() {
+                    object.insert(String::from("goal"), goal);
+                }
+            }
+        }
+        "clear" => {
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("goal"), Value::Null);
+            }
+        }
+        _ => {}
+    }
+    sync_fixture_goal_panel(state);
+}
+
+fn sync_fixture_goal_panel(state: &mut Value) {
+    let goal = state.get("goal").cloned().unwrap_or(Value::Null);
+    let objective = goal
+        .get("objective")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let panel = if goal.is_object() && !objective.is_empty() {
+        let status = goal
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("active");
+        let state_role = match status {
+            "active" => "active",
+            "complete" => "done",
+            "paused" => "pending",
+            "budget_limited" => "blocked",
+            _ => "",
+        };
+        let tokens_used = goal.get("tokens_used").and_then(Value::as_u64).unwrap_or(0);
+        let token_budget = goal
+            .get("token_budget")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let turns_used = goal.get("turns_used").and_then(Value::as_u64).unwrap_or(0);
+        let turn_budget = goal.get("turn_budget").and_then(Value::as_u64).unwrap_or(0);
+        let mut items = vec![
+            json!({"id": "objective", "label": objective, "state": state_role}),
+            json!({"id": "tokens", "label": format!("Tokens {tokens_used}/{token_budget}"), "state": ""}),
+            json!({"id": "turns", "label": format!("Turns {turns_used}/{turn_budget}"), "state": ""}),
+        ];
+        if let Some(evidence) = goal
+            .get("evidence")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
+            items.push(json!({"id": "evidence", "label": format!("Evidence: {evidence}"), "state": "done"}));
+        }
+        Some(json!({
+            "id": "goal", "title": "Goal", "plugin": "goal", "items": items,
+        }))
+    } else {
+        None
+    };
+    if let Some(control) = state
+        .get_mut("plugin_control")
+        .and_then(Value::as_object_mut)
+    {
+        let sidebar = control
+            .entry(String::from("sidebar"))
+            .or_insert_with(|| json!([]));
+        if let Some(items) = sidebar.as_array_mut() {
+            items.retain(|panel| panel.get("id").and_then(Value::as_str) != Some("goal"));
+            if let Some(panel) = panel {
+                items.push(panel);
+            }
+        }
+    }
+}
+
+fn fixture_goal_command(state: &mut Value, args: &str) -> Value {
+    let trimmed = args.trim();
+    if trimmed == "help" {
+        return json!({
+            "type": "notify",
+            "text": "Usage: /goal <objective> | /goal set [--tokens N] [--turns N] <objective> | /goal pause | /goal resume | /goal complete <evidence> | /goal clear | /goal status"
+        });
+    }
+    let mut effect = json!({"type": "goal_action"});
+    if trimmed.is_empty() || trimmed == "status" {
+        effect["action"] = json!("get");
+        apply_fixture_goal(state, "get", None, None, None, None);
+    } else if matches!(trimmed, "pause" | "resume" | "clear") {
+        effect["action"] = json!(trimmed);
+        apply_fixture_goal(state, trimmed, None, None, None, None);
+    } else if let Some(evidence) = trimmed.strip_prefix("complete ") {
+        let evidence = evidence.trim();
+        effect["action"] = json!("complete");
+        effect["evidence"] = json!(evidence);
+        apply_fixture_goal(state, "complete", None, Some(evidence), None, None);
+    } else if trimmed == "complete" {
+        effect["action"] = json!("complete");
+        effect["evidence"] = json!("");
+    } else {
+        let rest = trimmed.strip_prefix("set ").unwrap_or(trimmed).trim();
+        let mut fields: Vec<&str> = rest.split_whitespace().collect();
+        let mut tokens = None;
+        let mut turns = None;
+        if fields.len() >= 2 && fields[0] == "--tokens" {
+            if let Ok(value) = fields[1].parse::<u64>() {
+                tokens = Some(value);
+                fields.drain(..2);
+            }
+        }
+        if fields.len() >= 2 && fields[0] == "--turns" {
+            if let Ok(value) = fields[1].parse::<u64>() {
+                turns = Some(value);
+                fields.drain(..2);
+            }
+        }
+        let objective = fields.join(" ");
+        effect["action"] = json!("set");
+        effect["objective"] = json!(objective);
+        if let Some(tokens) = tokens {
+            effect["tokens"] = json!(tokens);
+        }
+        if let Some(turns) = turns {
+            effect["turns"] = json!(turns);
+        }
+        apply_fixture_goal(state, "set", Some(&objective), None, tokens, turns);
+    }
+    effect
+}
+
+fn provider_name(model: &str) -> &'static str {
+    match model {
+        "deepseek-v4.1-flash-1214" | "deepseek-v4.1-flash-fast" | "glm-5.3-abliterated" => {
+            "refuseless"
+        }
+        _ => "refuseless",
+    }
+}
+
+fn set_status(state: &mut Value, status: &str) {
+    if let Some(object) = state.as_object_mut() {
+        object.insert(String::from("status"), json!(status));
+        if let Some(session) = object.get_mut("session").and_then(Value::as_object_mut) {
+            session.insert(String::from("status"), json!(status));
+        }
+        let active_id = object
+            .get("session")
+            .and_then(|session| session.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if let Some(sessions) = object.get_mut("sessions").and_then(Value::as_array_mut) {
+            for item in sessions {
+                if item.get("id").and_then(Value::as_str) == Some(active_id.as_str()) {
+                    item["status"] = json!(status);
+                }
+            }
+        }
+    }
+}
+
+fn select_session(state: &mut Value, session_id: &str) -> bool {
+    let Some(sessions) = state.get("sessions").and_then(Value::as_array).cloned() else {
+        return false;
+    };
+    let Some(index) = sessions
+        .iter()
+        .position(|item| item.get("id").and_then(Value::as_str) == Some(session_id))
+    else {
+        return false;
+    };
+    if let Some(list) = state.get_mut("sessions").and_then(Value::as_array_mut) {
+        for (i, item) in list.iter_mut().enumerate() {
+            item["active"] = json!(i == index);
+        }
+    }
+    let selected_item = sessions[index].clone();
+    if let Some(open) = state.get_mut("open_sessions").and_then(Value::as_array_mut) {
+        if !open
+            .iter()
+            .any(|item| item.get("id").and_then(Value::as_str) == Some(session_id))
+        {
+            open.push(selected_item);
+        }
+    }
+    let title = sessions[index]
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Session")
+        .to_owned();
+    let status = sessions[index]
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle")
+        .to_owned();
+    if let Some(object) = state.as_object_mut() {
+        object.insert(String::from("status"), json!(status));
+        object.insert(
+            String::from("session"),
+            json!({
+                "id": session_id, "title": title, "branch": "main",
+                "model": "deepseek-flash", "provider": "refuseless", "agent": "implementer",
+                "status": status, "effort": null
+            }),
+        );
+        object.insert(
+            String::from("transcript"),
+            json!([
+                {"type": "user", "id": "selected", "text": format!("Selected session: {title}")}
+            ]),
+        );
+    }
+    true
+}
+
+fn advance_streaming(state: &mut Value) {
+    if state.get("status").and_then(Value::as_str) != Some("streaming") {
+        return;
+    }
+    if let Some(transcript) = state.get_mut("transcript").and_then(Value::as_array_mut) {
+        for block in transcript.iter_mut() {
+            if block.get("type") == Some(&json!("cell"))
+                && block.get("state") == Some(&json!("running"))
+            {
+                block["state"] = json!("ok");
+                block["stdout"] = json!("computed 42\n");
+                block["result"] = json!("42");
+            }
+        }
+        transcript.push(json!({
+            "type": "say", "id": "final-fixture", "say_kind": "markdown", "title": "",
+            "text": "## Live check\n\nThe deterministic fixture completed the cell."
+        }));
+    }
+    set_status(state, "complete");
+}
+
+fn base_snapshot() -> Value {
+    json!({
+        "epoch": 1,
+        "revision": 1,
+        "status": "idle",
+        "style": "loom",
+        "theme": "ayu-dark",
+        "workspace": {"name": "automata-workspace", "path": "/workspace/automata"},
+        "session": {
+            "id": "sess_fixture", "title": "Fixture session", "branch": "main",
+            "model": "deepseek-flash", "provider": "refuseless", "agent": "implementer",
+            "status": "idle", "effort": null
+        },
+        "sessions": [
+            {"id": "sess_fixture", "title": "Fixture session", "status": "idle", "cells": 0, "active": true, "updated_at": 0, "workspace": "/workspace/automata"}
+        ],
+        "transcript": [],
+        "context": {"used": 1200, "window": 1048576, "percent": 0, "sections": []},
+        "run": {"model": "deepseek-flash", "turns": 0, "events": []},
+        "effort": {"level": "low", "model": "deepseek-flash", "offered": ["off", "low", "high", "max"]},
+        "models": [
+            {"id": "deepseek-flash", "label": "DeepSeek Flash", "provider": "refuseless", "context": 1048576, "max_output": 262144, "efforts": ["off", "low", "high", "max"], "default_effort": "low", "capabilities": ["tools", "streaming", "reasoning", "image_input"], "auth": "present", "current": true},
+            {"id": "deepseek-v4.1-flash-fast", "label": "DeepSeek V4.1 Flash Fast", "provider": "refuseless", "context": 1048576, "efforts": ["off", "low", "high", "max"], "capabilities": ["tools", "streaming", "reasoning"], "auth": "present", "current": false},
+            {"id": "glm-5.3-abliterated", "label": "GLM 5.3 Refuseless", "provider": "refuseless", "context": 1048576, "efforts": ["off", "low", "high", "max"], "capabilities": ["tools", "streaming", "reasoning"], "auth": "present", "current": false}
+        ],
+        "agents": [
+            {"id": "plan", "label": "Plan", "description": "Read-only planning and research"},
+            {"id": "implementer", "label": "Build", "description": "Implement changes with full tools"}
+        ],
+        "provider": {"name": "refuseless", "auth": "present", "status": "ready"},
+        "plugins": [],
+        "plugin_pane": {"scene": {"nodes": [{"name": "go-ui-panels"}]}},
+        "error": null
+    })
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+/// workspace DXXX @ HH:MM - Topic with the template configurable through the
+/// Go ui-panels plugin control document.
+#[allow(clippy::literal_string_with_formatting_args)]
+fn session_title(state: &Value, topic: &str) -> String {
+    let workspace = state
+        .get("workspace")
+        .and_then(|workspace| workspace.get("name").or(Some(workspace)))
+        .and_then(Value::as_str)
+        .unwrap_or("workspace");
+    let fallback_template = naming_template_default();
+    let template = state
+        .get("plugin_control")
+        .and_then(|control| control.get("session_naming"))
+        .and_then(|naming| naming.get("template"))
+        .and_then(Value::as_str)
+        .unwrap_or(&fallback_template);
+    let now = now_ms();
+    let secs = now / 1000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
+    let time_of_day = secs % 86_400;
+    let hh = time_of_day / 3600;
+    let mm = (time_of_day % 3600) / 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097).cast_unsigned();
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe as i64 + era * 400 + i64::from(m <= 2);
+    let day_of_year = {
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let lengths = [
+            31,
+            if leap { 29 } else { 28 },
+            31,
+            30,
+            31,
+            30,
+            31,
+            31,
+            30,
+            31,
+            30,
+            31,
+        ];
+        lengths.iter().take((m - 1) as usize).sum::<u64>() + d
+    };
+    let clean_topic = if topic.trim().is_empty() {
+        "New session"
+    } else {
+        topic.trim()
+    };
+    template
+        .replace("{workspace}", workspace)
+        .replace("{day}", &format!("{day_of_year:03}"))
+        .replace("{time}", &format!("{hh:02}:{mm:02}"))
+        .replace("{topic}", clean_topic)
+}
+
+fn naming_template_default() -> String {
+    [
+        "{workspace}",
+        " D",
+        "{day}",
+        " @ ",
+        "{time}",
+        " - ",
+        "{topic}",
+    ]
+    .concat()
+}
+
+fn clean_topic(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut text = line
+        .trim_matches(|character| matches!(character, '"' | '\'' | '`' | '*' | '#'))
+        .trim();
+    for prefix in [
+        "Session topic:",
+        "Session title:",
+        "Topic:",
+        "Title:",
+        "Session:",
+    ] {
+        if text
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            text = text[prefix.len()..].trim();
+            break;
+        }
+    }
+    let text = text
+        .trim_matches(|character| matches!(character, '.' | '!' | '?' | ';' | ':' | ','))
+        .trim();
+    let words: Vec<&str> = text.split_whitespace().take(6).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let joined = words.join(" ");
+    let clipped: String = joined.chars().take(64).collect();
+    let clipped = clipped.trim().to_owned();
+    if clipped.is_empty() {
+        None
+    } else {
+        Some(clipped)
+    }
+}
+
+/// The fixture backend has no provider: a test can simulate the provider's
+/// short-topic reply with `plugin_control.session_naming.model_topic`, or force
+/// the deterministic fallback with `model_error: true`.
+fn generated_topic(state: &Value, prompt: &str) -> (String, &'static str) {
+    let naming = state
+        .get("plugin_control")
+        .and_then(|control| control.get("session_naming"));
+    if naming
+        .and_then(|naming| naming.get("model_error"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return (topic_from_prompt(prompt), "fallback");
+    }
+    if let Some(reply) = naming
+        .and_then(|naming| naming.get("model_topic"))
+        .and_then(Value::as_str)
+        && let Some(topic) = clean_topic(reply)
+    {
+        return (topic, "model");
+    }
+    (topic_from_prompt(prompt), "fallback")
+}
+
+fn topic_from_prompt(prompt: &str) -> String {
+    let words: Vec<&str> = prompt
+        .split_whitespace()
+        .filter(|word| {
+            let lower = word.to_lowercase();
+            !matches!(
+                lower.as_str(),
+                "the"
+                    | "a"
+                    | "an"
+                    | "to"
+                    | "and"
+                    | "of"
+                    | "in"
+                    | "for"
+                    | "please"
+                    | "can"
+                    | "you"
+                    | "me"
+                    | "my"
+            )
+        })
+        .take(6)
+        .collect();
+    if words.is_empty() {
+        String::from("New session")
+    } else {
+        let joined = words.join(" ");
+        let mut chars = joined.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::from("New session"),
+        }
+    }
+}
+
+/// Build one of the deterministic fixture scenarios.
+#[must_use]
+pub fn scenario_value(name: &str) -> Option<Value> {
+    let mut value = match name {
+        "empty" => base_snapshot(),
+        "showcase" => showcase(),
+        "permission" => permission(),
+        "streaming" => streaming(),
+        "long" => long(),
+        "error" => error_state(),
+        _ => return None,
+    };
+    if let Some(object) = value.as_object_mut() {
+        if let Some(sessions) = object.get("sessions").cloned() {
+            object.insert(String::from("open_sessions"), sessions);
+        }
+    }
+    sync_open_sessions(&mut value);
+    Some(value)
+}
+
+fn showcase() -> Value {
+    let mut state = base_snapshot();
+    state["revision"] = json!(1);
+    state["status"] = json!("complete");
+    state["style"] = json!("ayu-slate");
+    state["theme"] = json!("ayu-slate");
+    state["workspace"] = json!({"name": "automata-workspace", "path": "/workspace/automata"});
+    state["session"]["title"] = json!("Fix streamed parser");
+    state["session"]["branch"] = json!("fix/streamed-cells");
+    state["session"]["model"] = json!("deepseek-v4.1-flash-1214");
+    state["session"]["provider"] = json!("refuseless");
+    state["session"]["agent"] = json!("implementer");
+    state["session"]["effort"] = json!("medium");
+    state["models"] = json!([
+        {"id": "deepseek-v4.1-flash-1214", "label": "DeepSeek V4.1 Flash", "provider": "refuseless", "context": 1048576, "max_output": 131072, "efforts": ["off", "low", "medium", "high", "xhigh", "max"], "default_effort": "low", "capabilities": ["tools", "streaming", "reasoning", "image_input"], "auth": "present", "current": true},
+        {"id": "deepseek-v4.1-flash-fast", "label": "DeepSeek V4.1 Flash Fast", "provider": "refuseless", "context": 1048576, "max_output": 262144, "efforts": ["off", "low", "high", "max"], "default_effort": "low", "capabilities": ["tools", "streaming", "reasoning", "image_input"], "auth": "present", "current": false},
+        {"id": "glm-5.3-abliterated", "label": "GLM 5.3 Refuseless", "provider": "refuseless", "context": 1048576, "max_output": 131072, "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": "low", "capabilities": ["tools", "streaming", "reasoning"], "auth": "present", "current": false}
+    ]);
+    state["session"]["status"] = json!("complete");
+    let now = now_ms();
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Fix streamed parser", "status": "complete", "cells": 6, "active": true, "updated_at": now, "workspace": "/workspace/automata"},
+        {"id": "sess_review", "title": "Review parser patch", "status": "permission", "cells": 0, "active": false, "updated_at": now.saturating_sub(86_400_000), "workspace": "/workspace/automata"},
+        {"id": "sess_flaky", "title": "Investigate flaky test", "status": "error", "cells": 2, "active": false, "updated_at": now.saturating_sub(3 * 86_400_000), "workspace": "/workspace/automata"}
+    ]);
+    state["transcript"] = json!([
+        {"type": "user", "id": "user-1", "text": "The streamed parser drops the final JSON chunk when a chunk boundary lands inside a multi-byte UTF-8 sequence. Trace it, fix it, and add a regression test."},
+        {"type": "thought", "id": "thought-1", "seconds": 8.2, "text": "A balanced object is not necessarily a finished block."},
+        {"type": "say", "id": "say-1", "say_kind": "markdown", "title": "Root cause", "text": "## Root cause\n\nFound the boundary bug in `StreamDecoder::push`. The decoder buffers incomplete UTF-8, but `finish()` flushes the buffered byte count instead of the decoded remainder."},
+        {"type": "say", "id": "say-math", "say_kind": "math", "title": "Budget", "text": "score = 42", "caption": "computed score"},
+        {"type": "say", "id": "say-diagram", "say_kind": "diagram", "title": "", "labels": ["input", "parser", "cell"], "caption": "flow"},
+        {"type": "cell", "id": "cell-0", "n": 0, "duration": "0.8s", "code": "from stream.parser import Block\n\nblock = Block.from_chunk('{\"a\": 1}')\nprint(block.commit_ready)", "state": "ok", "stdout": "False\n", "result": "False", "annotations": ["commit_ready"]},
+        {"type": "cell", "id": "cell-1", "n": 1, "duration": "3.2s", "code": "value = 6 * 7\nprint(value)", "state": "error", "stdout": "running\n", "result": "", "traceback": "AssertionError: deliberate", "annotations": ["probe"]},
+        {"type": "permission", "id": "perm_done", "action": "fs.write", "resource": "crates/automata-events/src/decode.rs", "ask": "Apply patch?", "state": "approved"},
+        {"type": "say", "id": "say-2", "say_kind": "markdown", "title": "Fixed", "text": "## Fixed\n\nI patched `decode.rs` and `stream.rs`, then added regression coverage for 2/3/4-byte splits.\n\nAll checks are green.", "artifacts": [{"title": "parser.py", "filename": "src/stream/parser.py", "summary": "+4 −2", "content": "diff --git a/src/stream/parser.py b/src/stream/parser.py\n--- a/src/stream/parser.py\n+++ b/src/stream/parser.py\n@@ -186,7 +186,8 @@ def feed(chunk):\n-    if guess_kind(entry):\n-        commit(entry)\n+    if block.closed and block.valid:\n+        dispatch(entry)\n+    else:\n+        assembler.queue(entry)\n"}]}
+    ]);
+    state["context"] = json!({
+        "used": 53760, "window": 1048576, "percent": 5, "sections": [],
+        "rounds": [
+            {
+                "turn": 1, "round": 1, "prompt_tokens": 0, "completion_tokens": 0,
+                "messages": [
+                    {"role": "user", "n": 1, "tokens_est": 36, "text": "The streamed parser drops the final JSON chunk when a chunk boundary lands inside a multi-byte UTF-8 sequence. Trace it, fix it, and add a regression test."},
+                    {"role": "assistant", "n": 2, "tokens_est": 8694, "text": "Found the boundary bug in StreamDecoder::push. The decoder buffers incomplete UTF-8, but finish() flushes the buffered byte count instead of the decoded remainder.", "meta": "tool_calls 3 · finish_reason stop"}
+                ]
+            },
+            {
+                "turn": 1, "round": 2, "prompt_tokens": 8730, "completion_tokens": 318,
+                "messages": [
+                    {"role": "tool", "n": 3, "tokens_est": 42, "text": "Permission approved. Patched decode.rs and stream.rs; regression test added."}
+                ]
+            }
+        ]
+    });
+    state["repl"] = json!({
+        "count": 6,
+        "annotations": ["commit_ready", "probe", "decode_chunk", "utf8_tail"],
+        "cells": [
+            {"n": 0, "state": "ok", "duration": "0.8s", "code": "from stream.parser import Block\n\nblock = Block.from_chunk('{\"a\": 1}')\nprint(block.commit_ready)", "stdout": "False\n", "result": "False", "annotations": ["commit_ready"]},
+            {"n": 1, "state": "ok", "duration": "1.1s", "code": "from automata.cells import tool_search_ripgrep\nhits = tool_search_ripgrep.search(\"StreamDecoder::push\")\nhits[:2]", "stdout": "# @context search StreamDecoder::push\n# | matched 4 lines\n['decode.rs:88  pub fn push(&mut self, chunk: &[u8])',\n 'decode.rs:131  self.flush_tail(&mut frame)?']\n", "result": "", "annotations": ["decode_chunk"]},
+            {"n": 2, "state": "ok", "duration": "0.6s", "code": "bounds = [2, 3, 4]\nfor width in bounds:\n    split_utf8(width)", "stdout": "split 2/3/4-byte sequences OK\n", "result": "['ok', 'ok', 'ok']", "annotations": []},
+            {"n": 3, "state": "ok", "duration": "3.2s", "code": "hits = tool_search_ripgrep.search(\"StreamDecoder::push\")\nhits[:2]", "stdout": "# @context search StreamDecoder::push\n# | matched 4 lines\n4 matches · decode.rs:88, 131, 164, 209\n", "result": "", "annotations": []},
+            {"n": 4, "state": "ok", "duration": "0.9s", "code": "from stream.parser import decode_chunk\nframe, tail = decode_chunk(b'{\"x\":\"\\xc3', tail=b'')", "stdout": "tail pending 1 byte\n", "result": "tail == b'\\xc3'", "annotations": ["utf8_tail"]},
+            {"n": 5, "state": "error", "duration": "0.4s", "code": "for seed in (2, 3, 4):\n    boundary_case(seed)  # split scalar at tail", "stdout": "", "result": "", "traceback": "KeyError: 'utf8_tail' · decode.rs:117", "annotations": ["probe"]}
+        ]
+    });
+    state["instructions"] = json!([
+        {"n": 1, "name": "AGENTS.md", "kind": "workspace", "source": "/home/operator/.../AGENTS.md", "tokens": 1840, "active": true, "precedence": 1, "hash": "9f3c…a1e2", "injected": "turn 1", "preview": "# Global instructions\n## No sleep · use lsp-mcp for code intelligence ...\n## Workspace rules: keep gates green; never rewrite user style files."},
+        {"n": 2, "name": "REPL instructions", "kind": "runtime", "source": "python/automata_runtime/repl.py", "tokens": 620, "active": true, "precedence": 2, "hash": "4b80…c7d1", "injected": "turn 1", "preview": "REPL cells run in the persistent Python runtime.\nAnnotate definitions to keep them across compaction."},
+        {"n": 3, "name": "Tool policy", "kind": "harness", "source": "tools/permissions.json", "tokens": 1120, "active": true, "precedence": 3, "hash": "e1a9…77b0", "injected": "turn 1", "preview": "fs.write requires approval before touching workspace files.\nShell commands stay inside the sandbox."},
+        {"n": 4, "name": "Plugin controls", "kind": "go-ui-panels", "source": "ui.control", "tokens": 148, "active": true, "precedence": 4, "hash": "7c2d…9a44", "injected": "turn 1", "preview": "Four TUI presets and plugin hints are injected into the interface."},
+        {"n": 5, "name": "Session memory", "kind": "runtime", "source": "symbols + notes", "tokens": 310, "active": true, "precedence": 5, "hash": "b3e4…1f08", "injected": "turn 2", "preview": "decode_chunk, StreamDecoder, MAX_CHUNK, utf8_tail"}
+    ]);
+    state["symbols"] = json!([
+        {"kind": "fn", "name": "decode_chunk", "language": "python", "source": "decode.rs:88", "range": "decode.rs:88–134", "note": "Decode one frame, keeping incomplete UTF-8 buffered.", "tokens": 124, "signature": "def decode_chunk(raw: bytes, tail: bytes = b\"\") -> tuple[dict, bytes]:", "annotation": "turn 1", "replay": "restored"},
+        {"kind": "class", "name": "StreamDecoder", "language": "python", "source": "stream.rs:42", "range": "stream.rs:42–140", "note": "Stateful NDJSON decoder with boundary buffer.", "tokens": 96, "signature": "class StreamDecoder:", "annotation": "turn 1", "replay": "restored"},
+        {"kind": "const", "name": "MAX_CHUNK", "language": "python", "source": "stream.rs:17", "range": "stream.rs:17", "note": "= 65_536 · read cap for streamed frames.", "tokens": 18, "signature": "MAX_CHUNK = 65_536", "annotation": "turn 1", "replay": "restored"},
+        {"kind": "var", "name": "utf8_tail", "language": "python", "source": "stream.rs:61", "range": "stream.rs:61", "note": "bytes · pending bytes from a split scalar.", "tokens": 22, "signature": "utf8_tail: bytes = b\"\"", "annotation": "turn 1", "replay": "restored"}
+    ]);
+    state["subagents"] = json!([
+        {"id": "sub_1", "kind": "explore", "name": "parser-boundary-tester", "role": "read-only", "status": "running", "elapsed": "00:42", "model": "deepseek-flash", "effort": "high", "tokens": 8120, "tools": ["search", "read", "test"], "task": "Find UTF-8 split edge cases in automata-events", "progress": {"done": 3, "total": 5}, "finding": "decode.rs:117 rejects 3-byte tail", "last_event": "running cargo test -p automata-events --test utf8_boundary", "trace": ["read crates/automata-events/src/decode.rs", "search split_utf8", "cargo test -p automata-events --test utf8_boundary"]}
+    ]);
+    state["changed_files"] = json!([
+        {"status": "M", "path": "crates/automata-events/src/decode.rs", "add": 18, "del": 4},
+        {"status": "M", "path": "crates/automata-events/src/stream.rs", "add": 7, "del": 1},
+        {"status": "A", "path": "crates/automata-events/tests/utf8_boundary.rs", "add": 46, "del": 0}
+    ]);
+    state["recent"] = json!([
+        {"time": "12:04:19", "text": "REPL cell 3 done"},
+        {"time": "12:04:20", "text": "fs.write approved"},
+        {"time": "12:04:22", "text": "tests 34 passed"}
+    ]);
+    state["run"] = json!({"model": "deepseek-v4.1-flash-1214", "turns": 3, "events": [{"label": "Run completed", "detail": "fixture"}]});
+    state["effort"] = json!({"level": "medium", "model": "deepseek-v4.1-flash-1214", "offered": ["off", "low", "medium", "high", "xhigh", "max"], "default_effort": "low"});
+    state["provider"] = json!({"name": "refuseless", "auth": "present", "status": "ready"});
+    state["agents"] = json!([
+        {"id": "plan", "label": "Plan", "description": "Read-only planning and research"},
+        {"id": "implementer", "label": "Build", "description": "Implement changes with full tools"}
+    ]);
+    // The fixture projects the Go-generated bundled design system so every
+    // fixture session exercises the same 14 skins as plugin control v2.
+    state["plugin_control"] =
+        serde_json::from_str(include_str!("../../automata-tui/src/bundled_skins.json"))
+            .unwrap_or(Value::Null);
+    if let Some(control) = state
+        .get_mut("plugin_control")
+        .and_then(Value::as_object_mut)
+    {
+        control.insert(
+            String::from("keybindings"),
+            json!([
+                {"id": "ui-panels.cycle-theme", "label": "Cycle plugin theme", "keys": ["alt+g"], "context": "global"},
+                {"id": "ui-panels.status", "label": "Show Go plugin status", "keys": ["alt+v"], "context": "conversation"},
+                {"id": "ui-panels.open-pane", "label": "Open Go plugin pane", "keys": ["alt+b"], "context": "conversation"}
+            ]),
+        );
+    }
+    state
+}
+
+fn permission() -> Value {
+    let mut state = base_snapshot();
+    state["status"] = json!("permission");
+    state["session"]["title"] = json!("Review parser patch");
+    state["session"]["status"] = json!("permission");
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Review parser patch", "status": "permission", "cells": 0, "active": true}
+    ]);
+    state["transcript"] = json!([
+        {"type": "user", "id": "u-perm", "text": "Apply the parser patch with permission."},
+        {"type": "permission", "id": "perm_demo", "action": "fs.write", "resource": "src/stream/parser.py", "ask": "Apply the parser patch to src/stream/parser.py?", "state": "pending"}
+    ]);
+    state
+}
+
+fn streaming() -> Value {
+    let mut state = base_snapshot();
+    state["status"] = json!("streaming");
+    state["session"]["title"] = json!("Streaming probe");
+    state["session"]["status"] = json!("streaming");
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Streaming probe", "status": "streaming", "cells": 1, "active": true}
+    ]);
+    state["transcript"] = json!([
+        {"type": "user", "id": "u-stream", "text": "Run a probe."},
+        {"type": "thought", "id": "t-stream", "seconds": 0.4, "text": "Preparing the cell."},
+        {"type": "cell", "id": "cell-run", "n": 0, "code": "value = 6 * 7", "state": "running", "stdout": "", "result": "", "annotations": []}
+    ]);
+    state
+}
+
+fn long() -> Value {
+    let mut state = base_snapshot();
+    state["status"] = json!("complete");
+    state["session"]["title"] = json!("Audit symbols");
+    state["session"]["status"] = json!("complete");
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Audit symbols", "status": "complete", "cells": 96, "active": true}
+    ]);
+    let mut transcript = vec![
+        json!({"type": "user", "id": "u-long", "text": "Audit symbols across the workspace."}),
+    ];
+    for n in 0..96 {
+        transcript.push(json!({
+            "type": "cell", "id": format!("cell-{n}"), "n": n,
+            "code": format!("result = audit_symbol({n})\nprint(result)"),
+            "state": "ok", "stdout": format!("audited symbol {n}\n"), "result": format!("symbol_{n}"), "annotations": []
+        }));
+    }
+    state["transcript"] = Value::Array(transcript);
+    let long_code = (0..40)
+        .map(|n| format!("audit_{n:02} = audit_symbol({n})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state["repl"] = json!({
+        "count": 2,
+        "annotations": [],
+        "cells": [
+            {"n": 0, "state": "ok", "duration": "0.4s", "code": long_code, "stdout": "audit tail marker\n", "result": "", "annotations": []},
+            {"n": 1, "state": "ok", "duration": "0.2s", "code": "value = 1", "stdout": "", "result": "1", "annotations": []}
+        ]
+    });
+    let long_round = (0..40)
+        .map(|n| format!("instruction_{n:02} = value"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state["context"]["rounds"] = json!([
+        {
+            "turn": 1, "round": 1, "prompt_tokens": 10, "completion_tokens": 2,
+            "messages": [{"role": "user", "n": 1, "tokens_est": 20, "text": long_round}]
+        }
+    ]);
+    state
+}
+
+fn error_state() -> Value {
+    let mut state = base_snapshot();
+    state["status"] = json!("error");
+    state["session"]["title"] = json!("Failing run");
+    state["session"]["status"] = json!("error");
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Failing run", "status": "error", "cells": 1, "active": true}
+    ]);
+    state["transcript"] = json!([
+        {"type": "user", "id": "u-err", "text": "Run the failing cell."},
+        {"type": "cell", "id": "cell-err", "n": 0, "code": "raise ValueError('boom')", "state": "error", "stdout": "", "result": "", "traceback": "ValueError: boom", "annotations": []}
+    ]);
+    state
+}
+#[cfg(test)]
+mod tests {
+    use super::scenario_value;
+
+    #[test]
+    fn deterministic_scenarios_have_expected_shapes() {
+        for name in [
+            "empty",
+            "showcase",
+            "permission",
+            "streaming",
+            "long",
+            "error",
+        ] {
+            let value = scenario_value(name).expect("known scenario");
+            assert!(value.get("session").is_some(), "{name} session");
+            assert!(value.get("transcript").is_some(), "{name} transcript");
+        }
+        assert!(scenario_value("missing").is_none());
+        let permission = scenario_value("permission").expect("permission");
+        assert_eq!(permission["status"], "permission");
+        let long = scenario_value("long").expect("long");
+        assert!(
+            long["transcript"]
+                .as_array()
+                .is_some_and(|items| items.len() >= 96)
+        );
+    }
+}

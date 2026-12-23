@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Check a commit message against the Angular convention this repository requires.
+
+The format is stated in `AGENTS.md` and this script is the machine gate for it,
+so the prose and the check cannot drift: if this script refuses a message, the
+message is wrong, not the script.
+
+    type(scope): lowercase imperative description
+    type: description
+
+Rules
+    - the type is one of the closed set below
+    - the scope is lowercase letters, digits and hyphens, or absent
+    - the description is lowercase, imperative, has no trailing period, and the
+      whole subject is at most 72 characters
+    - a body line is at most 80 characters
+    - the body, if present, is separated from the subject by one blank line
+    - a `BREAKING CHANGE:` footer must carry a non-empty description (Angular
+      breaking-change marker; `type!:` is refused)
+    - with `--require-signoff`, at least one valid `Signed-off-by:` trailer is
+      required (DCO)
+    - with `--subject-only`, only the subject line is checked; this is the PR
+      title mode used before squash merge
+    - a comment line (`#`) and everything after a scissors line are ignored,
+      because that is what git puts in the template
+
+Usage
+    scripts/check-commit-msg --file .git/COMMIT_EDITMSG
+    scripts/check-commit-msg --stdin  < message
+    scripts/check-commit-msg --message "feat(core): add identifiers"
+    scripts/check-commit-msg --subject-only --message "feat(core): add identifiers"
+    scripts/check-commit-msg --stdin --require-signoff < message
+
+Exit codes
+    0  the message is acceptable
+    1  the message is refused, with every reason listed
+    2  the checker could not run (no message, unreadable file)
+
+Install as a hook with `scripts/install-hooks.sh`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+
+# The Angular commit message convention: `build`, `ci`, `docs`, `feat`,
+# `fix`, `perf`, `refactor`, `style` and `test`. Two types are this
+# repository's own: `chore`, which the record and the tooling use throughout
+# its history, and `revert`, which Git generates for a revert. This list is the
+# authority; a hook installed by some other project's packaging is not, and
+# must not narrow or widen it.
+TYPES = (
+    "build",
+    "chore",
+    "ci",
+    "docs",
+    "feat",
+    "fix",
+    "perf",
+    "refactor",
+    "revert",
+    "style",
+    "test",
+)
+
+SUBJECT_MAX = 72
+BODY_MAX = 80
+SCOPE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SIGNOFF_PATTERN = re.compile(r"^Signed-off-by: .+ <[^<>\s]+@[^<>\s]+>$")
+
+# A subject that starts with one of these reads as a description of a state
+# rather than an instruction, which is what "imperative" rules out.
+NON_IMPERATIVE_STARTS = (
+    "added",
+    "adds",
+    "adding",
+    "fixed",
+    "fixes",
+    "fixing",
+    "removed",
+    "removes",
+    "removing",
+    "updated",
+    "updates",
+    "updating",
+    "changed",
+    "changes",
+    "changing",
+    "refactored",
+    "refactors",
+    "refactoring",
+    "improved",
+    "improves",
+    "improving",
+    "implemented",
+    "implements",
+    "implementing",
+    "created",
+    "creates",
+    "creating",
+    "moved",
+    "moves",
+    "renamed",
+    "renames",
+    "deleted",
+    "deletes",
+    "this commit",
+    "we ",
+    "i ",
+)
+
+
+def strip_comments(lines: list[str]) -> list[str]:
+    """Drop git's template noise.
+
+    `git commit` writes the editor buffer, including comment lines and a
+    scissors line. Everything after the scissors is documentation for the
+    committer, not part of the message.
+    """
+    kept: list[str] = []
+    for line in lines:
+        if line.startswith("# ------------------------ >8 ------------------------"):
+            break
+        if line.startswith("#"):
+            continue
+        # Only the right-hand whitespace of a body line is noise. On the
+        # subject it is the only evidence that a description was meant to
+        # follow the separator, so the subject keeps its own trailing space
+        # until `check` has judged it.
+        kept.append(line if not kept else line.rstrip())
+    while kept and not kept[-1]:
+        kept.pop()
+    while kept and not kept[0]:
+        kept.pop(0)
+    return kept
+
+
+def check(
+    message: str,
+    *,
+    subject_only: bool = False,
+    require_signoff: bool = False,
+) -> list[str]:
+    """Return every reason the message is refused; an empty list means it is fine."""
+    lines = strip_comments(message.splitlines())
+    problems: list[str] = []
+
+    if not lines:
+        return ["the message is empty"]
+
+    subject = lines[0]
+    if not subject.strip():
+        return ["the first line is blank"]
+
+    if len(subject) > SUBJECT_MAX:
+        problems.append(
+            f"the subject is {len(subject)} characters, over {SUBJECT_MAX}"
+        )
+    if subject.endswith("."):
+        problems.append("the subject ends with a period")
+
+    head, sep, description = subject.partition(": ")
+    if not sep:
+        problems.append(
+            "the subject is not `type(scope): description` or `type: description`"
+        )
+        return problems
+    if not description.strip():
+        problems.append("the description is empty")
+        return problems
+
+    kind, _, scope_raw = head.partition("(")
+    if scope_raw:
+        if not scope_raw.endswith(")"):
+            problems.append(f"the scope {scope_raw!r} is not closed with `)`")
+        else:
+            scope = scope_raw[:-1]
+            if not SCOPE_PATTERN.match(scope):
+                problems.append(
+                    f"the scope {scope!r} is not lowercase letters, digits or hyphens"
+                )
+    if kind not in TYPES:
+        problems.append(f"the type {kind!r} is not one of {', '.join(TYPES)}")
+
+    if not description.strip():
+        problems.append("the description is empty")
+    else:
+        if description != description.strip():
+            problems.append("the description has leading or trailing space")
+        if description[:1].isupper():
+            problems.append("the description starts with a capital letter")
+        if description.endswith("."):
+            problems.append("the description ends with a period")
+        lowered = description.lower()
+        for start in NON_IMPERATIVE_STARTS:
+            if lowered.startswith(start):
+                problems.append(
+                    f"the description starts with {start!r}, which is not imperative"
+                )
+                break
+
+    if subject_only:
+        return problems
+
+    if len(lines) > 1:
+        if lines[1].strip():
+            problems.append("the body must be separated from the subject by a blank line")
+        signoffs = 0
+        for number, line in enumerate(lines[2:], start=3):
+            if len(line) > BODY_MAX:
+                problems.append(
+                    f"line {number} is {len(line)} characters, over {BODY_MAX}"
+                )
+            if line.startswith("BREAKING CHANGE:"):
+                if not line.partition(":")[2].strip():
+                    problems.append(
+                        f"line {number} is an empty BREAKING CHANGE footer"
+                    )
+            if line.startswith("Signed-off-by:"):
+                if SIGNOFF_PATTERN.match(line):
+                    signoffs += 1
+                else:
+                    problems.append(
+                        f"line {number} is not a valid Signed-off-by trailer"
+                    )
+        if require_signoff and signoffs == 0:
+            problems.append("a Signed-off-by trailer is required (DCO)")
+    elif require_signoff:
+        problems.append("a Signed-off-by trailer is required (DCO)")
+
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        description="Check a commit message against this repository's format."
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", help="read the message from a file")
+    source.add_argument("--stdin", action="store_true", help="read from stdin")
+    source.add_argument("--message", help="check this string")
+    parser.add_argument(
+        "--subject-only",
+        action="store_true",
+        help="check only the subject line (PR title mode)",
+    )
+    parser.add_argument(
+        "--require-signoff",
+        action="store_true",
+        help="require at least one valid Signed-off-by trailer (DCO)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        if args.file:
+            message = open(args.file, encoding="utf-8").read()
+        elif args.stdin:
+            message = sys.stdin.read()
+        else:
+            message = args.message or ""
+    except OSError as error:
+        print(f"cannot run: {error}", file=sys.stderr)
+        return 2
+
+    if not message.strip():
+        print("cannot run: the message is empty", file=sys.stderr)
+        return 2
+
+    problems = check(
+        message,
+        subject_only=args.subject_only,
+        require_signoff=args.require_signoff,
+    )
+    if problems:
+        print("commit message refused:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        print(
+            "\nformat: type(scope): lowercase imperative description\n"
+            f"types:  {', '.join(TYPES)}\n"
+            f"limits: subject {SUBJECT_MAX}, body line {BODY_MAX}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

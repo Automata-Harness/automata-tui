@@ -1,0 +1,36 @@
+  A   automata / harness  /  automata  /  fix/streamed-cells                                                ● Complete
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
+                           │  [diagram] stream chunks → block assembler → closed    │
+ VIEWS                     │  ∧ valid → kernel queue → cell result                  │ INSPECTOR
+                           │  Decoder flow after the fix                            │ ▸ Conversation
+▌◆ Conversation            │                                                        │ Live transcript · 1 turn · 6
+ ▤ REPL                 5  │  Fixed                                                 │ cells · 1 subagent
+ ◇ Context                 │  Cells now commit only when the block assembler        │
+ § Instructions            │  reports a closed, valid input. The split-object       │ CONTEXT WINDOW
+ ƒ Symbols                 │  regression is green, and the focused suite reports    │ usage                 5% · 53,760
+ ⑂ Subagents               │  14 passed, 2 skipped.                                 │ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱
+ {} Debug raw              │  commit_ready stays annotated for compaction. The      │ of 1,048,576 tokens
+                           │  full patch and test log are attached.                 │
+ ───────────────────────── │  diff patch.diff  +4 −2                                │
+                           │  @@ -186,7 +186,8 @@ def feed(chunk):                  │
+                           │  -     if guess_kind(entry):                           │
+                           │  -         commit(entry)                               │
+                           │  +     if block.closed and block.valid:                │
+                           │  +         dispatch(entry)                             │
+                           │  +     else:                                           │
+                           │  +         assembler.queue(entry)                      │
+                           │                                                        │
+                           │  diff test-report.txt  14 passed · 2 skipped           │
+                           │  14 passed, 2 skipped in 1.42s                         │
+                           │                                                        │
+                           │  stream/parser.py::test_split_object_across_chunk      │
+                           │  stream/parser.py::test_trailing_partial_object P      │
+                           │                                                        │
+                           │                                                        │
+                           │                                                        │
+                           │ ┌────────────────────────────────────────────────────┐ │
+                           │ │ ❯ Message the agent…                               │ │
+                           │ │  deepseek-flash ▾   effort low ▾          [ Send ] │ │ plugin Go UI plugin
+                           │ └────────────────────────────────────────────────────┘ │ Alt-C plugin controls
+                           │  F1 help  Ctrl-P cmds  Enter send                      │               /workspace/automata

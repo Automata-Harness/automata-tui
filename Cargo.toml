@@ -1,0 +1,160 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
+dbg_macro = "warn"
+
+# R2.33's clippy allow list, and R2.39's strict set. The pedantic and nursery
+# groups are on since R2.39; `priority = 1` keeps each allow above the group
+# that would otherwise re-enable it. `docs/clippy.md` carries the reason and
+# the measured count for every row, and the list is closed: a new allow is a
+# new item.
+# use_self: `Self` and the type name are the same type; 2595 sites, spelling.
+use_self = { level = "allow", priority = 1 }
+# missing_const_for_fn: "could be const" is an optimisation hint on 1190
+# functions, not a defect.
+missing_const_for_fn = { level = "allow", priority = 1 }
+# must_use_candidate: an advisory `#[must_use]` on 536 accessors; a builder
+# that returns a new value is annotated by hand (R2.37).
+must_use_candidate = { level = "allow", priority = 1 }
+# unnecessary_wraps: the test signature the house rules mandate is the bulk of
+# the blocks; the one remaining production site is the documented seam in
+# crates/automata-cli/src/run.rs:819 (docs/clippy.md).
+unnecessary_wraps = { level = "allow", priority = 1 }
+# R2.39: the strict set itself. `crates/automata-sandbox-exec` does not inherit
+# this table; its own manifest restates these rows.
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+# The census declares each crate's intended dependencies before its first item
+# writes code, so `unused_dependencies` is noise until an item lands. The
+# advisory gate is `cargo machete` (H8.5), which reads the code, not the
+# manifest.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
+[workspace.dependencies]
+# Only what the first waves need, pinned here so an item never adds a row but
+# for a real reason. A new external dependency is a plan amendment with
+# `exclusive: [Cargo.toml, Cargo.lock]`.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.145"
+thiserror = "2.0.17"
+toml = "0.9.8"
+toml_edit = "0.25.19"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+zeroize = { version = "1.8.2", features = ["derive"] }
+secrecy = "0.10.3"
+# Indexing (K3.3). `ignore` is ripgrep's walker and the only implementation of
+# gitignore semantics this tree will accept; `blake3` is the content hash that
+# lets an unchanged file be skipped; `notify` is the platform watcher and
+# `notify-debouncer-full` is the coalescer in front of it, so no item has to
+# write a polling loop.
+blake3 = "1.8.7"
+# Dependency documentation (K3.14). docs.rs serves rustdoc JSON as a zstd frame
+# (`content-type: application/zstd`), so the reader must decode before it parses
+# JSON; `zstd` is the codec the service uses, and its decompressor is the one
+# function this tree takes from it.
+zstd = "0.14.4"
+ignore = "0.4.34"
+notify = "8.2.2"
+notify-debouncer-full = "0.7.0"
+# The terminal input surface for the cell-grid TUI.
+crossterm = "0.29.0"
+# The approximate tier (K3.4). `tree-sitter` 0.25 is the last release whose
+# compatible ABI range (13..=15) covers every grammar below: the C++,
+# TypeScript, JSON and Luau grammars are generated at ABI 14 and the rest at 15.
+# A grammar tracks the tree-sitter ABI, not the tree-sitter version, so the
+# grammar pins are independent of this one - but they are pinned exactly
+# because a grammar bump changes every golden outline.
+tree-sitter = "0.25.10"
+tree-sitter-bash = "0.25.1"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-glsl = "0.2.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-luau = "1.2.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+# The precise tier (K3.5). `scip` is Sourcegraph's Rust binding for the SCIP
+# index format: the generated protobuf types, and the symbol-string parser that
+# `Descriptor` grammar lives in. K3.5 reads indexes through it rather than
+# parsing an indexer's text output, because a text format is a second schema
+# nobody versions. It pins `protobuf` to exactly 3.7.2, so that pin is restated
+# here with `=` rather than left to resolution: two `protobuf` versions in one
+# graph is a type mismatch that only shows up at a `Message` boundary.
+scip = "0.10.0"
+protobuf = "=3.7.2"
+# Process supervision (R2.1). `Child::kill` reaches the kernel process and
+# nothing it started: a `bash()` grandchild and a sandbox launcher are only
+# reachable through their process group, and `killpg` is the one call `std`
+# does not expose. `nix` wraps it in a safe function, so the workspace's
+# `unsafe_code = "forbid"` holds without a second exemption. The `fs` feature
+# carries `fcntl::Flock`, which is how the terminal client makes one stale
+# socket's removal a single starter's job (P1.8c).
+nix = { version = "0.31.4", features = ["signal", "process", "fs"] }
+# Search (R2.5). The three crates ripgrep is built from, so a cell gets the
+# regex dialect and the selection rules `rg` has without a process spawn:
+# `grep-matcher` is the matcher seam, `grep-regex` the regex implementation of
+# it, `grep-searcher` the line-oriented searcher with binary detection and the
+# sink interface. `ignore`, pinned above, is the walker they run over.
+grep-matcher = "0.1.9"
+grep-regex = "0.1.14"
+grep-searcher = "0.1.17"
+# Reading git (R2.6). `gix` is the pure-Rust implementation of git's object
+# model: `ai.git` reads through it so a read never needs a `git` process, a
+# pipe or a parsed text format. The default features carry the network client,
+# the blame machinery and the worktree-stream code, none of which a read of
+# this repository needs, so they are off: `basic` is diff, revision and index,
+# `status` adds the head-to-index-to-worktree comparison, and `sha1` is the hash
+# every existing repository uses. Writing stays on the `git` CLI, where the
+# commit hooks, the signing configuration and the index locking already live.
+gix = { version = "0.90.0", default-features = false, features = [
+  "basic",
+  "status",
+  "sha1",
+  "auto-chain-error",
+] }
+# AST search and rewrite (R2.5). 0.39.0 through 0.40.1 still declare
+# `tree-sitter ^0.25.4`; 0.40.2 is the release that moves to 0.26, and 0.51
+# moves to 0.27. A grammar compiled at one ABI cannot be handed to a parser
+# from another, so the pin is what lets a pattern search parse with the same
+# grammar the code graph parses with, instead of linking a second tree-sitter
+# and a second grammar set. 0.38.7 is the version `automata-tools` was built and
+# tested against, not the newest 0.25-compatible release - that is 0.40.1.
+ast-grep-core = "0.38.7"
+# HTTP (R2.7). `reqwest` is the client the item names, and two of its defaults
+# are wrong for this tree. The default TLS stack is `native-tls`, which is
+# openssl on this platform: a system dependency and a second TLS library, where
+# the item asks for rustls. The default also carries `charset` text decoding,
+# which a body bound for an artifact never needs. `rustls-tls-webpki-roots`
+# selects rustls with the bundled root store, so certificate verification is on
+# and there is no system trust configuration to get wrong; `blocking` is the
+# surface this tree can use, because nothing here runs an async runtime and
+# adding one would put a scheduler under every call.
+reqwest = { version = "0.12.28", default-features = false, features = [
+  "blocking",
+  "rustls-tls-webpki-roots",
+] }
+# URL parsing and relative-reference resolution (R2.7). A redirect's `Location`
+# is a reference, not a URL: `/latest/meta-data/` and `foo` both have to be
+# resolved against the current target before that target can be re-checked, and
+# RFC 3986 merging is not a thing to reimplement. `reqwest` already links this
+# crate, so this is the same parser rather than a second one.
+url = "2.5.8"

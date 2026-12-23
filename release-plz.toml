@@ -1,0 +1,9 @@
+# release-plz configuration: private dry-run only while the repository is private.
+# No registry publication is enabled until an explicit visibility decision.
+[workspace]
+allow_dirty = false
+pr_labels = ["release"]
+publish = false
+
+[changelog]
+format = "{{ version }} - {{ date }}"

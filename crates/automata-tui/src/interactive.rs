@@ -1,0 +1,7010 @@
+//! Interactive terminal event loop for the Automata TUI.
+
+use std::collections::BTreeMap;
+use std::io::{IsTerminal, Write};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use serde_json::{Value, json};
+
+use crate::custom::UiCatalogs;
+use crate::fault;
+use crate::tabs::Tab;
+use crate::{
+    BackendClient, BackendError, CellBuffer, HitMap, Keymap, ViewState, buffer_token_positions,
+    filtered_palette_for_view, render_snapshot_view_frame,
+};
+
+/// Run the interactive TUI until quit.
+///
+/// # Errors
+/// Returns an error when terminal event polling or rendering fails.
+#[allow(clippy::fn_params_excessive_bools)]
+pub fn run_interactive(
+    client: &BackendClient,
+    style: &mut String,
+    cols: &mut u16,
+    rows: &mut u16,
+    profile: automata_ui::ColourProfile,
+    keymap: &Keymap,
+    theme: &mut String,
+    catalogs: &mut UiCatalogs,
+    apply_default_style: bool,
+    apply_default_theme: bool,
+    transparent_background: bool,
+    copy_on_select: bool,
+    startup_warning: Option<String>,
+) -> Result<(), String> {
+    let mut previous: Option<CellBuffer> = None;
+    let mut generation: u64 = 1;
+    let mut view = ViewState::default();
+    view.render_generation = Some(generation);
+    view.transparent_background = transparent_background;
+    view.copy_on_select = copy_on_select;
+    view.error = startup_warning;
+    let mut history: Vec<String> = Vec::new();
+    let mut history_index: Option<usize> = None;
+    let mut quit = false;
+    let mut fault_dropped = false;
+    let mut last_state = client.state_tui().map_err(|error| error.to_string())?;
+    let mut last_revision = state_revision(&last_state);
+    let mut context_fetch_attempt: Option<Option<(u64, u64)>> = None;
+    let state_feed = automata_ui::net::StateFeed::start(client.clone());
+    let mut last_plugin_control: Option<Value> = None;
+    let mut kernel_popup_seen: Option<u64> = None;
+    sync_kernel_popup(&last_state, &mut view, &mut kernel_popup_seen);
+    let reduced_motion = std::env::var("AUTOMATA_REDUCED_MOTION")
+        .map(|value| !value.is_empty() && value != "0")
+        .unwrap_or(false);
+    let started = Instant::now();
+    let mut caret_reset = started;
+    let mut last_click: Option<(usize, usize, Instant)> = None;
+    let mut pointer: Option<(usize, usize)> = None;
+    let mut last_health_poll = Instant::now();
+    let mut clipboard_rx: Option<
+        std::sync::mpsc::Receiver<Result<crate::clipboard::ClipboardPaste, String>>,
+    > = None;
+    let mut click_count: u8 = 0;
+    let mut last_status = String::new();
+    let mut status_since = started;
+    sync_plugin_control(
+        &last_state,
+        catalogs,
+        &mut last_plugin_control,
+        &mut view,
+        style,
+        theme,
+        apply_default_style,
+        apply_default_theme,
+    );
+    view.style_spec = catalogs.resolve_style(style);
+    if view.theme_editor.is_none() && view.picker.as_deref() != Some("theme") {
+        view.theme_override = catalogs.themes.get(theme).ok().cloned();
+    }
+    view.plugin_hints = catalogs.plugin_hints.clone();
+    view.plugin_label = catalogs.plugin_label.clone();
+    view.control_styles = catalogs.control_styles.clone();
+    view.control_themes = catalogs.control_themes.clone();
+    let mut frame: Option<(CellBuffer, HitMap)> = None;
+    let mut dirty = true;
+    let mut marquee_anim: Option<(String, usize, Instant)> = None;
+    let mut editing_theme = view.theme_editor.is_some() || view.picker.as_deref() == Some("theme");
+    while !quit {
+        if view.style_spec.name != *style {
+            view.style_spec = catalogs.resolve_style(style);
+        }
+        let next_editing_theme =
+            view.theme_editor.is_some() || view.picker.as_deref() == Some("theme");
+        if next_editing_theme != editing_theme {
+            editing_theme = next_editing_theme;
+            generation = generation.wrapping_add(1);
+            view.render_generation = Some(generation);
+        }
+        let current_theme_name = theme.as_str();
+        if !next_editing_theme
+            && view
+                .theme_override
+                .as_ref()
+                .map(|current| current.name.as_str())
+                != Some(current_theme_name)
+        {
+            view.theme_override = catalogs.themes.get(theme).ok().cloned();
+        }
+        let width = usize::from(*cols);
+        let height = usize::from(*rows);
+        // Context messages are fetched lazily only once the Context tab asks
+        // for them; the lean polled state carries metadata only.
+        if view.tab == Tab::Context {
+            let current = state_revision(&last_state);
+            if context_fetch_attempt != Some(current) && context_rounds_missing(&last_state) {
+                if let Ok(changed) = fill_context_rounds(client, &mut last_state)
+                    && changed
+                {
+                    generation = generation.wrapping_add(1);
+                    view.render_generation = Some(generation);
+                    dirty = true;
+                }
+                context_fetch_attempt = Some(current);
+            }
+        } else if context_fetch_attempt.is_some() {
+            context_fetch_attempt = None;
+        }
+        if view.sync_active_session(active_session_id(&last_state).as_deref()) {
+            dirty = true;
+        }
+        if dirty || frame.is_none() {
+            let (buffer, regions) =
+                render_snapshot_view_frame(&last_state, width, height, style, theme, &view);
+            let mut stdout = std::io::stdout();
+            let blank = CellBuffer::new(width, height);
+            let previous_buffer = previous.as_ref().unwrap_or(&blank);
+            if previous.is_none() && !fault::active("skip-clear") {
+                let _ = stdout.write_all(b"\x1b[2J\x1b[H");
+            }
+            if !(previous.is_some() && fault::active("stale-frame")) {
+                let base_bg = if view.transparent_background {
+                    None
+                } else {
+                    view.theme_override
+                        .as_ref()
+                        .map(|theme| crate::buffer::Colour::hex(&theme.tokens.bg))
+                };
+                let paint = buffer.ansi_diff_profile(previous_buffer, profile, base_bg);
+                if !paint.is_empty() {
+                    let sync = !fault::active("no-sync-output");
+                    if sync {
+                        let _ = stdout.write_all(b"\x1b[?2026h");
+                    }
+                    let _ = stdout.write_all(paint.as_bytes());
+                    if sync {
+                        let _ = stdout.write_all(b"\x1b[?2026l");
+                    }
+                    if fault::active("newline-frame") {
+                        let _ = stdout.write_all(b"\n");
+                    }
+                    let _ = stdout.flush();
+                }
+                previous = Some(buffer.clone());
+            }
+            frame = Some((buffer, regions));
+            dirty = false;
+            // The regions under a stationary pointer can change because of a
+            // click (closing a tab, opening a modal), not just pointer motion.
+            // Re-hit-test the freshly rendered frame so the hovered region is
+            // never left stuck on the old frame.
+            if let Some((x, y)) = pointer {
+                let hovered = frame
+                    .as_ref()
+                    .and_then(|(_, regions)| regions.hit(x, y).map(str::to_owned));
+                if hovered != view.hovered {
+                    view.hovered = hovered;
+                    dirty = true;
+                }
+            }
+        }
+        let (buffer, regions) = frame.as_ref().expect("a frame is rendered before input");
+        let status_now = last_state
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("idle")
+            .to_owned();
+        if status_now != last_status {
+            last_status = status_now.clone();
+            status_since = Instant::now();
+        }
+        let streaming = status_now == "streaming" || status_now == "permission";
+        view.stream_elapsed = status_since.elapsed().as_secs();
+        let blink_active = !reduced_motion && !view.draft.is_empty();
+        let poll_ms = if !reduced_motion && streaming {
+            110
+        } else if blink_active {
+            520
+        } else {
+            120
+        };
+        let mut reset_caret = false;
+        let mut handled = false;
+        let mut burst = 0usize;
+        loop {
+            let timeout = if burst == 0 && !dirty {
+                Duration::from_millis(poll_ms)
+            } else {
+                Duration::ZERO
+            };
+            if !event::poll(timeout).map_err(|error| error.to_string())? {
+                break;
+            }
+            handled = true;
+            burst += 1;
+            let event = event::read().map_err(|error| error.to_string())?;
+            // Notices are transient feedback; any new input supersedes the
+            // previous one so a copy error or pause hint never hides footer
+            // hints and the scroll indicator forever.
+            if matches!(event, Event::Key(_) | Event::Mouse(_) | Event::Paste(_)) {
+                view.notice = None;
+            }
+            match event {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    reset_caret = true;
+                    let dropped = fault::active("drop-key") && !fault_dropped;
+                    fault_dropped = true;
+                    if !dropped {
+                        handle_key(
+                            client,
+                            key,
+                            &last_state,
+                            width,
+                            height,
+                            buffer,
+                            style,
+                            theme,
+                            keymap,
+                            &mut view,
+                            &mut history,
+                            &mut history_index,
+                            &mut quit,
+                            catalogs,
+                            &mut clipboard_rx,
+                        );
+                    }
+                }
+                Event::Paste(text) => {
+                    reset_caret = true;
+                    if let Some(picker) = view.picker.clone() {
+                        if picker == "model" {
+                            view.picker_query.push_str(&text);
+                            view.picker_selected = 0;
+                            refresh_picker_items(
+                                &picker,
+                                &last_state,
+                                style,
+                                theme,
+                                &mut view,
+                                catalogs,
+                            );
+                        }
+                    } else {
+                        match view.modal.as_deref() {
+                            None => {
+                                let clean = crate::clipboard::sanitize_pasted(&text);
+                                if let Some(mention) = crate::clipboard::file_mention(&clean) {
+                                    insert_text(&mut view.draft, &mut view.cursor, &mention);
+                                    view.notice =
+                                        Some(format!("Attached file mention {}", mention.trim()));
+                                } else {
+                                    insert_text(&mut view.draft, &mut view.cursor, &clean);
+                                }
+                            }
+                            Some("search") => view.search_query.push_str(&text),
+                            Some("rename") => view.rename_draft.push_str(&text),
+                            Some("palette") => {
+                                view.palette_query.push_str(&text);
+                                view.palette_selected = 0;
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                Event::Mouse(mouse) => {
+                    pointer = Some((usize::from(mouse.column), usize::from(mouse.row)));
+                    match mouse.kind {
+                        MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+                            if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
+                                && let Some(selection) = view.selection.as_mut()
+                            {
+                                let point = crate::render::TextPoint {
+                                    x: usize::from(mouse.column),
+                                    y: usize::from(mouse.row),
+                                };
+                                selection.focus = view
+                                    .selection_clip
+                                    .get()
+                                    .map_or(point, |clip| clip.clamp(point));
+                            }
+                            let hovered = regions
+                                .hit(usize::from(mouse.column), usize::from(mouse.row))
+                                .map(str::to_owned);
+                            if hovered != view.hovered {
+                                view.hovered = hovered;
+                            }
+                        }
+                        MouseEventKind::ScrollUp => {
+                            if view.modal.is_none()
+                                && view.picker.is_none()
+                                && view.theme_editor.is_none()
+                            {
+                                let resolved = resolved_theme(&view, theme, catalogs);
+                                handle_wheel(
+                                    &last_state,
+                                    &mut view,
+                                    true,
+                                    mouse.modifiers,
+                                    width,
+                                    height,
+                                    &resolved,
+                                );
+                            }
+                        }
+                        MouseEventKind::ScrollDown => {
+                            if view.modal.is_none()
+                                && view.picker.is_none()
+                                && view.theme_editor.is_none()
+                            {
+                                let resolved = resolved_theme(&view, theme, catalogs);
+                                handle_wheel(
+                                    &last_state,
+                                    &mut view,
+                                    false,
+                                    mouse.modifiers,
+                                    width,
+                                    height,
+                                    &resolved,
+                                );
+                            }
+                        }
+                        MouseEventKind::Down(MouseButton::Middle) => {
+                            if view.modal.is_none()
+                                && view.picker.is_none()
+                                && view.theme_editor.is_none()
+                                && let Some(region) =
+                                    regions.hit(usize::from(mouse.column), usize::from(mouse.row))
+                            {
+                                if let Some(id) = region.strip_prefix("session-close:") {
+                                    close_session_tab(
+                                        client,
+                                        &last_state,
+                                        &mut view,
+                                        id.to_owned(),
+                                    );
+                                } else if let Some(id) = region.strip_prefix("session:")
+                                    && id != "new"
+                                {
+                                    close_session_tab(
+                                        client,
+                                        &last_state,
+                                        &mut view,
+                                        id.to_owned(),
+                                    );
+                                }
+                            }
+                        }
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            let hit_id = regions
+                                .hit(usize::from(mouse.column), usize::from(mouse.row))
+                                .map(str::to_owned);
+                            let message_region = hit_id
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with("message:"));
+                            if view.modal.is_none()
+                                && view.picker.is_none()
+                                && view.theme_editor.is_none()
+                                && (hit_id.is_none() || message_region)
+                            {
+                                let column = usize::from(mouse.column);
+                                let row = usize::from(mouse.row);
+                                let now = Instant::now();
+                                let repeated = last_click.is_some_and(|(last_x, last_y, at)| {
+                                    last_x == column
+                                        && last_y == row
+                                        && now.duration_since(at) <= Duration::from_millis(450)
+                                });
+                                click_count = if repeated { (click_count % 3) + 1 } else { 1 };
+                                last_click = Some((column, row, now));
+                                let raw_point = crate::render::TextPoint { x: column, y: row };
+                                let clip = view.selection_clip.get();
+                                let inside = clip.is_none_or(|clip| clip.contains(raw_point));
+                                if inside {
+                                    let point =
+                                        clip.map_or(raw_point, |clip| clip.clamp(raw_point));
+                                    if mouse.modifiers.contains(KeyModifiers::SHIFT)
+                                        && let Some(selection) = view.selection.as_mut()
+                                    {
+                                        selection.focus = point;
+                                    } else if click_count == 2 {
+                                        let (anchor, focus) = select_word_at(buffer, point);
+                                        view.selection = Some(crate::render::TextSelection {
+                                            anchor: clip.map_or(anchor, |clip| clip.clamp(anchor)),
+                                            focus: clip.map_or(focus, |clip| clip.clamp(focus)),
+                                        });
+                                    } else if click_count == 3 {
+                                        let (anchor, focus) = select_block_at(buffer, point);
+                                        view.selection = Some(crate::render::TextSelection {
+                                            anchor: clip.map_or(anchor, |clip| clip.clamp(anchor)),
+                                            focus: clip.map_or(focus, |clip| clip.clamp(focus)),
+                                        });
+                                    } else {
+                                        view.selection = Some(crate::render::TextSelection {
+                                            anchor: point,
+                                            focus: point,
+                                        });
+                                    }
+                                    view.suspend_auto_follow_for_selection();
+                                } else {
+                                    view.selection = None;
+                                }
+                            }
+                            view.pressed = if message_region { hit_id } else { None };
+                            if !message_region {
+                                handle_click(
+                                    client,
+                                    usize::from(mouse.column),
+                                    usize::from(mouse.row),
+                                    &last_state,
+                                    width,
+                                    height,
+                                    buffer,
+                                    regions,
+                                    style,
+                                    theme,
+                                    keymap,
+                                    &mut view,
+                                    &mut history,
+                                    catalogs,
+                                );
+                                view.pressed = None;
+                            }
+                        }
+                        MouseEventKind::Up(MouseButton::Left) => {
+                            let pressed = view.pressed.take();
+                            if let Some(selection) = view.selection {
+                                if selection.anchor == selection.focus {
+                                    // A plain click is not a selection. A plain
+                                    // click on a message opens its action modal;
+                                    // dragging over the same rows still selects
+                                    // and copies Markdown text instead.
+                                    view.selection = None;
+                                    if let Some(id) = pressed
+                                        && let Some(index) = id.strip_prefix("message:")
+                                        && let Ok(index) = index.parse::<usize>()
+                                    {
+                                        view.message_actions_index = Some(index);
+                                        view.message_actions_selected = 0;
+                                        view.modal = Some(String::from("message_actions"));
+                                    }
+                                } else if view.copy_on_select {
+                                    copy_selection(buffer, selection, &mut view);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Resize(cols_now, rows_now) => {
+                    if !fault::active("stale-resize") {
+                        *cols = cols_now;
+                        *rows = rows_now;
+                        previous = None;
+                        dirty = true;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            if burst >= 1024 {
+                break;
+            }
+        }
+        if reset_caret {
+            caret_reset = Instant::now();
+        }
+        if handled {
+            dirty = true;
+        }
+        // Re-evaluate hover against the current frame even when the pointer did
+        // not move: closing a tab or opening a modal moves the regions under a
+        // stationary cursor, and a stale hover id would keep the tab close
+        // button (and its highlight) stuck until the next mouse move.
+        if let Some((x, y)) = pointer
+            && let Some((_, regions)) = frame.as_ref()
+        {
+            let hovered = regions.hit(x, y).map(str::to_owned);
+            if hovered != view.hovered {
+                view.hovered = hovered;
+                dirty = true;
+            }
+        }
+        let blink_active_now = !reduced_motion && !view.draft.is_empty();
+        let streaming_now = matches!(status_of(&last_state), "streaming" | "permission");
+        if !reduced_motion && !handled && (streaming_now || blink_active_now) {
+            dirty = true;
+        }
+        let old_caret = view.caret_on;
+        let old_spinner = view.spinner_frame;
+        if reduced_motion {
+            view.caret_on = true;
+            view.spinner_frame = 0;
+        } else {
+            view.caret_on = if !blink_active_now {
+                true
+            } else {
+                (caret_reset.elapsed().as_millis() / 530) % 2 == 0
+            };
+            view.spinner_frame = if streaming_now {
+                ((Instant::now().duration_since(started).as_millis() / 110) as usize) % 10
+            } else {
+                0
+            };
+        }
+        if view.caret_on != old_caret || view.spinner_frame != old_spinner {
+            dirty = true;
+        }
+        if let Some((target, cycle)) =
+            crate::render::session_tab_marquee_target(&last_state, &view, width)
+        {
+            let tick = if reduced_motion {
+                0
+            } else {
+                match &marquee_anim {
+                    Some((previous, previous_cycle, since))
+                        if previous == &target && *previous_cycle == cycle =>
+                    {
+                        ((since.elapsed().as_millis() / 80) as usize) % cycle.max(1)
+                    }
+                    _ => {
+                        marquee_anim = Some((target, cycle, Instant::now()));
+                        0
+                    }
+                }
+            };
+            if tick != view.marquee_tick {
+                view.marquee_tick = tick;
+                dirty = true;
+            }
+        } else {
+            marquee_anim = None;
+            if view.marquee_tick != 0 {
+                view.marquee_tick = 0;
+                dirty = true;
+            }
+        }
+        if let Some(receiver) = clipboard_rx.take() {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    apply_clipboard_paste(client, result, &mut view);
+                    dirty = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => clipboard_rx = Some(receiver),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    view.notice = Some(String::from("Clipboard read failed"));
+                    dirty = true;
+                }
+            }
+        }
+        let feed_changed = state_feed.latest().is_some_and(|state| {
+            match (state_revision(&state), last_revision) {
+                (Some(next), Some(previous)) => next != previous,
+                _ => state != last_state,
+            }
+        });
+        // The event feed already reports every committed revision. Probe the
+        // cheap health endpoint only as a fallback and at a bounded cadence:
+        // a synchronous HTTP request on every animation frame made scrolling
+        // stutter while a long REPL cell kept the spinner live.
+        let health_interval = if streaming {
+            Duration::from_millis(750)
+        } else {
+            Duration::from_millis(1500)
+        };
+        let observed = if !feed_changed && last_health_poll.elapsed() >= health_interval {
+            last_health_poll = Instant::now();
+            client.health().ok().as_ref().and_then(health_revision)
+        } else {
+            None
+        };
+        let should_fetch = feed_changed
+            || match (observed, last_revision) {
+                (Some(observed), Some(known)) => observed != known,
+                _ => false,
+            };
+        if should_fetch {
+            match client.state_tui() {
+                Ok(mut state) => {
+                    let mut carried = take_context_messages(&mut last_state);
+                    merge_context_messages(&mut state, &mut carried);
+                    let next_revision = state_revision(&state);
+                    let changed = match (next_revision, last_revision) {
+                        (Some(next), Some(previous)) => next != previous,
+                        _ => state != last_state,
+                    };
+                    last_state = state;
+                    last_revision = next_revision;
+                    let mut frame_changed = changed;
+                    if changed {
+                        sync_kernel_popup(&last_state, &mut view, &mut kernel_popup_seen);
+                    }
+                    let old_control = last_plugin_control.clone();
+                    sync_plugin_control(
+                        &last_state,
+                        catalogs,
+                        &mut last_plugin_control,
+                        &mut view,
+                        style,
+                        theme,
+                        apply_default_style,
+                        apply_default_theme,
+                    );
+                    if last_plugin_control != old_control {
+                        view.plugin_hints = catalogs.plugin_hints.clone();
+                        view.plugin_label = catalogs.plugin_label.clone();
+                        view.control_styles = catalogs.control_styles.clone();
+                        view.control_themes = catalogs.control_themes.clone();
+                        frame_changed = true;
+                    }
+                    if frame_changed {
+                        generation = generation.wrapping_add(1);
+                        view.render_generation = Some(generation);
+                        dirty = true;
+                    }
+                }
+                Err(error) => {
+                    if view.error.is_none() {
+                        view.error = Some(error.to_string());
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if let Some(text) = take_ready_send_now(&mut view, status_of(&last_state)) {
+            if report_action(client, submit_action(&text, false), &mut view) {
+                view.notice = Some(String::from("Sent after stopping the active run"));
+                view.jump_to_current();
+            } else {
+                view.draft = text;
+                view.cursor = view.draft.chars().count();
+            }
+            dirty = true;
+        }
+    }
+    Ok(())
+}
+
+fn state_revision(state: &Value) -> Option<(u64, u64)> {
+    let epoch = state.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+    let revision = state.get("revision").and_then(Value::as_u64)?;
+    Some((epoch, revision))
+}
+
+fn health_revision(health: &Value) -> Option<(u64, u64)> {
+    let epoch = health.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+    let revision = health.get("revision").and_then(Value::as_u64)?;
+    Some((epoch, revision))
+}
+
+fn context_round_key(round: &Value) -> Option<(u64, u64)> {
+    Some((
+        round.get("turn").and_then(Value::as_u64)?,
+        round.get("round").and_then(Value::as_u64)?,
+    ))
+}
+
+fn take_context_messages(state: &mut Value) -> BTreeMap<(u64, u64), Vec<Value>> {
+    let mut messages = BTreeMap::new();
+    let Some(rounds) = state
+        .get_mut("context")
+        .and_then(|context| context.get_mut("rounds"))
+        .and_then(Value::as_array_mut)
+    else {
+        return messages;
+    };
+    for round in rounds {
+        let Some(key) = context_round_key(round) else {
+            continue;
+        };
+        let Some(fields) = round.as_object_mut() else {
+            continue;
+        };
+        if let Some(Value::Array(items)) = fields.remove("messages") {
+            messages.insert(key, items);
+        }
+    }
+    messages
+}
+
+fn merge_context_messages(state: &mut Value, carried: &mut BTreeMap<(u64, u64), Vec<Value>>) {
+    let Some(rounds) = state
+        .get_mut("context")
+        .and_then(|context| context.get_mut("rounds"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for round in rounds {
+        if let Some(key) = context_round_key(round) {
+            if round.get("messages").is_some() {
+                carried.remove(&key);
+                continue;
+            }
+            if let Some(messages) = carried.remove(&key) {
+                round["messages"] = Value::Array(messages);
+            }
+        }
+    }
+}
+
+fn context_rounds_missing(state: &Value) -> bool {
+    state
+        .get("context")
+        .and_then(|context| context.get("rounds"))
+        .and_then(Value::as_array)
+        .is_some_and(|rounds| {
+            rounds
+                .iter()
+                .any(|round| context_round_key(round).is_some() && round.get("messages").is_none())
+        })
+}
+
+fn install_context_messages(state: &mut Value, rounds: Vec<Value>) -> bool {
+    let Some(targets) = state
+        .get_mut("context")
+        .and_then(|context| context.get_mut("rounds"))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut sources: BTreeMap<(u64, u64), Value> = rounds
+        .into_iter()
+        .filter_map(|mut round| {
+            let key = context_round_key(&round)?;
+            let messages = round.as_object_mut()?.remove("messages")?;
+            Some((key, messages))
+        })
+        .collect();
+    let mut changed = false;
+    for target in targets {
+        let Some(key) = context_round_key(target) else {
+            continue;
+        };
+        if target.get("messages").is_some() {
+            continue;
+        }
+        if let Some(messages) = sources.remove(&key) {
+            target["messages"] = messages;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn fill_context_rounds(client: &BackendClient, state: &mut Value) -> Result<bool, BackendError> {
+    let missing: Vec<(u64, u64)> = state
+        .get("context")
+        .and_then(|context| context.get("rounds"))
+        .and_then(Value::as_array)
+        .map(|rounds| {
+            rounds
+                .iter()
+                .filter(|round| {
+                    context_round_key(round).is_some() && round.get("messages").is_none()
+                })
+                .filter_map(context_round_key)
+                .collect()
+        })
+        .unwrap_or_default();
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    let rounds = if missing.len() == 1 {
+        let (turn, round) = missing[0];
+        let answer = client.context_round(turn, round)?;
+        answer.get("round").cloned().into_iter().collect()
+    } else {
+        client
+            .context_rounds()?
+            .get("rounds")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    Ok(install_context_messages(state, rounds))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_key(
+    client: &BackendClient,
+    key: KeyEvent,
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    buffer: &CellBuffer,
+    style: &mut String,
+    theme: &mut String,
+    keymap: &Keymap,
+    view: &mut ViewState,
+    history: &mut Vec<String>,
+    history_index: &mut Option<usize>,
+    quit: &mut bool,
+    catalogs: &mut UiCatalogs,
+    clipboard_rx: &mut Option<
+        std::sync::mpsc::Receiver<Result<crate::clipboard::ClipboardPaste, String>>,
+    >,
+) {
+    use crate::input::SemanticAction;
+    let semantic = crate::input::classify(keymap, key.code, key.modifiers);
+    if semantic == Some(SemanticAction::Copy) {
+        if let Some(selection) = view.selection {
+            copy_selection(buffer, selection, view);
+        } else {
+            view.notice = Some(String::from("Select text to copy"));
+        }
+        return;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+        && let Some(selection) = view.selection
+    {
+        copy_selection(buffer, selection, view);
+        return;
+    }
+    if keymap.quit.matches(key.code, key.modifiers) {
+        *quit = true;
+        return;
+    }
+    if semantic == Some(SemanticAction::PasteText) {
+        paste_plain_into_draft(view);
+        return;
+    }
+    if semantic == Some(SemanticAction::Paste) {
+        if clipboard_rx.is_some() {
+            view.notice = Some(String::from("Clipboard read already in progress"));
+        } else {
+            *clipboard_rx = Some(crate::clipboard::read_paste_async());
+            view.notice = Some(String::from("Reading clipboard..."));
+        }
+        return;
+    }
+    if keymap.cancel.matches(key.code, key.modifiers) && view.selection.is_some() {
+        view.selection = None;
+        return;
+    }
+    if view.kernel_popup.is_some() {
+        if keymap.cancel.matches(key.code, key.modifiers)
+            || key.code == KeyCode::Enter
+            || key.code == KeyCode::Esc
+        {
+            view.kernel_popup = None;
+            view.kernel_popup_title = None;
+        }
+        return;
+    }
+    if view.picker.is_some() {
+        handle_picker_key(client, key, snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if view.theme_editor.is_some() {
+        handle_theme_editor_key(key, style, theme, view, catalogs);
+        return;
+    }
+    if view.modal.is_some() {
+        handle_modal_key(client, key, snapshot, style, theme, keymap, view, catalogs);
+        return;
+    }
+    if let Some(tab) = tab_shortcut(keymap, key, view) {
+        view.switch_tab(tab);
+        return;
+    }
+    if let Some(action) = semantic
+        && (view.selection.is_some() || view.draft.is_empty())
+        && extend_selection_with_action(buffer, action, view)
+    {
+        return;
+    }
+    if key.modifiers.contains(KeyModifiers::SHIFT)
+        && (view.selection.is_some() || view.draft.is_empty())
+        && extend_selection_with_key(buffer, key.code, key.modifiers, view)
+    {
+        return;
+    }
+    if view.selection.is_some()
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
+        && matches!(
+            key.code,
+            KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+        )
+    {
+        view.selection = None;
+    }
+    if keymap.cancel.matches(key.code, key.modifiers) {
+        if view.error.is_some() {
+            view.error = None;
+        } else if view.search.is_some() {
+            view.search = None;
+            view.search_selected = 0;
+            view.scroll = 0;
+        } else if view.tab != Tab::Conversation {
+            view.switch_tab(Tab::Conversation);
+        } else if matches!(status_of(snapshot), "streaming" | "permission") {
+            if !fault::active("swallow-cancel") {
+                report_action(client, json!({"type": "cancel"}), view);
+            }
+        }
+        return;
+    }
+    // Direct alt shortcuts are checked before printable insertion.
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        match key.code {
+            KeyCode::Char('n') => {
+                cycle_search(
+                    buffer,
+                    view,
+                    key.modifiers.contains(KeyModifiers::SHIFT),
+                    false,
+                );
+                return;
+            }
+            KeyCode::Char('N') => {
+                cycle_search(buffer, view, true, false);
+                return;
+            }
+            _ => {}
+        }
+    }
+    if keymap.palette.matches(key.code, key.modifiers) {
+        view.modal = Some(String::from("palette"));
+        view.palette_query.clear();
+        view.palette_selected = 0;
+        return;
+    }
+    if keymap.help.matches(key.code, key.modifiers) {
+        view.modal = Some(String::from("help"));
+        return;
+    }
+    if keymap.artifact.matches(key.code, key.modifiers) {
+        view.modal = Some(String::from("artifact"));
+        return;
+    }
+    if keymap.permission.matches(key.code, key.modifiers) {
+        view.modal = Some(String::from("permission"));
+        return;
+    }
+    if keymap.plugin_control.matches(key.code, key.modifiers) {
+        view.modal = Some(String::from("plugin_control"));
+        return;
+    }
+    if keymap.approve.matches(key.code, key.modifiers) {
+        decide_permission(client, snapshot, "approve", view);
+        return;
+    }
+    if keymap.deny.matches(key.code, key.modifiers) {
+        decide_permission(client, snapshot, "deny", view);
+        return;
+    }
+    if keymap.search.matches(key.code, key.modifiers) {
+        if view.tab == Tab::Conversation || view.tab == Tab::DebugRaw {
+            view.search_query = view.search.clone().unwrap_or_default();
+            view.modal = Some(String::from("search"));
+        }
+        return;
+    }
+    if semantic == Some(SemanticAction::JumpCurrent) {
+        view.jump_to_current();
+        return;
+    }
+    if semantic == Some(SemanticAction::Queue) {
+        toggle_queue_mode(view);
+        return;
+    }
+    if semantic == Some(SemanticAction::Rewind) {
+        open_rewind_modal(client, view, false, false);
+        return;
+    }
+    if semantic == Some(SemanticAction::UndoRewind) {
+        if report_action(client, json!({"type": "rewind_undo"}), view) {
+            finish_rewind_view(view, false, 0);
+            view.notice = Some(String::from(
+                "Conversation rewind undone; files and kernel state are unchanged",
+            ));
+        }
+        return;
+    }
+    if keymap.new_session.matches(key.code, key.modifiers) {
+        let action = if fault::active("wrong-action") {
+            json!({"type": "cancel"})
+        } else {
+            json!({"type": "new_session"})
+        };
+        if report_action(client, action, view) {
+            view.draft.clear();
+            view.cursor = 0;
+            view.search = None;
+            view.search_selected = 0;
+            view.expanded_shows.clear();
+        }
+        return;
+    }
+    if keymap.next_session.matches(key.code, key.modifiers) {
+        switch_session(client, snapshot, 1, view);
+        return;
+    }
+    if keymap.prev_session.matches(key.code, key.modifiers) {
+        switch_session(client, snapshot, -1, view);
+        return;
+    }
+    if keymap.toggle_sidebar.matches(key.code, key.modifiers) {
+        view.sidebar_visible = !view.sidebar_visible;
+        return;
+    }
+    if keymap.style_cycle.matches(key.code, key.modifiers) {
+        cycle_style(client, style, theme, catalogs, view);
+        return;
+    }
+    if keymap.theme_picker.matches(key.code, key.modifiers) {
+        open_picker("theme", snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if keymap.effort_picker.matches(key.code, key.modifiers) {
+        open_picker("effort", snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if keymap.model_picker.matches(key.code, key.modifiers) {
+        open_picker("model", snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if keymap.model_cycle.matches(key.code, key.modifiers) {
+        cycle_model(client, snapshot, view);
+        return;
+    }
+    if keymap.agent_cycle.matches(key.code, key.modifiers) {
+        cycle_agent(client, snapshot, view);
+        return;
+    }
+    if keymap.rename_session.matches(key.code, key.modifiers)
+        || (key.code == KeyCode::Char('r')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT))
+    {
+        open_rename_modal(snapshot, view);
+        return;
+    }
+    if keymap.delete_session.matches(key.code, key.modifiers) {
+        view.modal = Some(String::from("confirm_delete"));
+        return;
+    }
+    if keymap.close_tab.matches(key.code, key.modifiers) {
+        if let Some(id) = active_session_id(snapshot) {
+            close_session_tab(client, snapshot, view, id);
+        }
+        return;
+    }
+    if !keymap.builtin_matches(key.code, key.modifiers)
+        && let Some(action_id) = match_plugin_key(snapshot, keymap, key, view)
+    {
+        invoke_plugin_action(client, &action_id, snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if view.tab != Tab::Conversation {
+        let area = crate::render::content_area(&view.style_spec, view, width, height);
+        let resolved = resolved_theme(&view, theme, catalogs);
+        handle_tab_key(client, key, snapshot, view, area, &resolved);
+        return;
+    }
+    if semantic == Some(SemanticAction::SendNow) {
+        if begin_send_now(client, snapshot, view) {
+            let trimmed = view.draft.trim().to_owned();
+            if !trimmed.is_empty() {
+                history.push(trimmed);
+                *history_index = None;
+            }
+        }
+        return;
+    }
+    if key.code == KeyCode::Enter
+        && (key.modifiers.contains(KeyModifiers::ALT)
+            || key.modifiers.contains(KeyModifiers::SHIFT))
+    {
+        insert_text(&mut view.draft, &mut view.cursor, "\n");
+        *history_index = None;
+        return;
+    }
+    if keymap.submit.matches(key.code, key.modifiers) {
+        submit(client, view, history, history_index);
+        return;
+    }
+    if let Some(action) = semantic {
+        match action {
+            SemanticAction::MoveCharLeft => {
+                view.cursor = grapheme_cursor_left(&view.draft, view.cursor);
+            }
+            SemanticAction::MoveCharRight => {
+                view.cursor = grapheme_cursor_right(&view.draft, view.cursor);
+            }
+            SemanticAction::MoveWordLeft => {
+                view.cursor = word_left(&view.draft, view.cursor);
+            }
+            SemanticAction::MoveWordRight => {
+                view.cursor = word_right(&view.draft, view.cursor);
+            }
+            SemanticAction::MoveLineStart => {
+                if view.draft.is_empty() {
+                    if view.tab == Tab::Conversation {
+                        view.scroll_conversation(-100_000);
+                    } else {
+                        view.scroll = 1000;
+                    }
+                } else {
+                    view.cursor = line_start_index(&view.draft, view.cursor);
+                }
+            }
+            SemanticAction::MoveLineEnd => {
+                if view.draft.is_empty() {
+                    if view.tab == Tab::Conversation {
+                        view.jump_to_current();
+                    } else {
+                        view.scroll = 0;
+                    }
+                } else {
+                    view.cursor = line_end_index(&view.draft, view.cursor);
+                }
+            }
+            SemanticAction::MoveDocumentStart => view.cursor = 0,
+            SemanticAction::MoveDocumentEnd => {
+                view.cursor = view.draft.chars().count();
+            }
+            SemanticAction::DeleteCharBack => backspace(&mut view.draft, &mut view.cursor),
+            SemanticAction::DeleteCharForward => delete_at(&mut view.draft, &mut view.cursor),
+            SemanticAction::DeleteWordBack => delete_word(&mut view.draft, &mut view.cursor),
+            SemanticAction::DeleteWordForward => {
+                delete_word_forward(&mut view.draft, &mut view.cursor);
+            }
+            _ => {}
+        }
+        if matches!(
+            action,
+            SemanticAction::MoveCharLeft
+                | SemanticAction::MoveCharRight
+                | SemanticAction::MoveWordLeft
+                | SemanticAction::MoveWordRight
+                | SemanticAction::MoveLineStart
+                | SemanticAction::MoveLineEnd
+                | SemanticAction::MoveDocumentStart
+                | SemanticAction::MoveDocumentEnd
+                | SemanticAction::DeleteCharBack
+                | SemanticAction::DeleteCharForward
+                | SemanticAction::DeleteWordBack
+                | SemanticAction::DeleteWordForward
+        ) {
+            return;
+        }
+    }
+    match key.code {
+        KeyCode::Up => {
+            if view.draft.contains('\n') && move_cursor_vertical(&view.draft, &mut view.cursor, -1)
+            {
+                *history_index = None;
+            } else {
+                history_previous(view, history, history_index);
+            }
+        }
+        KeyCode::Down => {
+            if view.draft.contains('\n') && move_cursor_vertical(&view.draft, &mut view.cursor, 1) {
+                *history_index = None;
+            } else {
+                history_next(view, history, history_index);
+            }
+        }
+        KeyCode::PageUp => {
+            if view.tab == Tab::Conversation {
+                view.scroll_conversation(-8);
+            } else {
+                view.scroll = view.scroll.saturating_add(8);
+            }
+        }
+        KeyCode::PageDown => {
+            if view.tab == Tab::Conversation {
+                view.scroll_conversation(8);
+            } else {
+                view.scroll = view.scroll.saturating_sub(8);
+            }
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            view.draft.clear();
+            view.cursor = 0;
+            *history_index = None;
+        }
+        KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            insert_text(&mut view.draft, &mut view.cursor, "\n");
+            *history_index = None;
+        }
+        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => view.cursor = 0,
+        KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            view.cursor = view.draft.chars().count();
+        }
+        KeyCode::Char(ch)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            if !ch.is_control() {
+                insert_text(&mut view.draft, &mut view.cursor, &ch.to_string());
+                *history_index = None;
+            }
+        }
+        _ => {
+            let _ = (width, height, buffer, keymap);
+        }
+    }
+}
+
+fn tab_shortcut(keymap: &Keymap, key: KeyEvent, view: &ViewState) -> Option<Tab> {
+    let bindings = [
+        (&keymap.tab_1, Tab::Conversation),
+        (&keymap.tab_2, Tab::Repl),
+        (&keymap.tab_3, Tab::Context),
+        (&keymap.tab_4, Tab::Instructions),
+        (&keymap.tab_5, Tab::Symbols),
+        (&keymap.tab_6, Tab::Subagents),
+        (&keymap.tab_7, Tab::DebugRaw),
+    ];
+    for (binding, tab) in bindings {
+        if binding.matches(key.code, key.modifiers) {
+            if fault::active("wrong-tab") && tab == Tab::Repl {
+                return Some(Tab::Context);
+            }
+            return Some(tab);
+        }
+    }
+    if keymap.next_tab.matches(key.code, key.modifiers) {
+        return Some(view.tab.next());
+    }
+    if keymap.prev_tab.matches(key.code, key.modifiers) {
+        return Some(view.tab.previous());
+    }
+    None
+}
+
+fn array_len(snapshot: &Value, key: &str) -> usize {
+    snapshot
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+fn repl_cells(snapshot: &Value) -> Vec<Value> {
+    if let Some(cells) = snapshot
+        .get("repl")
+        .and_then(|repl| repl.get("cells"))
+        .and_then(Value::as_array)
+    {
+        return cells.clone();
+    }
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("cell"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn move_selection(selected: &mut usize, len: usize, delta: isize) {
+    if len == 0 {
+        *selected = 0;
+        return;
+    }
+    let max = len - 1;
+    let current = (*selected).min(max) as isize;
+    *selected = (current + delta).clamp(0, max as isize) as usize;
+}
+
+fn handle_tab_key(
+    client: &BackendClient,
+    key: KeyEvent,
+    snapshot: &Value,
+    view: &mut ViewState,
+    area: crate::paint::Rect,
+    theme: &automata_ui::Theme,
+) {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    let page = area.h.saturating_sub(6).max(3);
+    match view.tab {
+        Tab::Conversation => {}
+        Tab::Repl => {
+            let len = crate::views::repl_cells_len(snapshot);
+            match key.code {
+                KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {
+                    move_selection(&mut view.repl_selected, len, -1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Down | KeyCode::Char(']') if plain || key.code == KeyCode::Down => {
+                    move_selection(&mut view.repl_selected, len, 1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::PageUp => {
+                    view.scroll = view.scroll.saturating_sub(page);
+                }
+                KeyCode::PageDown => {
+                    let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
+                    view.scroll = view.scroll.saturating_add(page).min(limit);
+                }
+                KeyCode::Home => {
+                    view.repl_selected = 0;
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::End => {
+                    view.repl_selected = len.saturating_sub(1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Enter => {
+                    view.repl_raw = !view.repl_raw;
+                    view.scroll = 0;
+                }
+                KeyCode::Char('t') if plain => {
+                    view.repl_raw = !view.repl_raw;
+                    view.scroll = 0;
+                }
+                KeyCode::Char('o') if plain => {
+                    let cells = repl_cells(snapshot);
+                    if let Some(cell) =
+                        cells.get(view.repl_selected.min(cells.len().saturating_sub(1)))
+                    {
+                        let n = cell.get("n").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        if !view.repl_expanded.remove(&n) {
+                            view.repl_expanded.insert(n);
+                        }
+                    }
+                }
+                KeyCode::Char('r') if plain => {
+                    let cells = repl_cells(snapshot);
+                    if let Some(cell) =
+                        cells.get(view.repl_selected.min(cells.len().saturating_sub(1)))
+                    {
+                        let n = cell.get("n").and_then(Value::as_u64).unwrap_or(0);
+                        report_action(client, json!({"type": "rerun", "cell": n}), view);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Tab::Context => {
+            let len = snapshot
+                .get("context")
+                .and_then(|context| context.get("rounds"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            match key.code {
+                KeyCode::Up => {
+                    move_selection(&mut view.context_selected, len, -1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Down => {
+                    move_selection(&mut view.context_selected, len, 1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::PageUp => {
+                    view.scroll = view.scroll.saturating_sub(page);
+                }
+                KeyCode::PageDown => {
+                    let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
+                    view.scroll = view.scroll.saturating_add(page).min(limit);
+                }
+                KeyCode::Home => {
+                    view.context_selected = 0;
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::End => {
+                    view.context_selected = len.saturating_sub(1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                _ => {}
+            }
+        }
+        Tab::Instructions => {
+            let len = array_len(snapshot, "instructions");
+            match key.code {
+                KeyCode::Up => move_selection(&mut view.instructions_selected, len, -1),
+                KeyCode::Down => move_selection(&mut view.instructions_selected, len, 1),
+                KeyCode::PageUp => move_selection(&mut view.instructions_selected, len, -4),
+                KeyCode::PageDown => move_selection(&mut view.instructions_selected, len, 4),
+                KeyCode::Home => view.instructions_selected = 0,
+                KeyCode::End => view.instructions_selected = len.saturating_sub(1),
+                _ => {}
+            }
+        }
+        Tab::Symbols => {
+            let len = array_len(snapshot, "symbols");
+            match key.code {
+                KeyCode::Up => move_selection(&mut view.symbols_selected, len, -1),
+                KeyCode::Down => move_selection(&mut view.symbols_selected, len, 1),
+                KeyCode::PageUp => move_selection(&mut view.symbols_selected, len, -4),
+                KeyCode::PageDown => move_selection(&mut view.symbols_selected, len, 4),
+                KeyCode::Home => view.symbols_selected = 0,
+                KeyCode::End => view.symbols_selected = len.saturating_sub(1),
+                KeyCode::Char('n') if plain => {
+                    if let Some(symbol) = snapshot
+                        .get("symbols")
+                        .and_then(Value::as_array)
+                        .and_then(|items| items.get(view.symbols_selected))
+                        .and_then(|item| item.get("name"))
+                        .and_then(Value::as_str)
+                    {
+                        report_action(
+                            client,
+                            json!({"type": "annotate_symbol", "name": symbol}),
+                            view,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Tab::Subagents => {
+            let len = array_len(snapshot, "subagents");
+            match key.code {
+                KeyCode::Up => {
+                    move_selection(&mut view.subagents_selected, len, -1);
+                    view.subagent_trace = false;
+                }
+                KeyCode::Down => {
+                    move_selection(&mut view.subagents_selected, len, 1);
+                    view.subagent_trace = false;
+                }
+                KeyCode::PageUp => move_selection(&mut view.subagents_selected, len, -4),
+                KeyCode::PageDown => move_selection(&mut view.subagents_selected, len, 4),
+                KeyCode::Home => view.subagents_selected = 0,
+                KeyCode::End => view.subagents_selected = len.saturating_sub(1),
+                KeyCode::Enter => view.subagent_trace = !view.subagent_trace,
+                KeyCode::Char('s') if plain => {
+                    if let Some(agent) = snapshot
+                        .get("subagents")
+                        .and_then(Value::as_array)
+                        .and_then(|items| items.get(view.subagents_selected))
+                    {
+                        if agent.get("status").and_then(Value::as_str) == Some("running")
+                            && let Some(id) = agent.get("id").and_then(Value::as_str)
+                            && !fault::active("swallow-stop")
+                        {
+                            report_action(client, json!({"type": "stop_subagent", "id": id}), view);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Tab::DebugRaw => match key.code {
+            KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
+            KeyCode::Down => view.scroll = view.scroll.saturating_add(1),
+            KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(8),
+            KeyCode::PageDown => view.scroll = view.scroll.saturating_add(8),
+            KeyCode::Home => view.scroll = 0,
+            KeyCode::End => view.scroll = 1000,
+            KeyCode::Char('k') if plain => view.scroll = view.scroll.saturating_sub(1),
+            KeyCode::Char('j') if plain => view.scroll = view.scroll.saturating_add(1),
+            KeyCode::Char('g') if plain => view.scroll = 0,
+            KeyCode::Char('G') if plain => view.scroll = 1000,
+            _ => {}
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_modal_key(
+    client: &BackendClient,
+    key: KeyEvent,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    keymap: &Keymap,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    let modal = view.modal.clone().unwrap_or_default();
+    if keymap.cancel.matches(key.code, key.modifiers) {
+        if modal == "sessions" {
+            if view.sessions_filter_mode {
+                view.sessions_filter_mode = false;
+                view.sessions_delete_armed = None;
+                view.sessions_delete_armed_at = None;
+                return;
+            }
+            if view.sessions_delete_armed.is_some() {
+                view.sessions_delete_armed = None;
+                view.sessions_delete_armed_at = None;
+                return;
+            }
+        }
+        view.modal = None;
+        view.connect_key.clear();
+        view.connect_key_step = false;
+        view.sessions_delete_armed = None;
+        view.sessions_delete_armed_at = None;
+        view.sessions_filter_mode = false;
+        return;
+    }
+    if keymap.palette.matches(key.code, key.modifiers) && modal == "palette" {
+        view.modal = None;
+        return;
+    }
+    if keymap.help.matches(key.code, key.modifiers) && modal == "help" {
+        view.modal = None;
+        return;
+    }
+    if keymap.artifact.matches(key.code, key.modifiers) && modal == "artifact" {
+        view.modal = None;
+        return;
+    }
+    if keymap.permission.matches(key.code, key.modifiers) && modal == "permission" {
+        view.modal = None;
+        return;
+    }
+    if keymap.plugin_control.matches(key.code, key.modifiers) && modal == "plugin_control" {
+        view.modal = None;
+        return;
+    }
+    if let Some(panel_id) = modal.strip_prefix("panel:") {
+        let count = snapshot
+            .get("plugin_control")
+            .and_then(|control| control.get("sidebar"))
+            .and_then(Value::as_array)
+            .and_then(|panels| {
+                panels
+                    .iter()
+                    .find(|panel| panel.get("id").and_then(Value::as_str) == Some(panel_id))
+            })
+            .and_then(|panel| panel.get("items"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                view.panel_selected = view.panel_selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if count > 0 {
+                    view.panel_selected = (view.panel_selected + 1).min(count - 1);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    match modal.as_str() {
+        "palette" => match key.code {
+            KeyCode::Up => {
+                let count = filtered_palette_for_view(snapshot, &view.palette_query, view).len();
+                if count > 0 {
+                    view.palette_selected = view.palette_selected.saturating_sub(1).min(count - 1);
+                }
+            }
+            KeyCode::Down => {
+                let count = filtered_palette_for_view(snapshot, &view.palette_query, view).len();
+                if count > 0 {
+                    view.palette_selected = (view.palette_selected + 1).min(count - 1);
+                }
+            }
+            KeyCode::Enter => {
+                let items = filtered_palette_for_view(snapshot, &view.palette_query, view);
+                if let Some(item) = items
+                    .get(view.palette_selected.min(items.len().saturating_sub(1)))
+                    .cloned()
+                {
+                    view.modal = None;
+                    execute_palette(client, &item.id, snapshot, style, theme, view, catalogs);
+                }
+            }
+            KeyCode::Backspace => {
+                view.palette_query.pop();
+                view.palette_selected = 0;
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.palette_query.clear();
+                view.palette_selected = 0;
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.palette_query.push(ch);
+                view.palette_selected = 0;
+            }
+            _ => {}
+        },
+        "search" => match key.code {
+            KeyCode::Enter => {
+                let query = view.search_query.trim().to_owned();
+                if query.is_empty() {
+                    view.search = None;
+                    view.search_selected = 0;
+                } else {
+                    view.search = Some(query);
+                    view.search_selected = 0;
+                }
+                view.scroll = 0;
+                view.modal = None;
+            }
+            KeyCode::Backspace => {
+                view.search_query.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.search_query.clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.search_query.push(ch);
+            }
+            _ => {}
+        },
+        "rename" => match key.code {
+            KeyCode::Enter => {
+                let title = view.rename_draft.trim().to_owned();
+                let mut action = json!({"type": "rename_session", "title": title});
+                if let Some(target) = view.rename_target.clone() {
+                    action["session"] = json!(target);
+                }
+                if !title.is_empty() && report_action(client, action, view) {
+                    view.modal = None;
+                    view.rename_target = None;
+                }
+            }
+            KeyCode::Esc => {
+                view.modal = None;
+                view.rename_target = None;
+            }
+            KeyCode::Backspace => {
+                view.rename_draft.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.rename_draft.clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.rename_draft.push(ch);
+            }
+            _ => {}
+        },
+        "confirm_delete" => {
+            if key.code == KeyCode::Enter
+                && report_action(client, json!({"type": "delete_session"}), view)
+            {
+                view.modal = None;
+            }
+        }
+        "attach_path" => match key.code {
+            KeyCode::Enter => {
+                let path = view.attach_path_draft.trim().to_owned();
+                if path.is_empty() {
+                    view.notice = Some(String::from("Enter a file path to attach"));
+                } else {
+                    match read_attach_path(&path) {
+                        Ok((name, bytes)) => {
+                            if let Some((id, stored)) =
+                                upload_attachment(client, &bytes, &name, view)
+                            {
+                                insert_text(
+                                    &mut view.draft,
+                                    &mut view.cursor,
+                                    &format!("@attachment:{id} ({stored}) "),
+                                );
+                                view.notice =
+                                    Some(format!("Attached {stored} · {} bytes", bytes.len()));
+                                view.modal = None;
+                            }
+                        }
+                        Err(error) => {
+                            view.error = Some(error);
+                        }
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                view.attach_path_draft.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.attach_path_draft.clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.attach_path_draft.push(ch);
+            }
+            _ => {}
+        },
+        "attachments" => {
+            let attachments = crate::render::draft_attachments(&view.draft);
+            match key.code {
+                KeyCode::Up => {
+                    view.attachment_selected = view.attachment_selected.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    if view.attachment_selected + 1 < attachments.len() {
+                        view.attachment_selected += 1;
+                    }
+                }
+                KeyCode::Delete | KeyCode::Backspace => {
+                    let index = view
+                        .attachment_selected
+                        .min(attachments.len().saturating_sub(1));
+                    if remove_attachment_mention_at(&mut view.draft, index) {
+                        view.attachment_selected = view
+                            .attachment_selected
+                            .min(attachments.len().saturating_sub(2));
+                        view.cursor = view.cursor.min(view.draft.chars().count());
+                        view.notice = Some(String::from("Removed attachment mention"));
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some((id, _)) = attachments.get(
+                        view.attachment_selected
+                            .min(attachments.len().saturating_sub(1)),
+                    ) {
+                        match client.action(&json!({"type": "attachment_get", "id": id})) {
+                            Ok(value) => {
+                                let meta = value.get("attachment").cloned().unwrap_or(Value::Null);
+                                let bytes = match value
+                                    .get("data")
+                                    .and_then(Value::as_str)
+                                    .map(crate::clipboard::base64_decode)
+                                {
+                                    Some(Ok(bytes)) => bytes,
+                                    Some(Err(error)) => {
+                                        view.notice =
+                                            Some(format!("Attachment preview failed: {error}"));
+                                        return;
+                                    }
+                                    None => Vec::new(),
+                                };
+                                view.attachment_preview =
+                                    crate::attachment_preview::preview_lines(&meta, &bytes);
+                                view.attachment_metadata.insert(id.clone(), meta);
+                                view.modal = Some(String::from("attachment_preview"));
+                            }
+                            Err(error) => {
+                                view.notice = Some(format!("Attachment preview failed: {error}"));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "attachment_preview" => {
+            if matches!(key.code, KeyCode::Enter) {
+                view.modal = Some(String::from("attachments"));
+            }
+        }
+        "message_actions" => match key.code {
+            KeyCode::Up => {
+                view.message_actions_selected = view.message_actions_selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                view.message_actions_selected = (view.message_actions_selected + 1).min(3);
+            }
+            KeyCode::Enter => {
+                activate_message_action(client, snapshot, view, view.message_actions_selected);
+            }
+            KeyCode::Esc => {
+                view.modal = None;
+                view.message_actions_index = None;
+            }
+            _ => {}
+        },
+        "rewind" => {
+            let count = crate::render::rewind_targets(snapshot).len();
+            match key.code {
+                KeyCode::Up => view.rewind_selected = view.rewind_selected.saturating_sub(1),
+                KeyCode::Down => {
+                    if view.rewind_selected + 1 < count {
+                        view.rewind_selected += 1;
+                    }
+                }
+                KeyCode::Enter if count > 0 => {
+                    view.modal = Some(String::from("confirm_rewind"));
+                }
+                _ => {}
+            }
+        }
+        "confirm_rewind" => {
+            if key.code == KeyCode::Enter {
+                let targets = crate::render::rewind_targets(snapshot);
+                if let Some((index, _)) =
+                    targets.get(view.rewind_selected.min(targets.len().saturating_sub(1)))
+                {
+                    let forked = view.rewind_fork;
+                    let action = if forked {
+                        rewind_fork_action(*index, view.rewind_revision.as_deref())
+                    } else {
+                        rewind_action(
+                            *index,
+                            view.rewind_revision.as_deref(),
+                            view.rewind_restore_workspace,
+                        )
+                    };
+                    if report_action(client, action, view) {
+                        finish_rewind_view(view, forked, *index);
+                    }
+                } else {
+                    view.modal = None;
+                }
+            }
+        }
+        "permission" => {
+            let pending_ask = pending_permission_block(snapshot)
+                .filter(|block| block.get("action").and_then(Value::as_str) == Some("operator.ask"))
+                .map(|block| {
+                    (
+                        question_options(block),
+                        block
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    )
+                });
+            if let Some((options, _)) = pending_ask {
+                if keymap.deny.matches(key.code, key.modifiers) {
+                    send_ask_answer(client, snapshot, json!({"decline": true}), view);
+                    return;
+                }
+                if options.is_empty() {
+                    match key.code {
+                        KeyCode::Enter => {
+                            let text = view.ask_answer.trim().to_owned();
+                            if !text.is_empty() {
+                                send_ask_answer(client, snapshot, json!({"text": text}), view);
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            view.ask_answer.pop();
+                        }
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            view.ask_answer.clear();
+                        }
+                        KeyCode::Char(ch)
+                            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                                && !key.modifiers.contains(KeyModifiers::ALT) =>
+                        {
+                            view.ask_answer.push(ch);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match key.code {
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            view.ask_selected = view.ask_selected.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            view.ask_selected = (view.ask_selected + 1).min(options.len() - 1);
+                        }
+                        KeyCode::Enter => {
+                            let index = view.ask_selected.min(options.len() - 1);
+                            send_ask_answer(client, snapshot, json!({"index": index}), view);
+                        }
+                        KeyCode::Char(digit @ '1'..='9') => {
+                            let index = usize::from(digit as u8 - b'1');
+                            if index < options.len() {
+                                send_ask_answer(client, snapshot, json!({"index": index}), view);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            if keymap.approve.matches(key.code, key.modifiers) {
+                decide_permission(client, snapshot, "approve", view);
+            } else if keymap.deny.matches(key.code, key.modifiers) {
+                decide_permission(client, snapshot, "deny", view);
+            }
+        }
+        "connect_provider" => {
+            if !view.connect_key_step {
+                match key.code {
+                    KeyCode::Enter => {
+                        let provider = view.connect_provider.trim().to_owned();
+                        if provider.is_empty() {
+                            view.error = Some(String::from("provider id must not be empty"));
+                        } else {
+                            view.connect_provider = provider;
+                            view.connect_key_step = true;
+                            view.error = None;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        view.connect_provider.pop();
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        view.connect_provider.clear();
+                    }
+                    KeyCode::Char(ch)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        view.connect_provider.push(ch);
+                    }
+                    _ => {}
+                }
+            } else {
+                match key.code {
+                    KeyCode::Enter => {
+                        let provider = view.connect_provider.clone();
+                        let key_value = view.connect_key.clone();
+                        if provider.is_empty() || key_value.is_empty() {
+                            view.error = Some(String::from("credential value must not be empty"));
+                        } else {
+                            let action = json!({
+                                "type": "credential_set",
+                                "provider": provider,
+                                "value": key_value,
+                            });
+                            if report_action(client, action, view) {
+                                view.modal = None;
+                                view.connect_key.clear();
+                                view.connect_key_step = false;
+                                view.connect_provider.clear();
+                            }
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        view.connect_key.pop();
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        view.connect_key.clear();
+                    }
+                    KeyCode::Char(ch)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        view.connect_key.push(ch);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "sessions" => {
+            let entries = session_entries(snapshot, &view.sessions_query);
+            let selected_index = view
+                .sessions_selected_id
+                .as_ref()
+                .and_then(|id| entries.iter().position(|entry| &entry.0 == id))
+                .unwrap_or_else(|| view.sessions_selected.min(entries.len().saturating_sub(1)));
+            view.sessions_selected = selected_index;
+            if let Some((id, ..)) = entries.get(selected_index) {
+                if view.sessions_selected_id.as_deref() != Some(id.as_str()) {
+                    view.sessions_selected_id = Some(id.clone());
+                }
+            }
+            if view.sessions_filter_mode {
+                match key.code {
+                    KeyCode::Enter => {
+                        view.sessions_filter_mode = false;
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Backspace => {
+                        view.sessions_query.pop();
+                        view.sessions_selected = 0;
+                        view.sessions_selected_id = None;
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        view.sessions_query.clear();
+                        view.sessions_selected = 0;
+                        view.sessions_selected_id = None;
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Char(ch)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        view.sessions_query.push(ch);
+                        view.sessions_selected = 0;
+                        view.sessions_selected_id = None;
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    _ => {}
+                }
+            } else {
+                let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Char('/') if plain => {
+                        view.sessions_filter_mode = true;
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        view.sessions_filter_mode = true;
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Up => {
+                        if !entries.is_empty() {
+                            let next = if selected_index == 0 {
+                                entries.len() - 1
+                            } else {
+                                selected_index - 1
+                            };
+                            view.sessions_selected = next;
+                            view.sessions_selected_id = Some(entries[next].0.clone());
+                        }
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Down => {
+                        if !entries.is_empty() {
+                            let next = (selected_index + 1) % entries.len();
+                            view.sessions_selected = next;
+                            view.sessions_selected_id = Some(entries[next].0.clone());
+                        }
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                    KeyCode::Enter => {
+                        if let Some((id, ..)) = entries.get(selected_index) {
+                            if report_action(
+                                client,
+                                json!({"type": "select_session", "session": id}),
+                                view,
+                            ) {
+                                view.modal = None;
+                                view.expanded_shows.clear();
+                                view.sessions_query.clear();
+                                view.sessions_filter_mode = false;
+                                view.sessions_selected_id = None;
+                                view.sessions_delete_armed = None;
+                                view.sessions_delete_armed_at = None;
+                            }
+                        }
+                    }
+                    KeyCode::Char('n') if plain => {
+                        if report_action(client, json!({"type": "new_session"}), view) {
+                            view.modal = None;
+                            view.expanded_shows.clear();
+                            view.sessions_query.clear();
+                            view.sessions_filter_mode = false;
+                            view.sessions_selected_id = None;
+                            view.sessions_delete_armed = None;
+                            view.sessions_delete_armed_at = None;
+                        }
+                    }
+                    KeyCode::Char('d') if plain => {
+                        if let Some((id, ..)) = entries.get(selected_index) {
+                            let now = Instant::now();
+                            let armed = view.sessions_delete_armed.as_deref() == Some(id.as_str())
+                                && view.sessions_delete_armed_at.is_some_and(|at| {
+                                    now.duration_since(at) <= Duration::from_millis(2000)
+                                });
+                            if armed {
+                                let next_id = entries
+                                    .get(selected_index + 1)
+                                    .or_else(|| {
+                                        selected_index
+                                            .checked_sub(1)
+                                            .and_then(|previous| entries.get(previous))
+                                    })
+                                    .map(|entry| entry.0.clone());
+                                if report_action(
+                                    client,
+                                    json!({"type": "delete_session", "session": id}),
+                                    view,
+                                ) {
+                                    view.sessions_selected =
+                                        selected_index.min(entries.len().saturating_sub(2));
+                                    view.sessions_selected_id = next_id;
+                                }
+                                view.sessions_delete_armed = None;
+                                view.sessions_delete_armed_at = None;
+                            } else {
+                                view.sessions_delete_armed = Some(id.clone());
+                                view.sessions_delete_armed_at = Some(now);
+                            }
+                        }
+                    }
+                    _ => {
+                        view.sessions_delete_armed = None;
+                        view.sessions_delete_armed_at = None;
+                    }
+                }
+            }
+        }
+        "providers" => match view.provider_step {
+            0 => {
+                let custom = view.provider_query.trim().to_lowercase().contains("custom")
+                    || view.provider_query.is_empty();
+                let indexes = provider_index(&view.provider_query, custom);
+                match key.code {
+                    KeyCode::Up => {
+                        if !indexes.is_empty() {
+                            view.provider_selected = if view.provider_selected == 0 {
+                                indexes.len() - 1
+                            } else {
+                                view.provider_selected - 1
+                            };
+                        }
+                    }
+                    KeyCode::Down => {
+                        if !indexes.is_empty() {
+                            view.provider_selected = (view.provider_selected + 1) % indexes.len();
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(index) = indexes.get(view.provider_selected).copied() {
+                            if index == KNOWN_PROVIDERS.len() {
+                                view.provider_step = 2;
+                                view.provider_id.clear();
+                                view.provider_base.clear();
+                                view.provider_key.clear();
+                                view.provider_query.clear();
+                            } else {
+                                let provider = KNOWN_PROVIDERS[index];
+                                view.provider_id = provider.id.to_owned();
+                                view.provider_base = provider.base_url.to_owned();
+                                view.provider_key.clear();
+                                view.provider_models = provider
+                                    .models
+                                    .iter()
+                                    .map(|model| (*model).to_owned())
+                                    .collect();
+                                view.provider_step = 1;
+                                view.error = None;
+                            }
+                        }
+                    }
+                    KeyCode::Char('c')
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        view.provider_step = 2;
+                        view.provider_id.clear();
+                        view.provider_base.clear();
+                        view.provider_key.clear();
+                        view.provider_query.clear();
+                    }
+                    KeyCode::Backspace => {
+                        view.provider_query.pop();
+                        view.provider_selected = 0;
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        view.provider_query.clear();
+                        view.provider_selected = 0;
+                    }
+                    KeyCode::Char(ch)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        view.provider_query.push(ch);
+                        view.provider_selected = 0;
+                    }
+                    _ => {}
+                }
+            }
+            1 | 4 => match key.code {
+                KeyCode::Enter => {
+                    let provider = view.provider_id.clone();
+                    let base = view.provider_base.clone();
+                    let key = view.provider_key.clone();
+                    if connect_provider_action(client, &provider, &base, &key, view) {
+                        view.modal = Some(String::from("providers"));
+                    }
+                }
+                KeyCode::Backspace => {
+                    view.provider_key.pop();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    view.provider_key.clear();
+                }
+                KeyCode::Char(ch)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    view.provider_key.push(ch);
+                }
+                _ => {}
+            },
+            2 | 3 => match key.code {
+                KeyCode::Enter => {
+                    if view.provider_step == 2 {
+                        if view.provider_id.trim().is_empty() {
+                            view.error = Some(String::from("provider id must not be empty"));
+                        } else {
+                            view.provider_step = 3;
+                            if view.provider_base.is_empty() {
+                                view.provider_base = String::from("https://");
+                            }
+                            view.error = None;
+                        }
+                    } else if view.provider_base.trim().is_empty()
+                        || view.provider_base.trim() == "https://"
+                    {
+                        view.error = Some(String::from("base URL must not be empty"));
+                    } else {
+                        view.provider_step = 4;
+                        view.provider_key.clear();
+                        view.error = None;
+                    }
+                }
+                KeyCode::Backspace => {
+                    if view.provider_step == 2 {
+                        view.provider_id.pop();
+                    } else {
+                        view.provider_base.pop();
+                    }
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if view.provider_step == 2 {
+                        view.provider_id.clear();
+                    } else {
+                        view.provider_base.clear();
+                    }
+                }
+                KeyCode::Char(ch)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    if view.provider_step == 2 {
+                        view.provider_id.push(ch);
+                    } else {
+                        view.provider_base.push(ch);
+                    }
+                }
+                _ => {}
+            },
+            5 => match key.code {
+                KeyCode::Up => {
+                    if !view.provider_models.is_empty() {
+                        view.provider_models_selected = if view.provider_models_selected == 0 {
+                            view.provider_models.len() - 1
+                        } else {
+                            view.provider_models_selected - 1
+                        };
+                    }
+                }
+                KeyCode::Down => {
+                    if !view.provider_models.is_empty() {
+                        view.provider_models_selected =
+                            (view.provider_models_selected + 1) % view.provider_models.len();
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(model) = view
+                        .provider_models
+                        .get(view.provider_models_selected)
+                        .cloned()
+                    {
+                        let _ = report_action(
+                            client,
+                            json!({"type": "set_model", "model": model}),
+                            view,
+                        );
+                        view.modal = None;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        },
+        "new_session_path" => match key.code {
+            KeyCode::Enter => {
+                let path = view.new_workspace_draft.trim().to_owned();
+                if path.is_empty() {
+                    view.error = Some(String::from("workspace path must not be empty"));
+                } else if report_action(
+                    client,
+                    json!({"type": "new_session", "workspace": path}),
+                    view,
+                ) {
+                    view.modal = None;
+                    view.expanded_shows.clear();
+                }
+            }
+            KeyCode::Backspace => {
+                view.new_workspace_draft.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.new_workspace_draft.clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.new_workspace_draft.push(ch);
+            }
+            _ => {}
+        },
+        "plugin_control" => {
+            if key.code == KeyCode::Char('r')
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+            {
+                match catalogs.reload() {
+                    Ok(()) => {
+                        view.error = None;
+                        if catalogs.styles.get(style).is_none() {
+                            *style = catalogs.styles.next(style);
+                        }
+                        if let Ok(resolved) = catalogs.themes.get(theme) {
+                            view.theme_override = Some(resolved.clone());
+                        }
+                    }
+                    Err(error) => view.error = Some(format!("skin reload failed: {error}")),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_click(
+    client: &BackendClient,
+    x: usize,
+    y: usize,
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+    buffer: &CellBuffer,
+    regions: &HitMap,
+    style: &mut String,
+    theme: &mut String,
+    keymap: &Keymap,
+    view: &mut ViewState,
+    history: &mut Vec<String>,
+    catalogs: &mut UiCatalogs,
+) {
+    if view.picker.is_some() {
+        if let Some(region) = regions.hit(x, y) {
+            if let Some(index) = region
+                .strip_prefix("picker:")
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                let query_offset = usize::from(!view.picker_query.is_empty());
+                let item_index = index.saturating_sub(query_offset);
+                if item_index < view.picker_ids.len() {
+                    view.picker_selected = item_index;
+                    if view.picker.as_deref() == Some("theme") {
+                        preview_selected_theme(view, catalogs);
+                    }
+                    select_picker(client, snapshot, style, theme, view, catalogs);
+                    return;
+                }
+            }
+        }
+        close_picker(theme, view, catalogs, true);
+        return;
+    }
+    if view.theme_editor.is_some() {
+        return;
+    }
+    if let Some(region) = regions.hit(x, y) {
+        match region {
+            "conversation.jump_current" => {
+                view.jump_to_current();
+                return;
+            }
+            "workspace.path" => {
+                view.modal = Some(String::from("new_session_path"));
+                view.new_workspace_draft = snapshot
+                    .get("workspace")
+                    .and_then(|workspace| workspace.get("path").or(Some(workspace)))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                return;
+            }
+            other if other.starts_with("session-close:") => {
+                let id = other.trim_start_matches("session-close:").to_owned();
+                close_session_tab(client, snapshot, view, id);
+                return;
+            }
+            "session:tab_prev" => {
+                switch_session(client, snapshot, -1, view);
+                return;
+            }
+            "session:tab_next" => {
+                switch_session(client, snapshot, 1, view);
+                return;
+            }
+            "session:new" => {
+                if report_action(client, json!({"type": "new_session"}), view) {
+                    view.draft.clear();
+                    view.cursor = 0;
+                    view.expanded_shows.clear();
+                }
+                return;
+            }
+            other if other.starts_with("session:") => {
+                let id = other.trim_start_matches("session:").to_owned();
+                if report_action(
+                    client,
+                    json!({"type": "select_session", "session": id}),
+                    view,
+                ) {
+                    view.draft.clear();
+                    view.cursor = 0;
+                    view.expanded_shows.clear();
+                }
+                return;
+            }
+            other if other.starts_with("show:toggle:") => {
+                toggle_show(view, other.trim_start_matches("show:toggle:"));
+                return;
+            }
+            other if other.starts_with("repl:output:") => {
+                if let Ok(n) = other.trim_start_matches("repl:output:").parse::<usize>() {
+                    if !view.repl_expanded.remove(&n) {
+                        view.repl_expanded.insert(n);
+                    }
+                }
+                return;
+            }
+            other if other.starts_with("panel:toggle:") => {
+                let id = other.trim_start_matches("panel:toggle:").to_owned();
+                if !view.collapsed_panels.remove(&id) {
+                    view.collapsed_panels.insert(id);
+                }
+                return;
+            }
+            other if other.starts_with("message:") => {
+                if let Ok(index) = other.trim_start_matches("message:").parse::<usize>() {
+                    view.message_actions_index = Some(index);
+                    view.message_actions_selected = 0;
+                    view.modal = Some(String::from("message_actions"));
+                }
+                return;
+            }
+            other if other.starts_with("queue:cancel:") => {
+                let id = other.trim_start_matches("queue:cancel:").to_owned();
+                if report_action(client, json!({"type": "queue_cancel", "id": id}), view) {
+                    view.notice = Some(String::from("Queued prompt cancelled"));
+                }
+                return;
+            }
+            other if other.starts_with("queue:edit:") => {
+                let id = other.trim_start_matches("queue:edit:").to_owned();
+                take_queued_prompt(client, view, Some(&id));
+                return;
+            }
+            "composer.model" => {
+                open_picker("model", snapshot, style, theme, view, catalogs);
+                return;
+            }
+            "composer.effort" => {
+                open_picker("effort", snapshot, style, theme, view, catalogs);
+                return;
+            }
+            "composer.agent" => {
+                open_picker("agent", snapshot, style, theme, view, catalogs);
+                return;
+            }
+            "composer.delivery" => {
+                toggle_queue_mode(view);
+                return;
+            }
+            "composer.send" => {
+                let mut none = None;
+                submit(client, view, history, &mut none);
+                return;
+            }
+            "composer.input" => {
+                if let Some((draft, cursor)) = composer_click_position(view, x, y, width, height) {
+                    view.draft = draft;
+                    view.cursor = cursor;
+                }
+                return;
+            }
+            other if other.starts_with("tab:") => {
+                if let Some(index) = other
+                    .strip_prefix("tab:")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    && let Some(tab) = Tab::ALL.get(index)
+                {
+                    view.switch_tab(*tab);
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(modal) = view.modal.clone() {
+        match modal.as_str() {
+            "palette" => {
+                let filtered = filtered_palette_for_view(snapshot, &view.palette_query, view);
+                let box_width = width.min(72).saturating_sub(4).max(30);
+                let box_height = (filtered.len() + 5).min(height.saturating_sub(2));
+                let box_x = width.saturating_sub(box_width) / 2;
+                let box_y = height.saturating_sub(box_height) / 2;
+                if x >= box_x + 2
+                    && x < box_x + box_width.saturating_sub(2)
+                    && y >= box_y + 2
+                    && y < box_y + box_height.saturating_sub(1)
+                {
+                    let index = y - (box_y + 2);
+                    if let Some(item) = filtered.get(index).cloned() {
+                        view.modal = None;
+                        execute_palette(client, &item.id, snapshot, style, theme, view, catalogs);
+                    }
+                }
+            }
+            "permission" | "confirm_delete" => {
+                if click_token(buffer, x, y, "[ Approve once ]")
+                    || click_token(buffer, x, y, "[ Delete ]")
+                {
+                    if modal == "permission" {
+                        decide_permission(client, snapshot, "once", view);
+                    } else if report_action(client, json!({"type": "delete_session"}), view) {
+                        view.modal = None;
+                    }
+                } else if click_token(buffer, x, y, "[ Session ]") {
+                    decide_permission(client, snapshot, "session", view);
+                } else if click_token(buffer, x, y, "[ Workspace ]") {
+                    decide_permission(client, snapshot, "workspace", view);
+                } else if click_token(buffer, x, y, "[ Global ]") {
+                    decide_permission(client, snapshot, "global", view);
+                } else if click_token(buffer, x, y, "[ Deny ]") {
+                    decide_permission(client, snapshot, "deny", view);
+                }
+            }
+            "message_actions" => {
+                if click_token(buffer, x, y, "[ Revert to here ]") {
+                    activate_message_action(client, snapshot, view, 0);
+                } else if click_token(buffer, x, y, "[ Fork from here ]") {
+                    activate_message_action(client, snapshot, view, 1);
+                } else if click_token(buffer, x, y, "[ Copy markdown ]") {
+                    activate_message_action(client, snapshot, view, 2);
+                } else if click_token(buffer, x, y, "[ Close ]") {
+                    view.modal = None;
+                    view.message_actions_index = None;
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    if let Some(tab) = tab_at_click(buffer, x, y, width, style, &view.style_spec, view) {
+        if view.tab != tab {
+            view.switch_tab(tab);
+        }
+        return;
+    }
+    if click_token(buffer, x, y, "[ Raw file ]") || click_token(buffer, x, y, "[ Rendered ]") {
+        view.repl_raw = !view.repl_raw;
+        return;
+    }
+    if click_token(buffer, x, y, "[ Open trace ]") {
+        view.subagent_trace = !view.subagent_trace;
+        return;
+    }
+    if click_token(buffer, x, y, "[ Stop ]") {
+        stop_selected_subagent(client, snapshot, view);
+        return;
+    }
+    if click_token(buffer, x, y, "[ Approve once ]") {
+        decide_permission(client, snapshot, "once", view);
+        return;
+    }
+    if click_token(buffer, x, y, "[ Session ]") {
+        decide_permission(client, snapshot, "session", view);
+        return;
+    }
+    if click_token(buffer, x, y, "[ Workspace ]") {
+        decide_permission(client, snapshot, "workspace", view);
+        return;
+    }
+    if click_token(buffer, x, y, "[ Global ]") {
+        decide_permission(client, snapshot, "global", view);
+        return;
+    }
+    if click_token(buffer, x, y, "[ Deny ]") {
+        decide_permission(client, snapshot, "deny", view);
+        return;
+    }
+    if click_token(buffer, x, y, "[ Send ]") {
+        let mut none = None;
+        submit(client, view, history, &mut none);
+        return;
+    }
+    let _ = keymap;
+}
+
+fn tab_at_click(
+    buffer: &CellBuffer,
+    x: usize,
+    y: usize,
+    width: usize,
+    _style: &str,
+    spec: &crate::style::StyleSpec,
+    view: &ViewState,
+) -> Option<Tab> {
+    let rail = spec.navigation == crate::style::Navigation::LeftRail
+        && spec.tabs == crate::style::TabStyle::Rail
+        && spec.sidebar
+        && view.sidebar_visible
+        && width >= spec.sidebar_min_width;
+    if rail {
+        let start = spec.header_height() + 4;
+        if x < spec.sidebar_width && y >= start && y < start + Tab::ALL.len() {
+            return Some(Tab::ALL[y - start]);
+        }
+        return None;
+    }
+    let tabs_y = match spec.header {
+        crate::style::HeaderStyle::Editorial => 3,
+        _ => 1,
+    };
+    if y != tabs_y {
+        return None;
+    }
+    let row = buffer.row_text(y);
+    let mut best: Option<(usize, Tab)> = None;
+    for tab in Tab::ALL {
+        let label = if spec.tabs == crate::style::TabStyle::Numbered {
+            tab.upper().to_owned()
+        } else {
+            tab.label().to_owned()
+        };
+        if let Some(col) = row.find(&label) {
+            let width_cols = unicode_width::UnicodeWidthStr::width(label.as_str());
+            if x >= col
+                && x < col + width_cols + 4
+                && best.is_none_or(|(best_col, _)| col >= best_col)
+            {
+                best = Some((col, tab));
+            }
+        }
+    }
+    best.map(|(_, tab)| tab)
+}
+
+fn stop_selected_subagent(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
+    if let Some(agent) = snapshot
+        .get("subagents")
+        .and_then(Value::as_array)
+        .and_then(|items| items.get(view.subagents_selected.min(items.len().saturating_sub(1))))
+    {
+        if agent.get("status").and_then(Value::as_str) == Some("running")
+            && let Some(id) = agent.get("id").and_then(Value::as_str)
+        {
+            report_action(client, json!({"type": "stop_subagent", "id": id}), view);
+        }
+    }
+}
+
+fn click_token(buffer: &CellBuffer, x: usize, y: usize, token: &str) -> bool {
+    let len = token.chars().count();
+    buffer_token_positions(buffer, token)
+        .into_iter()
+        .any(|(col, row)| row == y && x >= col && x < col + len)
+}
+
+fn insert_text(draft: &mut String, cursor: &mut usize, text: &str) {
+    let mut chars: Vec<char> = draft.chars().collect();
+    let mut position = (*cursor).min(chars.len());
+    for ch in text.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        chars.insert(position, ch);
+        position += 1;
+    }
+    *draft = chars.into_iter().collect();
+    *cursor = position;
+}
+
+fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+fn byte_to_char(text: &str, byte: usize) -> usize {
+    let byte = byte.min(text.len());
+    let mut byte = byte;
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    text[..byte].chars().count()
+}
+
+/// Snap a draft char cursor to the nearest preceding grapheme boundary.
+fn snap_cursor_to_grapheme(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::snap_to_grapheme_boundary(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn grapheme_cursor_left(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::grapheme_left(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn grapheme_cursor_right(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::grapheme_right(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn backspace(draft: &mut String, cursor: &mut usize) {
+    if *cursor == 0 {
+        return;
+    }
+    let end = (*cursor).min(draft.chars().count());
+    let start = grapheme_cursor_left(draft, end);
+    let mut chars: Vec<char> = draft.chars().collect();
+    chars.drain(start..end);
+    *draft = chars.into_iter().collect();
+    *cursor = start;
+}
+
+fn delete_at(draft: &mut String, cursor: &mut usize) {
+    let total = draft.chars().count();
+    let start = (*cursor).min(total);
+    let end = grapheme_cursor_right(draft, start);
+    if end > start {
+        let mut chars: Vec<char> = draft.chars().collect();
+        chars.drain(start..end);
+        *draft = chars.into_iter().collect();
+    }
+}
+
+fn delete_word(draft: &mut String, cursor: &mut usize) {
+    let mut chars: Vec<char> = draft.chars().collect();
+    let mut position = (*cursor).min(chars.len());
+    while position > 0 && chars[position - 1].is_whitespace() {
+        chars.remove(position - 1);
+        position -= 1;
+    }
+    while position > 0 && !chars[position - 1].is_whitespace() {
+        chars.remove(position - 1);
+        position -= 1;
+    }
+    *draft = chars.into_iter().collect();
+    *cursor = position;
+}
+
+fn move_cursor_vertical(draft: &str, cursor: &mut usize, delta: isize) -> bool {
+    let chars: Vec<char> = draft.chars().collect();
+    let position = (*cursor).min(chars.len());
+    let line_start = chars[..position]
+        .iter()
+        .rposition(|ch| *ch == '\n')
+        .map_or(0, |index| index + 1);
+    let line_end = chars[position..]
+        .iter()
+        .position(|ch| *ch == '\n')
+        .map_or(chars.len(), |index| position + index);
+    let column = position - line_start;
+    let target = if delta < 0 {
+        line_start.checked_sub(1).map(|previous_end| {
+            let start = chars[..previous_end]
+                .iter()
+                .rposition(|ch| *ch == '\n')
+                .map_or(0, |index| index + 1);
+            (start, previous_end)
+        })
+    } else {
+        (line_end < chars.len()).then(|| {
+            let start = line_end + 1;
+            let end = chars[start..]
+                .iter()
+                .position(|ch| *ch == '\n')
+                .map_or(chars.len(), |index| start + index);
+            (start, end)
+        })
+    };
+    if let Some((start, end)) = target {
+        let offset = column.min(end.saturating_sub(start));
+        *cursor = start + offset;
+        return true;
+    }
+    false
+}
+
+fn history_previous(view: &mut ViewState, history: &[String], history_index: &mut Option<usize>) {
+    if history.is_empty() {
+        return;
+    }
+    let next = match *history_index {
+        None => history.len() - 1,
+        Some(index) => index.saturating_sub(1),
+    };
+    *history_index = Some(next);
+    view.draft = history[next].clone();
+    view.cursor = view.draft.chars().count();
+}
+
+fn history_next(view: &mut ViewState, history: &[String], history_index: &mut Option<usize>) {
+    let Some(index) = *history_index else {
+        return;
+    };
+    if index + 1 < history.len() {
+        *history_index = Some(index + 1);
+        view.draft = history[index + 1].clone();
+        view.cursor = view.draft.chars().count();
+    } else {
+        *history_index = None;
+        view.draft.clear();
+        view.cursor = 0;
+    }
+}
+
+fn select_word_at(
+    buffer: &CellBuffer,
+    point: crate::render::TextPoint,
+) -> (crate::render::TextPoint, crate::render::TextPoint) {
+    let Some(row) = (point.y < buffer.height()).then(|| buffer.row_text(point.y)) else {
+        return (point, point);
+    };
+    let chars: Vec<char> = row.chars().collect();
+    if chars.is_empty() {
+        return (point, point);
+    }
+    let x = point.x.min(chars.len() - 1);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_' || is_combining_mark(ch);
+    if !is_word(chars[x]) {
+        return (point, point);
+    }
+    let mut start = x;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = x;
+    while end + 1 < chars.len() && is_word(chars[end + 1]) {
+        end += 1;
+    }
+    (
+        crate::render::TextPoint {
+            x: start,
+            y: point.y,
+        },
+        crate::render::TextPoint { x: end, y: point.y },
+    )
+}
+
+fn is_combining_mark(ch: char) -> bool {
+    matches!(
+        u32::from(ch),
+        0x0300..=0x036f
+            | 0x1ab0..=0x1aff
+            | 0x1dc0..=0x1dff
+            | 0x20d0..=0x20ff
+            | 0xfe20..=0xfe2f
+    )
+}
+
+fn select_line_at(
+    buffer: &CellBuffer,
+    point: crate::render::TextPoint,
+) -> (crate::render::TextPoint, crate::render::TextPoint) {
+    let Some(row) = (point.y < buffer.height()).then(|| buffer.row_text(point.y)) else {
+        return (point, point);
+    };
+    let last = row
+        .chars()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|ch| !ch.is_whitespace());
+    let Some(last) = last else {
+        return (point, point);
+    };
+    (
+        crate::render::TextPoint { x: 0, y: point.y },
+        crate::render::TextPoint {
+            x: last,
+            y: point.y,
+        },
+    )
+}
+
+fn select_block_at(
+    buffer: &CellBuffer,
+    point: crate::render::TextPoint,
+) -> (crate::render::TextPoint, crate::render::TextPoint) {
+    if point.y >= buffer.height() {
+        return (point, point);
+    }
+    let non_empty = |y: usize| !buffer.row_text(y).trim().is_empty();
+    if !non_empty(point.y) {
+        return select_line_at(buffer, point);
+    }
+    let mut first = point.y;
+    while first > 0 && non_empty(first - 1) {
+        first -= 1;
+    }
+    let mut last_row = point.y;
+    while last_row + 1 < buffer.height() && non_empty(last_row + 1) {
+        last_row += 1;
+    }
+    let last = buffer
+        .row_text(last_row)
+        .chars()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|ch| !ch.is_whitespace())
+        .unwrap_or(0);
+    (
+        crate::render::TextPoint { x: 0, y: first },
+        crate::render::TextPoint {
+            x: last,
+            y: last_row,
+        },
+    )
+}
+
+fn line_start_index(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::line_start(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn line_end_index(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::line_end(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn extend_selection_with_action(
+    buffer: &CellBuffer,
+    action: crate::input::SemanticAction,
+    view: &mut ViewState,
+) -> bool {
+    use crate::input::SemanticAction;
+    let (code, modifiers) = match action {
+        SemanticAction::ExtendCharLeft => (KeyCode::Left, KeyModifiers::SHIFT),
+        SemanticAction::ExtendCharRight => (KeyCode::Right, KeyModifiers::SHIFT),
+        SemanticAction::ExtendWordLeft => {
+            (KeyCode::Left, KeyModifiers::SHIFT | KeyModifiers::CONTROL)
+        }
+        SemanticAction::ExtendWordRight => {
+            (KeyCode::Right, KeyModifiers::SHIFT | KeyModifiers::CONTROL)
+        }
+        SemanticAction::ExtendLineStart => (KeyCode::Home, KeyModifiers::SHIFT),
+        SemanticAction::ExtendLineEnd => (KeyCode::End, KeyModifiers::SHIFT),
+        SemanticAction::ExtendDocumentStart => {
+            (KeyCode::Home, KeyModifiers::SHIFT | KeyModifiers::CONTROL)
+        }
+        SemanticAction::ExtendDocumentEnd => {
+            (KeyCode::End, KeyModifiers::SHIFT | KeyModifiers::CONTROL)
+        }
+        _ => return false,
+    };
+    extend_selection_with_key(buffer, code, modifiers, view)
+}
+
+fn extend_selection_with_key(
+    buffer: &CellBuffer,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    view: &mut ViewState,
+) -> bool {
+    if buffer.width() == 0 || buffer.height() == 0 {
+        return false;
+    }
+    let clip = view.selection_clip.get();
+    let point = |x: usize, y: usize| {
+        let raw = crate::render::TextPoint {
+            x: x.min(buffer.width().saturating_sub(1)),
+            y: y.min(buffer.height().saturating_sub(1)),
+        };
+        clip.map_or(raw, |clip| clip.clamp(raw))
+    };
+    let selection = view.selection.unwrap_or_else(|| {
+        let start = point(0, buffer.height().saturating_sub(4));
+        crate::render::TextSelection {
+            anchor: start,
+            focus: start,
+        }
+    });
+    let mut focus = selection.focus;
+    let word_mode =
+        modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::ALT);
+    let left = clip.map_or(0, |clip| clip.x);
+    let right = clip.map_or_else(
+        || buffer.width().saturating_sub(1),
+        |clip| clip.x.saturating_add(clip.w).saturating_sub(1),
+    );
+    match code {
+        KeyCode::Left if word_mode => {
+            let row = buffer.row_text(focus.y);
+            focus.x = word_left(&row, focus.x.min(row.chars().count()));
+        }
+        KeyCode::Right if word_mode => {
+            let row = buffer.row_text(focus.y);
+            focus.x = word_right(&row, focus.x.min(row.chars().count()));
+        }
+        KeyCode::Left => focus.x = focus.x.saturating_sub(1),
+        KeyCode::Right => focus.x = focus.x.saturating_add(1),
+        KeyCode::Up => focus.y = focus.y.saturating_sub(1),
+        KeyCode::Down => focus.y = focus.y.saturating_add(1),
+        KeyCode::PageUp => focus.y = focus.y.saturating_sub(10),
+        KeyCode::PageDown => focus.y = focus.y.saturating_add(10),
+        KeyCode::Home => focus.x = left,
+        KeyCode::End => focus.x = right,
+        _ => return false,
+    }
+    focus = point(focus.x, focus.y);
+    view.selection = Some(crate::render::TextSelection {
+        anchor: clip.map_or(selection.anchor, |clip| clip.clamp(selection.anchor)),
+        focus,
+    });
+    view.suspend_auto_follow_for_selection();
+    true
+}
+
+fn copy_selection(
+    buffer: &CellBuffer,
+    selection: crate::render::TextSelection,
+    view: &mut ViewState,
+) {
+    let clip = view.selection_clip.get();
+    let text = view
+        .selected_markdown(selection)
+        .filter(|markdown| !markdown.trim().is_empty())
+        .unwrap_or_else(|| crate::render::selected_text_clipped(buffer, selection, clip));
+    copy_text_to_clipboard(&text, "Nothing selected to copy", view);
+}
+
+fn copy_text_to_clipboard(raw: &str, empty_message: &str, view: &mut ViewState) {
+    let text = crate::clipboard::sanitize_pasted(raw);
+    if text.trim().is_empty() {
+        view.notice = Some(empty_message.to_owned());
+        return;
+    }
+    match crate::clipboard::copy(&text) {
+        Ok(crate::clipboard::CopyMethod::Native) => {
+            view.notice = Some(format!("Copied {} chars", text.chars().count()));
+        }
+        Ok(crate::clipboard::CopyMethod::Osc52) => {
+            use std::io::Write;
+            let sequence = crate::clipboard::osc52(&text);
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(sequence.as_bytes());
+            let _ = stdout.flush();
+            view.notice = Some(format!("Copied {} chars (OSC 52)", text.chars().count()));
+        }
+        Ok(crate::clipboard::CopyMethod::Kitty) => {
+            use std::io::Write;
+            let sequence = crate::clipboard::kitty_write("text/plain", text.as_bytes());
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(sequence.as_bytes());
+            let _ = stdout.flush();
+            view.notice = Some(format!(
+                "Copied {} chars (Kitty OSC 5522)",
+                text.chars().count()
+            ));
+        }
+        Err(error) => {
+            view.notice = Some(format!("Copy failed: {error}"));
+        }
+    }
+}
+
+fn last_assistant_source(snapshot: &Value) -> Option<String> {
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .and_then(|blocks| {
+            blocks.iter().rev().find_map(|block| {
+                if block.get("type").and_then(Value::as_str) == Some("say") {
+                    block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.trim().is_empty())
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+        })
+}
+
+fn first_code_block(source: &str) -> Option<String> {
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("```") {
+            let mut code = String::new();
+            for body in lines.by_ref() {
+                if body.trim_start().starts_with("```") {
+                    return (!code.trim().is_empty()).then_some(code.trim_end().to_owned());
+                }
+                code.push_str(body);
+                code.push('\n');
+            }
+            return (!code.trim().is_empty()).then_some(code.trim_end().to_owned());
+        }
+    }
+    None
+}
+
+fn word_left(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::word_left(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn word_right(text: &str, cursor: usize) -> usize {
+    byte_to_char(
+        text,
+        automata_ui::selection::word_right(text, char_to_byte(text, cursor)),
+    )
+}
+
+fn delete_word_forward(text: &mut String, cursor: &mut usize) {
+    let start = *cursor;
+    let end = word_right(text, start);
+    if end <= start {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut next: String = chars[..start].iter().collect();
+    next.extend(chars[end..].iter());
+    *text = next;
+}
+
+fn read_attach_path(path: &str) -> Result<(String, Vec<u8>), String> {
+    const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
+    let path_obj = std::path::Path::new(path);
+    let metadata = std::fs::metadata(path_obj).map_err(|error| format!("{path}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{path}: not a regular file"));
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(format!("{path}: exceeds the 25 MiB attachment limit"));
+    }
+    let name = path_obj
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("attachment")
+        .to_owned();
+    let bytes = std::fs::read(path_obj).map_err(|error| format!("{path}: {error}"))?;
+    Ok((name, bytes))
+}
+
+fn apply_clipboard_paste(
+    client: &BackendClient,
+    result: Result<crate::clipboard::ClipboardPaste, String>,
+    view: &mut ViewState,
+) {
+    use crate::clipboard::ClipboardPaste;
+    let paste = match result {
+        Ok(paste) => paste,
+        Err(error) => {
+            view.notice = Some(format!("Clipboard read failed: {error}"));
+            return;
+        }
+    };
+    match paste {
+        ClipboardPaste::Media(media) => {
+            if let Some((id, name)) = upload_attachment(
+                client,
+                &media.bytes,
+                crate::clipboard::clipboard_media_name(media.mime),
+                view,
+            ) {
+                insert_text(
+                    &mut view.draft,
+                    &mut view.cursor,
+                    &format!("@attachment:{id} ({name}) "),
+                );
+                view.notice = Some(format!(
+                    "Attached {name} · {} · {} bytes",
+                    media.mime,
+                    media.bytes.len()
+                ));
+            }
+        }
+        ClipboardPaste::Files(paths) => {
+            let files = local_offer_files(&paths);
+            let mut attached = 0usize;
+            for (name, bytes) in files {
+                if let Some((id, stored)) = upload_attachment(client, &bytes, &name, view) {
+                    insert_text(
+                        &mut view.draft,
+                        &mut view.cursor,
+                        &format!("@attachment:{id} ({stored}) "),
+                    );
+                    attached += 1;
+                }
+            }
+            if attached > 0 {
+                view.notice = Some(format!("Attached {attached} file(s) from clipboard"));
+            }
+        }
+        ClipboardPaste::Text(text) => {
+            let clean = crate::clipboard::sanitize_pasted(&text);
+            if let Some(mention) = crate::clipboard::file_mention(&clean) {
+                insert_text(&mut view.draft, &mut view.cursor, &mention);
+                view.notice = Some(format!("Attached file mention {}", mention.trim()));
+            } else {
+                insert_text(&mut view.draft, &mut view.cursor, &clean);
+            }
+        }
+        ClipboardPaste::Empty => {}
+    }
+}
+
+fn paste_into_draft_with_client(client: &BackendClient, view: &mut ViewState) {
+    if let Ok(Some(media)) = crate::clipboard::read_media()
+        && let Some((id, name)) = upload_attachment(
+            client,
+            &media.bytes,
+            crate::clipboard::clipboard_media_name(media.mime),
+            view,
+        )
+    {
+        insert_text(
+            &mut view.draft,
+            &mut view.cursor,
+            &format!("@attachment:{id} ({name}) "),
+        );
+        view.notice = Some(format!(
+            "Attached {name} · {} · {} bytes",
+            media.mime,
+            media.bytes.len()
+        ));
+        return;
+    }
+    match crate::clipboard::read_uri_list() {
+        Ok(paths) if !paths.is_empty() => {
+            let files = local_offer_files(&paths);
+            let mut attached = 0usize;
+            for (name, bytes) in files {
+                if let Some((id, stored)) = upload_attachment(client, &bytes, &name, view) {
+                    insert_text(
+                        &mut view.draft,
+                        &mut view.cursor,
+                        &format!("@attachment:{id} ({stored}) "),
+                    );
+                    attached += 1;
+                }
+            }
+            if attached > 0 {
+                view.notice = Some(format!("Attached {attached} file(s) from clipboard"));
+                return;
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            view.notice = Some(format!("Clipboard file offer failed: {error}"));
+            return;
+        }
+    }
+    paste_into_draft(view);
+}
+
+/// Read local clipboard file offers, skipping missing files, directories and
+/// files above the daemon attachment size ceiling.
+fn local_offer_files(paths: &[String]) -> Vec<(String, Vec<u8>)> {
+    const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
+    paths
+        .iter()
+        .filter_map(|raw| {
+            let path = std::path::Path::new(raw);
+            let metadata = std::fs::metadata(path).ok()?;
+            if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+                return None;
+            }
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let bytes = std::fs::read(path).ok()?;
+            Some((name, bytes))
+        })
+        .collect()
+}
+
+fn upload_attachment(
+    client: &BackendClient,
+    bytes: &[u8],
+    name: &str,
+    view: &mut ViewState,
+) -> Option<(String, String)> {
+    let encoded = crate::clipboard::base64_encode(bytes);
+    match client.action(&serde_json::json!({
+        "type": "attachment_put",
+        "name": name,
+        "data": encoded,
+    })) {
+        Ok(value) => {
+            let id = value
+                .get("attachment")
+                .and_then(|attachment| attachment.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)?;
+            let stored = value
+                .get("attachment")
+                .and_then(|attachment| attachment.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(name)
+                .to_owned();
+            if let Some(meta) = value.get("attachment").cloned() {
+                view.attachment_metadata.insert(id.clone(), meta);
+            }
+            Some((id, stored))
+        }
+        Err(error) => {
+            view.notice = Some(format!("Attachment upload failed: {error}"));
+            None
+        }
+    }
+}
+
+fn paste_into_draft(view: &mut ViewState) {
+    match crate::clipboard::paste() {
+        Ok(Some(text)) => {
+            let clean = crate::clipboard::sanitize_pasted(&text);
+            insert_text(&mut view.draft, &mut view.cursor, &clean);
+            view.notice = Some(format!("Pasted {} chars", clean.chars().count()));
+        }
+        Ok(None) => {
+            view.notice = Some(String::from("Clipboard has no text"));
+        }
+        Err(error) => {
+            view.notice = Some(format!("Paste failed: {error}"));
+        }
+    }
+}
+
+fn paste_plain_into_draft(view: &mut ViewState) {
+    paste_into_draft(view);
+}
+
+fn attachment_mention_span(text: &str, start: usize) -> Option<(usize, usize)> {
+    let after = text.get(start + "@attachment:".len()..)?;
+    let id_len: usize = after
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .map(char::len_utf8)
+        .sum();
+    if id_len != 64 {
+        return None;
+    }
+    let mut end = start + "@attachment:".len() + id_len;
+    let tail = &text[end..];
+    if let Some(rest) = tail.strip_prefix(" (")
+        && let Some(close) = rest.find(')')
+    {
+        end += 2 + close + 1;
+    }
+    if text[end..].starts_with(' ') {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn attachment_mention_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    let mut offset = 0;
+    while let Some(start) = rest.find("@attachment:") {
+        let absolute = offset + start;
+        if let Some((from, to)) = attachment_mention_span(text, absolute) {
+            spans.push((from, to));
+            offset = to;
+            rest = &text[to..];
+        } else {
+            offset = absolute + "@attachment:".len();
+            rest = &text[offset..];
+        }
+    }
+    spans
+}
+
+fn remove_attachment_mention_at(draft: &mut String, index: usize) -> bool {
+    let Some((start, end)) = attachment_mention_spans(draft).get(index).copied() else {
+        return false;
+    };
+    draft.replace_range(start..end, "");
+    true
+}
+
+fn remove_last_attachment_mention(draft: &mut String) -> bool {
+    let Some(start) = draft.rfind("@attachment:") else {
+        return false;
+    };
+    let Some((start, end)) = attachment_mention_span(draft, start) else {
+        return false;
+    };
+    draft.replace_range(start..end, "");
+    true
+}
+
+fn clear_attachment_mentions(draft: &mut String) -> bool {
+    let mut changed = false;
+    while remove_last_attachment_mention(draft) {
+        changed = true;
+    }
+    changed
+}
+
+/// Move one queued prompt back into the composer for editing.
+fn take_queued_prompt(client: &BackendClient, view: &mut ViewState, id: Option<&str>) {
+    let mut action = json!({"type": "queue_take"});
+    if let Some(id) = id {
+        action["id"] = json!(id);
+    }
+    match client.action(&action) {
+        Ok(value) => {
+            if let Some(text) = value
+                .get("taken")
+                .and_then(|taken| taken.get("text"))
+                .and_then(Value::as_str)
+            {
+                view.draft = text.to_owned();
+                view.cursor = view.draft.chars().count();
+                view.error = None;
+                view.notice = Some(String::from(
+                    "Queued prompt moved to the composer; edit it and press Enter to send",
+                ));
+            } else {
+                view.error = Some(String::from("no queued prompt to edit"));
+            }
+        }
+        Err(error) => view.error = Some(error.to_string()),
+    }
+}
+
+fn toggle_queue_mode(view: &mut ViewState) {
+    view.queue_next_round = !view.queue_next_round;
+    view.notice = Some(format!(
+        "Queued prompts will be delivered: {}",
+        if view.queue_next_round {
+            "next model round"
+        } else {
+            "next turn"
+        }
+    ));
+}
+
+fn finish_rewind_view(view: &mut ViewState, forked: bool, index: usize) {
+    view.modal = None;
+    view.rewind_revision = None;
+    view.rewind_fork = false;
+    let restore_workspace = view.rewind_restore_workspace;
+    view.rewind_restore_workspace = false;
+    view.jump_to_current();
+    view.selection = None;
+    view.notice = Some(if forked {
+        format!("Forked session at message {index}")
+    } else if restore_workspace {
+        format!(
+            "Conversation rewound to message {index}; workspace restored from Git checkpoint (captured tracked/untracked files; later untracked files and external-command effects are not undone)"
+        )
+    } else {
+        String::from("Conversation rewound; files and kernel state are unchanged")
+    });
+}
+
+fn activate_message_action(
+    client: &BackendClient,
+    snapshot: &Value,
+    view: &mut ViewState,
+    option: usize,
+) {
+    let Some(target_index) = view.message_actions_index else {
+        view.modal = None;
+        return;
+    };
+    match option {
+        0 | 1 => {
+            let fork = option == 1;
+            let targets = crate::render::rewind_targets(snapshot);
+            let Some(position) = targets.iter().position(|(index, _)| *index == target_index)
+            else {
+                view.error = Some(String::from("this message is not a safe rewind boundary"));
+                view.modal = None;
+                return;
+            };
+            view.rewind_selected = position;
+            view.rewind_fork = fork;
+            view.rewind_restore_workspace = false;
+            view.rewind_revision = client
+                .action(&json!({"type": "rewind_revision"}))
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("revision")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+            view.modal = Some(String::from("confirm_rewind"));
+        }
+        2 => {
+            let block = snapshot
+                .get("transcript")
+                .and_then(Value::as_array)
+                .and_then(|blocks| blocks.get(target_index));
+            let text = block
+                .and_then(|block| {
+                    block
+                        .get("text")
+                        .or_else(|| block.get("summary"))
+                        .or_else(|| block.get("prose"))
+                })
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            copy_text_to_clipboard(text, "That message has no text to copy", view);
+            view.modal = None;
+            view.message_actions_index = None;
+        }
+        _ => {
+            view.modal = None;
+            view.message_actions_index = None;
+        }
+    }
+}
+
+fn open_rewind_modal(
+    client: &BackendClient,
+    view: &mut ViewState,
+    fork: bool,
+    restore_workspace: bool,
+) {
+    view.rewind_selected = 0;
+    view.rewind_fork = fork;
+    view.rewind_restore_workspace = restore_workspace && !fork;
+    view.rewind_revision = client
+        .action(&json!({"type": "rewind_revision"}))
+        .ok()
+        .and_then(|value| {
+            value
+                .get("revision")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    view.modal = Some(String::from("rewind"));
+}
+
+fn rewind_fork_action(index: usize, expected_revision: Option<&str>) -> Value {
+    let mut action = json!({"type": "rewind_fork", "index": index});
+    if let Some(revision) = expected_revision {
+        action["expected_revision"] = json!(revision);
+    }
+    action
+}
+
+fn rewind_action(index: usize, expected_revision: Option<&str>, restore_workspace: bool) -> Value {
+    let mut action = json!({"type": "rewind", "index": index});
+    if let Some(revision) = expected_revision {
+        action["expected_revision"] = json!(revision);
+    }
+    if restore_workspace {
+        action["restore_workspace"] = json!(true);
+    }
+    action
+}
+
+fn submit_action(text: &str, next_round: bool) -> Value {
+    json!({
+        "type": "submit",
+        "text": text,
+        "mode": if next_round { "next_round" } else { "queue" },
+    })
+}
+
+fn take_ready_send_now(view: &mut ViewState, status: &str) -> Option<String> {
+    if matches!(status, "streaming" | "permission") {
+        return None;
+    }
+    view.pending_send_now.take()
+}
+
+fn begin_send_now(client: &BackendClient, snapshot: &Value, view: &mut ViewState) -> bool {
+    let trimmed = view.draft.trim().to_owned();
+    if trimmed.is_empty() {
+        view.error = Some(String::from("draft is empty"));
+        return false;
+    }
+    if matches!(status_of(snapshot), "streaming" | "permission") {
+        if report_action(client, json!({"type": "cancel"}), view) {
+            view.pending_send_now = Some(trimmed);
+            view.draft.clear();
+            view.cursor = 0;
+            view.notice = Some(String::from(
+                "Stopping the active run; the draft will be sent when it settles",
+            ));
+            return true;
+        }
+        return false;
+    }
+    if report_action(client, submit_action(&trimmed, false), view) {
+        view.draft.clear();
+        view.cursor = 0;
+        view.jump_to_current();
+        view.search = None;
+        view.search_selected = 0;
+        view.notice = Some(String::from("Sent now"));
+        return true;
+    }
+    false
+}
+
+fn composer_click_position(
+    view: &ViewState,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> Option<(String, usize)> {
+    let spec = view.style_spec.clone();
+    let composer_h =
+        crate::render::composer_height_for(&view.draft, view.cursor, &spec, width, height, 0);
+    let top = height.saturating_sub(1 + composer_h);
+    let inward = if spec.composer == crate::style::ComposerStyle::Box {
+        2
+    } else {
+        1
+    };
+    let input_x = inward + 2;
+    let input_w = crate::render::composer_input_width(&spec, width).max(1);
+    let first_y = top + 1;
+    let max_lines = composer_h.saturating_sub(3).max(1);
+    if x < input_x || x >= input_x + input_w || y < first_y || y >= first_y + max_lines {
+        return None;
+    }
+    let layout = crate::render::layout_composer_draft_lines(&view.draft, input_w);
+    let scroll_start = if layout.len() <= max_lines {
+        0
+    } else {
+        layout.len().saturating_sub(max_lines)
+    };
+    let row = y - first_y + scroll_start;
+    let line = layout.get(row)?;
+    let col = x - input_x;
+    let mut offset = 0usize;
+    let mut used = 0usize;
+    for ch in line.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch)
+            .unwrap_or(1)
+            .max(1);
+        if used + cw > col {
+            break;
+        }
+        used += cw;
+        offset += 1;
+    }
+    let prefix: usize = layout
+        .iter()
+        .take(row)
+        .map(|line| line.chars().count() + 1)
+        .sum();
+    let cursor = snap_cursor_to_grapheme(&view.draft, prefix + offset);
+    Some((view.draft.clone(), cursor))
+}
+
+fn submit(
+    client: &BackendClient,
+    view: &mut ViewState,
+    history: &mut Vec<String>,
+    history_index: &mut Option<usize>,
+) {
+    let trimmed = view.draft.trim().to_owned();
+    if trimmed.is_empty() || fault::active("swallow-submit") {
+        return;
+    }
+    if trimmed == "/pause" || trimmed == "/resume" {
+        let paused = trimmed == "/pause";
+        let action = if paused {
+            json!({"type": "harness_pause"})
+        } else {
+            json!({"type": "harness_resume"})
+        };
+        if report_action(client, action, view) {
+            history.push(trimmed);
+            *history_index = None;
+            view.draft.clear();
+            view.cursor = 0;
+            view.scroll = 0;
+            view.search = None;
+            view.notice = Some(String::from(if paused {
+                "Harness paused; resume with /resume"
+            } else {
+                "Harness resumed"
+            }));
+        }
+        return;
+    }
+    if trimmed == "/goal" || trimmed.starts_with("/goal ") {
+        let args = trimmed
+            .strip_prefix("/goal")
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        // The goal command is owned by the Go goal plugin: the TUI sends the
+        // arguments and the plugin returns the typed GoalAction effect.
+        let action = json!({
+            "type": "plugin_action",
+            "id": "goal.command",
+            "context": {"args": args},
+        });
+        if report_action(client, action, view) {
+            history.push(trimmed);
+            *history_index = None;
+            view.draft.clear();
+            view.cursor = 0;
+            view.scroll = 0;
+            view.search = None;
+        }
+        return;
+    }
+    // Send the mention id unchanged; the daemon resolves it from the
+    // content-addressed store at dispatch, so base64 never rides in the draft.
+    if report_action(client, submit_action(&trimmed, view.queue_next_round), view) {
+        history.push(trimmed);
+        *history_index = None;
+        view.draft.clear();
+        view.cursor = 0;
+        view.jump_to_current();
+        view.search = None;
+        view.search_selected = 0;
+    }
+}
+
+fn plugin_keybindings(snapshot: &Value) -> Vec<(String, String, Vec<String>, String)> {
+    snapshot
+        .get("plugin_control")
+        .and_then(|control| control.get("keybindings"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|binding| {
+                    let id = binding.get("id").and_then(Value::as_str)?.to_owned();
+                    let label = binding
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .to_owned();
+                    let keys = binding
+                        .get("keys")
+                        .and_then(Value::as_array)
+                        .map(|keys| {
+                            keys.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let context = binding
+                        .get("context")
+                        .and_then(Value::as_str)
+                        .unwrap_or("global")
+                        .to_owned();
+                    Some((id, label, keys, context))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn plugin_context_matches(context: &str, view: &ViewState) -> bool {
+    match context {
+        "" | "global" => true,
+        "conversation" | "composer" => view.tab == Tab::Conversation,
+        other => other == view.tab.label().to_lowercase(),
+    }
+}
+
+fn match_plugin_key(
+    snapshot: &Value,
+    keymap: &Keymap,
+    key: KeyEvent,
+    view: &ViewState,
+) -> Option<String> {
+    let bindings = plugin_keybindings(snapshot);
+    // User bindings (action id -> key) override plugin defaults.
+    for (action_id, spec) in &keymap.plugin_bindings {
+        let context = bindings
+            .iter()
+            .find(|(id, _, _, _)| id == action_id)
+            .map(|(_, _, _, context)| context.clone())
+            .unwrap_or_else(|| String::from("global"));
+        if !plugin_context_matches(&context, view) {
+            continue;
+        }
+        let binding = crate::keymap::KeyBinding::from(spec.clone());
+        if binding.matches(key.code, key.modifiers) {
+            return Some(action_id.clone());
+        }
+    }
+    for (id, _, keys, context) in bindings {
+        if keymap.plugin_bindings.contains_key(&id) {
+            continue;
+        }
+        if !plugin_context_matches(&context, view) {
+            continue;
+        }
+        for spec in keys {
+            let binding = crate::keymap::KeyBinding::from(spec);
+            if binding.matches(key.code, key.modifiers) {
+                return Some(id.clone());
+            }
+        }
+    }
+    None
+}
+
+fn invoke_plugin_action(
+    client: &BackendClient,
+    action_id: &str,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    let context = json!({
+        "tab": view.tab.label().to_lowercase(),
+        "style": style,
+        "theme": theme,
+    });
+    let action = json!({"type": "plugin_action", "id": action_id, "context": context});
+    match client.action(&action) {
+        Ok(value) => {
+            if let Some(error) = value
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|error| !error.is_empty())
+            {
+                let code = value.get("code").and_then(Value::as_str);
+                view.error = Some(format_error(error, code));
+                return;
+            }
+            view.error = None;
+            if let Some(effects) = value.get("plugin_effects").and_then(Value::as_array) {
+                for effect in effects {
+                    let kind = effect.get("type").and_then(Value::as_str).unwrap_or("");
+                    match kind {
+                        "apply_theme" => {
+                            if let Some(name) = effect.get("theme").and_then(Value::as_str) {
+                                *theme = name.to_owned();
+                                if let Ok(resolved) = catalogs.themes.get(name) {
+                                    view.theme_override = Some(resolved.clone());
+                                }
+                                persist_preferences(catalogs, style, theme, view);
+                            }
+                        }
+                        "apply_style" => {
+                            if let Some(name) = effect.get("style").and_then(Value::as_str) {
+                                *style = name.to_owned();
+                                view.style_spec = catalogs.resolve_style(name);
+                                persist_preferences(catalogs, style, theme, view);
+                            }
+                        }
+                        "notify" => {
+                            if let Some(text) = effect.get("text").and_then(Value::as_str) {
+                                view.error = Some(text.to_owned());
+                            }
+                        }
+                        "open_pane" => {
+                            let pane = effect.get("pane").and_then(Value::as_str).unwrap_or("");
+                            let is_panel = !pane.is_empty()
+                                && snapshot
+                                    .get("plugin_control")
+                                    .and_then(|control| control.get("sidebar"))
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|panels| {
+                                        panels.iter().any(|panel| {
+                                            panel.get("id").and_then(Value::as_str) == Some(pane)
+                                        })
+                                    });
+                            if is_panel {
+                                view.modal = Some(format!("panel:{pane}"));
+                                view.panel_selected = 0;
+                            } else {
+                                view.modal = Some(String::from("plugin_control"));
+                            }
+                        }
+                        "palette_command" => {
+                            if let Some(id) = effect.get("id").and_then(Value::as_str) {
+                                execute_palette(client, id, snapshot, style, theme, view, catalogs);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            view.error = Some(clean_backend_error(&error.to_string()));
+        }
+    }
+}
+
+fn resolved_theme(view: &ViewState, theme_name: &str, catalogs: &UiCatalogs) -> automata_ui::Theme {
+    view.theme_override
+        .clone()
+        .or_else(|| catalogs.themes.get(theme_name).ok().cloned())
+        .or_else(|| catalogs.themes.themes().first().cloned())
+        .expect("bundled theme catalog is not empty")
+}
+
+fn active_session_id(snapshot: &Value) -> Option<String> {
+    snapshot
+        .get("session")
+        .and_then(|session| session.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            snapshot
+                .get("open_sessions")
+                .or_else(|| snapshot.get("sessions"))
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("active").and_then(Value::as_bool) == Some(true))
+                        .or_else(|| items.first())
+                })
+                .and_then(|item| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
+fn handle_wheel(
+    snapshot: &Value,
+    view: &mut ViewState,
+    up: bool,
+    modifiers: KeyModifiers,
+    width: usize,
+    height: usize,
+    theme: &automata_ui::Theme,
+) {
+    let area = crate::render::content_area(&view.style_spec, view, width, height);
+    let block_jump =
+        modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::SHIFT);
+    match view.tab {
+        Tab::Conversation => {
+            if up {
+                view.scroll_conversation(-3);
+            } else {
+                view.scroll_conversation(3);
+            }
+        }
+        Tab::DebugRaw => {
+            let pretty = crate::views::debug_raw_pretty(snapshot);
+            let lines = pretty.lines().count();
+            let content_h = area.h.saturating_sub(4).max(1);
+            let limit = lines.saturating_sub(content_h);
+            if up {
+                view.scroll = view.scroll.saturating_sub(3);
+            } else {
+                view.scroll = view.scroll.saturating_add(3).min(limit);
+            }
+        }
+        Tab::Repl => {
+            if block_jump {
+                let len = crate::views::repl_cells_len(snapshot);
+                move_selection(&mut view.repl_selected, len, if up { -1 } else { 1 });
+                view.scroll = crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+            } else {
+                let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
+                view.scroll = if up {
+                    view.scroll.saturating_sub(3)
+                } else {
+                    view.scroll.saturating_add(3).min(limit)
+                };
+            }
+        }
+        Tab::Context => {
+            if block_jump {
+                let len = snapshot
+                    .get("context")
+                    .and_then(|context| context.get("rounds"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                move_selection(&mut view.context_selected, len, if up { -1 } else { 1 });
+                view.scroll = crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+            } else {
+                let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
+                view.scroll = if up {
+                    view.scroll.saturating_sub(3)
+                } else {
+                    view.scroll.saturating_add(3).min(limit)
+                };
+            }
+        }
+        _ => {}
+    }
+}
+
+fn close_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewState, id: String) {
+    let Some(index) = snapshot
+        .get("open_sessions")
+        .or_else(|| snapshot.get("sessions"))
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .position(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        })
+    else {
+        return;
+    };
+    let active = active_session_id(snapshot).as_deref() == Some(id.as_str());
+    if report_action(
+        client,
+        json!({"type": "close_session_tab", "session": id}),
+        view,
+    ) {
+        view.closed_session_tabs.push((id, index));
+        if view.closed_session_tabs.len() > 25 {
+            let excess = view.closed_session_tabs.len() - 25;
+            view.closed_session_tabs.drain(..excess);
+        }
+        if active {
+            view.draft.clear();
+            view.cursor = 0;
+            view.search = None;
+            view.expanded_shows.clear();
+        }
+    }
+}
+
+fn reopen_closed_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
+    while let Some((id, _index)) = view.closed_session_tabs.pop() {
+        let exists = snapshot
+            .get("sessions")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            });
+        if !exists {
+            continue;
+        }
+        let already_open = snapshot
+            .get("open_sessions")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            });
+        if already_open {
+            continue;
+        }
+        if report_action(
+            client,
+            json!({"type": "select_session", "session": id}),
+            view,
+        ) {
+            view.expanded_shows.clear();
+        }
+        return;
+    }
+}
+
+fn report_action(client: &BackendClient, action: Value, view: &mut ViewState) -> bool {
+    match client.action(&action) {
+        Ok(value) => {
+            if let Some(error) = value
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|error| !error.is_empty())
+            {
+                let code = value.get("code").and_then(Value::as_str);
+                view.error = Some(format_error(error, code));
+                false
+            } else {
+                view.error = None;
+                true
+            }
+        }
+        Err(error) => {
+            view.error = Some(clean_backend_error(&error.to_string()));
+            false
+        }
+    }
+}
+
+fn format_error(message: &str, code: Option<&str>) -> String {
+    match code {
+        Some(code) if !code.is_empty() => format!("{message} ({code})"),
+        _ => message.to_owned(),
+    }
+}
+
+fn clean_backend_error(raw: &str) -> String {
+    if let Some(index) = raw.rfind('{') {
+        if let Ok(value) = serde_json::from_str::<Value>(&raw[index..]) {
+            if let Some(message) = value.get("error").and_then(Value::as_str) {
+                return format_error(message, value.get("code").and_then(Value::as_str));
+            }
+        }
+    }
+    raw.to_owned()
+}
+
+fn pending_permission_block(snapshot: &Value) -> Option<&Value> {
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .and_then(|blocks| {
+            blocks.iter().rev().find(|block| {
+                block.get("type").and_then(Value::as_str) == Some("permission")
+                    && block.get("state").and_then(Value::as_str) == Some("pending")
+            })
+        })
+}
+
+fn pending_permission_id(snapshot: &Value) -> Option<String> {
+    pending_permission_block(snapshot)
+        .and_then(|block| block.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn question_options(block: &Value) -> Vec<String> {
+    block
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn send_ask_answer(
+    client: &BackendClient,
+    snapshot: &Value,
+    reply: Value,
+    view: &mut ViewState,
+) -> bool {
+    let Some(question) = pending_permission_id(snapshot) else {
+        view.error = Some(String::from("no pending question"));
+        return false;
+    };
+    let mut action = json!({"type": "ask_answer", "question": question});
+    if let Value::Object(fields) = reply
+        && let Some(target) = action.as_object_mut()
+    {
+        for (key, value) in fields {
+            target.insert(key, value);
+        }
+    }
+    let ok = report_action(client, action, view);
+    if ok {
+        view.ask_answer.clear();
+        view.ask_selected = 0;
+    }
+    ok
+}
+
+fn decide_permission(
+    client: &BackendClient,
+    snapshot: &Value,
+    decision: &str,
+    view: &mut ViewState,
+) {
+    if let Some(block) = pending_permission_block(snapshot)
+        && block.get("action").and_then(Value::as_str) == Some("operator.ask")
+    {
+        if decision == "deny" {
+            send_ask_answer(client, snapshot, json!({"decline": true}), view);
+            return;
+        }
+        let options = question_options(block);
+        if options.is_empty() {
+            let text = view.ask_answer.trim().to_owned();
+            if text.is_empty() {
+                view.modal = Some(String::from("permission"));
+                return;
+            }
+            send_ask_answer(client, snapshot, json!({"text": text}), view);
+        } else {
+            let index = view.ask_selected.min(options.len().saturating_sub(1));
+            send_ask_answer(client, snapshot, json!({"index": index}), view);
+        }
+        return;
+    }
+    let Some(permission) = pending_permission_id(snapshot) else {
+        view.error = Some(String::from("no pending permission request"));
+        return;
+    };
+    let normalized = match decision {
+        "approve" => "once",
+        other => other,
+    };
+    let decision = if fault::active("wrong-permission") {
+        if normalized == "deny" { "once" } else { "deny" }
+    } else {
+        normalized
+    };
+    report_action(
+        client,
+        json!({"type": "permission_answer", "permission": permission, "decision": decision}),
+        view,
+    );
+}
+
+fn switch_session(client: &BackendClient, snapshot: &Value, delta: isize, view: &mut ViewState) {
+    let sessions = snapshot
+        .get("open_sessions")
+        .and_then(Value::as_array)
+        .or_else(|| snapshot.get("sessions").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default();
+    if sessions.is_empty() {
+        return;
+    }
+    let active = sessions
+        .iter()
+        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true))
+        .unwrap_or(0);
+    let count = sessions.len() as isize;
+    let next = ((active as isize + delta).rem_euclid(count)) as usize;
+    if let Some(id) = sessions
+        .get(next)
+        .and_then(|item| item.get("id"))
+        .and_then(Value::as_str)
+    {
+        if report_action(
+            client,
+            json!({"type": "select_session", "session": id}),
+            view,
+        ) {
+            view.draft.clear();
+            view.cursor = 0;
+            view.search = None;
+            view.expanded_shows.clear();
+        }
+    }
+}
+
+fn toggle_show(view: &mut ViewState, id: &str) {
+    if !view.expanded_shows.remove(id) {
+        view.expanded_shows.insert(id.to_owned());
+    }
+}
+
+fn toggle_all_context_shows(snapshot: &Value, view: &mut ViewState) {
+    let ids: Vec<String> = crate::render::show_context_entries(snapshot)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let all_expanded = ids.iter().all(|id| view.expanded_shows.contains(id));
+    for id in ids {
+        if all_expanded {
+            view.expanded_shows.remove(&id);
+        } else {
+            view.expanded_shows.insert(id);
+        }
+    }
+}
+
+fn cycle_style(
+    client: &BackendClient,
+    style: &mut String,
+    theme: &str,
+    catalogs: &UiCatalogs,
+    view: &mut ViewState,
+) {
+    let next = catalogs.styles.next(style);
+    *style = next.clone();
+    view.style_spec = catalogs.resolve_style(&next);
+    let _ = report_action(client, json!({"type": "set_style", "style": next}), view);
+    persist_preferences(catalogs, style, theme, view);
+}
+
+fn cycle_model(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
+    let models: Vec<&str> = snapshot
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if models.is_empty() {
+        return;
+    }
+    let current = snapshot
+        .get("session")
+        .and_then(|session| session.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let next = models
+        .iter()
+        .position(|id| *id == current)
+        .map(|index| models[(index + 1) % models.len()])
+        .unwrap_or(models[0]);
+    let _ = report_action(client, json!({"type": "set_model", "model": next}), view);
+}
+
+fn cycle_agent(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
+    let current = snapshot
+        .get("session")
+        .and_then(|session| session.get("agent"))
+        .and_then(Value::as_str)
+        .unwrap_or("implementer");
+    let next = if current == "plan" {
+        "implementer"
+    } else {
+        "plan"
+    };
+    let _ = report_action(client, json!({"type": "set_agent", "agent": next}), view);
+}
+
+fn reset_picker(view: &mut ViewState) {
+    view.picker = None;
+    view.picker_title.clear();
+    view.picker_items.clear();
+    view.picker_ids.clear();
+    view.picker_selected = 0;
+    view.picker_query.clear();
+    view.picker_hint.clear();
+}
+
+fn open_picker(
+    kind: &str,
+    snapshot: &Value,
+    style: &str,
+    theme: &str,
+    view: &mut ViewState,
+    catalogs: &UiCatalogs,
+) {
+    if kind == "theme" {
+        view.theme_before_picker = Some(theme.to_owned());
+    }
+    view.picker = Some(kind.to_owned());
+    view.picker_query.clear();
+    view.picker_selected = 0;
+    refresh_picker_items(kind, snapshot, style, theme, view, catalogs);
+    if let Some(current) = view
+        .picker_ids
+        .iter()
+        .position(|id| id == style || id == theme)
+    {
+        view.picker_selected = current;
+    }
+    if kind == "theme" {
+        preview_selected_theme(view, catalogs);
+    }
+}
+
+fn refresh_picker_items(
+    kind: &str,
+    snapshot: &Value,
+    style: &str,
+    theme: &str,
+    view: &mut ViewState,
+    catalogs: &UiCatalogs,
+) {
+    let query = view.picker_query.to_lowercase();
+    let mut items: Vec<(String, String)> = Vec::new();
+    match kind {
+        "model" => {
+            let current = snapshot
+                .get("session")
+                .and_then(|session| session.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            for model in snapshot
+                .get("models")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+            {
+                let id = text_value(model, "id");
+                if id.is_empty() {
+                    continue;
+                }
+                let label = text_value(model, "label");
+                let provider = text_value(model, "provider");
+                let context = model.get("context").and_then(Value::as_u64).unwrap_or(0);
+                let efforts = model
+                    .get("efforts")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_default();
+                let auth = model
+                    .get("auth")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let context_source = model
+                    .get("context_source")
+                    .and_then(Value::as_str)
+                    .map_or_else(String::new, |source| format!(" ({source})"));
+                let max_output = model
+                    .get("max_output")
+                    .and_then(Value::as_u64)
+                    .map_or_else(|| String::from("?"), |value| value.to_string());
+                let capabilities = model
+                    .get("capabilities")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                let conflicts = model
+                    .get("conflicts")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    })
+                    .unwrap_or_default();
+                let conflict_suffix = if conflicts.is_empty() {
+                    String::new()
+                } else {
+                    format!("  conflict: {conflicts}")
+                };
+                let marker = if id == current { "●" } else { " " };
+                let display = format!(
+                    "{marker} {provider}/{id}  {label}  ctx {}{context_source}  max_out {max_output}  effort {efforts}  caps [{capabilities}]  auth {auth}{conflict_suffix}",
+                    if context > 0 {
+                        format!("{}k", context / 1000)
+                    } else {
+                        String::from("?")
+                    }
+                );
+                if query.is_empty()
+                    || display.to_lowercase().contains(&query)
+                    || id.to_lowercase().contains(&query)
+                {
+                    items.push((id, display));
+                }
+            }
+        }
+        "effort" => {
+            let current = snapshot
+                .get("effort")
+                .and_then(|effort| effort.get("level"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let offered = snapshot
+                .get("effort")
+                .and_then(|effort| effort.get("offered"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for level in offered {
+                let Some(level) = level.as_str() else {
+                    continue;
+                };
+                let marker = if level == current { "●" } else { " " };
+                items.push((level.to_owned(), format!("{marker} {level}")));
+            }
+        }
+        "agent" => {
+            let current = snapshot
+                .get("session")
+                .and_then(|session| session.get("agent"))
+                .and_then(Value::as_str)
+                .unwrap_or("implementer");
+            let agents = snapshot
+                .get("agents")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if agents.is_empty() {
+                for (id, label) in [("plan", "Plan"), ("implementer", "Build")] {
+                    let marker = if id == current { "●" } else { " " };
+                    items.push((id.to_owned(), format!("{marker} {label}  {id}")));
+                }
+            } else {
+                for agent in agents {
+                    let id = text_value(&agent, "id");
+                    let label = text_value(&agent, "label");
+                    let description = text_value(&agent, "description");
+                    let marker = if id == current { "●" } else { " " };
+                    items.push((id.clone(), format!("{marker} {label}  {id}  {description}")));
+                }
+            }
+        }
+        "theme" => {
+            let mut dark: Vec<&automata_ui::Theme> = Vec::new();
+            let mut light: Vec<&automata_ui::Theme> = Vec::new();
+            for item in catalogs.themes.themes() {
+                if item.dark {
+                    dark.push(item);
+                } else {
+                    light.push(item);
+                }
+            }
+            let grouped = [("Dark themes", dark), ("Light themes", light)];
+            for (group, entries) in grouped {
+                if entries.is_empty() {
+                    continue;
+                }
+                if query.is_empty() || group.to_lowercase().contains(&query) {
+                    items.push((String::from("__group__"), format!("── {group} ──")));
+                }
+                for item in entries {
+                    let label = format!("{}  {}  {}", item.name, item.label, item.description);
+                    if query.is_empty()
+                        || label.to_lowercase().contains(&query)
+                        || item.name.contains(&query)
+                    {
+                        let marker = if item.name == *theme { "●" } else { " " };
+                        items.push((item.name.clone(), format!("{marker} {label}")));
+                    }
+                }
+            }
+            let _ = style;
+        }
+        "skin" => {
+            let mut dark: Vec<&crate::style::StyleSpec> = Vec::new();
+            let mut light: Vec<&crate::style::StyleSpec> = Vec::new();
+            for item in catalogs.styles.styles() {
+                let is_dark = catalogs.themes.get(&item.name).map_or(true, |t| t.dark);
+                if is_dark {
+                    dark.push(item);
+                } else {
+                    light.push(item);
+                }
+            }
+            let grouped = [("Dark styles", dark), ("Light styles", light)];
+            for (group, entries) in grouped {
+                if entries.is_empty() {
+                    continue;
+                }
+                if query.is_empty() || group.to_lowercase().contains(&query) {
+                    items.push((String::from("__group__"), format!("── {group} ──")));
+                }
+                for item in entries {
+                    let label = format!("{}  {}  {}", item.name, item.label, item.description);
+                    if query.is_empty()
+                        || label.to_lowercase().contains(&query)
+                        || item.name.contains(&query)
+                    {
+                        let marker = if item.name == *style { "●" } else { " " };
+                        items.push((item.name.clone(), format!("{marker} {label}")));
+                    }
+                }
+            }
+        }
+        "plugin_action" => {
+            for (id, label) in &view.plugin_commands {
+                if query.is_empty() || label.to_lowercase().contains(&query) || id.contains(&query)
+                {
+                    items.push((id.clone(), label.clone()));
+                }
+            }
+        }
+        _ => {}
+    }
+    view.picker_items = items.iter().map(|(_, label)| label.clone()).collect();
+    view.picker_ids = items.iter().map(|(id, _)| id.clone()).collect();
+    view.picker_title = match kind {
+        "model" => String::from("Select model"),
+        "effort" => String::from("Select effort level"),
+        "agent" => String::from("Select agent"),
+        "theme" => String::from("Select theme (live preview)"),
+        "skin" => String::from("Select skin layout"),
+        "plugin_action" => String::from("Plugin actions"),
+        _ => String::from("Select"),
+    };
+    view.picker_hint = match kind {
+        "model" => String::from("type to filter · Enter select · Esc close"),
+        "theme" => String::from("↑/↓ live preview · Enter apply · e edit copy · Esc revert"),
+        "skin" => String::from("Enter apply · Esc close"),
+        _ => String::from("Enter select · Esc close"),
+    };
+    if view.picker_selected >= view.picker_items.len() {
+        view.picker_selected = view.picker_items.len().saturating_sub(1);
+    }
+    view.picker_selected = skip_group(view, view.picker_selected, true);
+}
+
+fn text_value(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn preview_selected_theme(view: &mut ViewState, catalogs: &UiCatalogs) {
+    if let Some(id) = view.picker_ids.get(view.picker_selected).cloned()
+        && let Ok(resolved) = catalogs.themes.get(&id)
+    {
+        view.theme_override = Some(resolved.clone());
+    }
+}
+
+fn close_picker(theme: &str, view: &mut ViewState, catalogs: &UiCatalogs, revert: bool) {
+    let kind = view.picker.clone().unwrap_or_default();
+    if kind == "theme" && revert {
+        if let Some(original) = view.theme_before_picker.clone() {
+            if let Ok(resolved) = catalogs.themes.get(&original) {
+                view.theme_override = Some(resolved.clone());
+            }
+            let _ = theme;
+        }
+        view.theme_before_picker = None;
+    } else {
+        view.theme_before_picker = None;
+    }
+    reset_picker(view);
+}
+
+fn skip_group(view: &ViewState, mut index: usize, forward: bool) -> usize {
+    let len = view.picker_ids.len();
+    if len == 0 {
+        return 0;
+    }
+    for _ in 0..len {
+        let is_group = view
+            .picker_ids
+            .get(index)
+            .is_some_and(|id| id == "__group__");
+        if !is_group {
+            return index;
+        }
+        index = if forward {
+            (index + 1) % len
+        } else if index == 0 {
+            len - 1
+        } else {
+            index - 1
+        };
+    }
+    index
+}
+
+fn select_picker(
+    client: &BackendClient,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    let kind = view.picker.clone().unwrap_or_default();
+    let selected = skip_group(view, view.picker_selected, true);
+    let selected_id = view.picker_ids.get(selected).cloned();
+    if selected_id.as_deref() == Some("__group__") {
+        return;
+    }
+    let Some(id) = selected_id else {
+        close_picker(theme, view, catalogs, true);
+        return;
+    };
+    match kind.as_str() {
+        "model" => {
+            let _ = report_action(client, json!({"type": "set_model", "model": id}), view);
+            reset_picker(view);
+        }
+        "effort" => {
+            let _ = report_action(client, json!({"type": "set_effort", "level": id}), view);
+            reset_picker(view);
+        }
+        "agent" => {
+            let _ = report_action(client, json!({"type": "set_agent", "agent": id}), view);
+            reset_picker(view);
+        }
+        "theme" => {
+            *theme = id.clone();
+            if let Ok(resolved) = catalogs.themes.get(&id) {
+                view.theme_override = Some(resolved.clone());
+            }
+            if snapshot.get("plugin_control").is_some() {
+                let _ = report_action(
+                    client,
+                    json!({"type": "plugin_control", "action": {"type": "apply", "theme": id}}),
+                    view,
+                );
+            }
+            view.theme_before_picker = None;
+            persist_preferences(catalogs, style, theme, view);
+            reset_picker(view);
+        }
+        "skin" => {
+            *style = id.clone();
+            view.style_spec = catalogs.resolve_style(&id);
+            let _ = report_action(
+                client,
+                json!({"type": "set_style", "style": id.clone()}),
+                view,
+            );
+            if snapshot.get("plugin_control").is_some() {
+                let _ = report_action(
+                    client,
+                    json!({"type": "plugin_control", "action": {"type": "apply", "style": id}}),
+                    view,
+                );
+            }
+            persist_preferences(catalogs, style, theme, view);
+            reset_picker(view);
+        }
+        "plugin_action" => {
+            reset_picker(view);
+            execute_palette(client, &id, snapshot, style, theme, view, catalogs);
+        }
+        _ => reset_picker(view),
+    }
+    let _ = theme;
+}
+
+fn handle_picker_key(
+    client: &BackendClient,
+    key: KeyEvent,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    let kind = view.picker.clone().unwrap_or_default();
+    match key.code {
+        KeyCode::Esc => {
+            close_picker(theme, view, catalogs, true);
+        }
+        KeyCode::Up => {
+            if !view.picker_ids.is_empty() {
+                let len = view.picker_ids.len();
+                let previous = if view.picker_selected == 0 {
+                    len - 1
+                } else {
+                    view.picker_selected - 1
+                };
+                view.picker_selected = skip_group(view, previous, false);
+                if kind == "theme" {
+                    preview_selected_theme(view, catalogs);
+                }
+            }
+        }
+        KeyCode::Down => {
+            if !view.picker_ids.is_empty() {
+                let next = (view.picker_selected + 1) % view.picker_ids.len();
+                view.picker_selected = skip_group(view, next, true);
+                if kind == "theme" {
+                    preview_selected_theme(view, catalogs);
+                }
+            }
+        }
+        KeyCode::Home => {
+            view.picker_selected = skip_group(view, 0, true);
+            if kind == "theme" {
+                preview_selected_theme(view, catalogs);
+            }
+        }
+        KeyCode::End => {
+            view.picker_selected = skip_group(view, view.picker_ids.len().saturating_sub(1), false);
+            if kind == "theme" {
+                preview_selected_theme(view, catalogs);
+            }
+        }
+        KeyCode::Enter => {
+            select_picker(client, snapshot, style, theme, view, catalogs);
+        }
+        KeyCode::Char('e')
+            if kind == "theme"
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            let source = view
+                .picker_ids
+                .get(view.picker_selected)
+                .cloned()
+                .unwrap_or_else(|| theme.clone());
+            open_theme_editor(&source, theme, view, catalogs);
+        }
+        KeyCode::Backspace if kind == "model" => {
+            view.picker_query.pop();
+            view.picker_selected = 0;
+            refresh_picker_items(&kind, snapshot, style, theme, view, catalogs);
+        }
+        KeyCode::Char(ch)
+            if kind == "model"
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            view.picker_query.push(ch);
+            view.picker_selected = 0;
+            refresh_picker_items(&kind, snapshot, style, theme, view, catalogs);
+        }
+        _ => {}
+    }
+}
+
+fn open_theme_editor(source: &str, theme: &str, view: &mut ViewState, catalogs: &UiCatalogs) {
+    let base = view
+        .theme_override
+        .clone()
+        .or_else(|| catalogs.themes.get(source).ok().cloned())
+        .or_else(|| catalogs.themes.get(theme).ok().cloned());
+    let Some(mut draft) = base else {
+        return;
+    };
+    let name = if source.ends_with("-custom") {
+        source.to_owned()
+    } else {
+        format!("{source}-custom")
+    };
+    draft.name = name.clone();
+    draft.label = format!("{} Custom", draft.label);
+    let original = theme.to_owned();
+    view.theme_before_picker = Some(theme.to_owned());
+    view.theme_editor = Some(crate::ThemeEditorState {
+        theme: draft.clone(),
+        original: original.clone(),
+        role_index: 0,
+        editing: false,
+        input: String::new(),
+        message: String::from("editing live preview — s save, Esc cancel"),
+    });
+    view.picker = None;
+    view.theme_override = Some(draft);
+    let _ = theme;
+}
+
+fn theme_editor_seed(editor: &crate::ThemeEditorState) -> String {
+    let role = editor.selected_role();
+    if let Some(key) = role.strip_prefix("syntax.") {
+        let style = editor.theme.syntax_style(key);
+        let mut attrs = String::new();
+        if style.bold {
+            attrs.push('B');
+        }
+        if style.italic {
+            attrs.push('I');
+        }
+        if style.underline {
+            attrs.push('U');
+        }
+        if style.dim {
+            attrs.push('D');
+        }
+        if style.reverse {
+            attrs.push('R');
+        }
+        format!("{} {attrs}", style.fg)
+    } else {
+        editor
+            .theme
+            .tokens
+            .role(&role)
+            .unwrap_or("#000000")
+            .to_owned()
+    }
+}
+
+fn handle_theme_editor_key(
+    key: KeyEvent,
+    style: &str,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    let Some(editor) = view.theme_editor.as_mut() else {
+        return;
+    };
+    if editor.editing {
+        match key.code {
+            KeyCode::Enter => match editor.apply_input() {
+                Ok(()) => {
+                    editor.editing = false;
+                    editor.input.clear();
+                    editor.message = String::from("applied — enter to edit again, s to save");
+                }
+                Err(error) => editor.message = error,
+            },
+            KeyCode::Esc => {
+                editor.editing = false;
+                editor.input.clear();
+            }
+            KeyCode::Backspace => {
+                editor.input.pop();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                editor.input.push(ch);
+            }
+            _ => {}
+        }
+        let preview = editor.theme.clone();
+        view.theme_override = Some(preview);
+        return;
+    }
+    let roles = crate::ThemeEditorState::roles();
+    match key.code {
+        KeyCode::Esc => {
+            let original = editor.original.clone();
+            let restore_name = view
+                .theme_before_picker
+                .clone()
+                .unwrap_or_else(|| theme.clone());
+            let _ = original;
+            view.theme_editor = None;
+            view.theme_before_picker = None;
+            if let Ok(resolved) = catalogs.themes.get(&restore_name) {
+                view.theme_override = Some(resolved.clone());
+            }
+            let _ = theme;
+            return;
+        }
+        KeyCode::Up => {
+            editor.role_index = editor.role_index.saturating_sub(1);
+            editor.message.clear();
+        }
+        KeyCode::Down => {
+            editor.role_index = (editor.role_index + 1).min(roles.len().saturating_sub(1));
+            editor.message.clear();
+        }
+        KeyCode::Enter => {
+            editor.editing = true;
+            editor.input = theme_editor_seed(editor);
+            editor.message =
+                String::from("type #rrggbb and optional flags B I U D R, Enter apply, Esc cancel");
+        }
+        KeyCode::Char('s') => {
+            let draft = editor.theme.clone();
+            match catalogs.save_theme(&draft) {
+                Ok(path) => {
+                    let name = draft.name.clone();
+                    if let Err(error) = catalogs.reload() {
+                        view.error = Some(format!("theme saved but reload failed: {error}"));
+                    }
+                    *theme = name.clone();
+                    view.theme_override = catalogs.themes.get(&name).ok().cloned().or(Some(draft));
+                    view.theme_editor = None;
+                    view.theme_before_picker = None;
+                    view.error = None;
+                    persist_preferences(catalogs, style, theme, view);
+                    let _ = path;
+                    return;
+                }
+                Err(error) => {
+                    editor.message = format!("save failed: {error}");
+                }
+            }
+        }
+        KeyCode::Char(ch)
+            if matches!(
+                ch,
+                'b' | 'B' | 'i' | 'I' | 'u' | 'U' | 'd' | 'D' | 'r' | 'R'
+            ) =>
+        {
+            let role = editor.selected_role();
+            if let Some(key_name) = role.strip_prefix("syntax.") {
+                let mut style = editor.theme.syntax_style(key_name);
+                match ch.to_ascii_lowercase() {
+                    'b' => style.bold = !style.bold,
+                    'i' => style.italic = !style.italic,
+                    'u' => style.underline = !style.underline,
+                    'd' => style.dim = !style.dim,
+                    'r' => style.reverse = !style.reverse,
+                    _ => {}
+                }
+                editor
+                    .theme
+                    .syntax_styles
+                    .insert(key_name.to_owned(), style);
+                editor.message = format!("toggled {} on {key_name}", ch.to_ascii_lowercase());
+            } else {
+                editor.message = String::from("attributes apply to syntax roles only");
+            }
+        }
+        _ => {}
+    }
+    let preview = editor.theme.clone();
+    view.theme_override = Some(preview);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct KnownProvider {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) base_url: &'static str,
+    pub(crate) models: &'static [&'static str],
+}
+
+/// Curated known-provider catalogue offered by the Providers menu. The list is
+/// intentionally broad: every entry can be connected with a secure credential
+/// and its models populate the picker after discovery.
+pub(crate) const KNOWN_PROVIDERS: &[KnownProvider] = &[
+    KnownProvider {
+        id: "refuseless",
+        label: "Refuseless",
+        base_url: "https://api.refuseless.com/v1",
+        models: &[
+            "deepseek-v4.1-flash-fast",
+            "deepseek-v4.1-flash-1214",
+            "glm-5.3-abliterated",
+        ],
+    },
+    KnownProvider {
+        id: "openai",
+        label: "OpenAI",
+        base_url: "https://api.openai.com/v1",
+        models: &["gpt-5", "gpt-4.1", "o4-mini"],
+    },
+    KnownProvider {
+        id: "anthropic",
+        label: "Anthropic",
+        base_url: "https://api.anthropic.com/v1",
+        models: &["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"],
+    },
+    KnownProvider {
+        id: "google",
+        label: "Google Gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta",
+        models: &["gemini-2.5-pro", "gemini-2.5-flash"],
+    },
+    KnownProvider {
+        id: "openrouter",
+        label: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        models: &["deepseek/deepseek-chat", "anthropic/claude-sonnet-4"],
+    },
+    KnownProvider {
+        id: "deepseek",
+        label: "DeepSeek",
+        base_url: "https://api.deepseek.com/v1",
+        models: &["deepseek-chat", "deepseek-reasoner"],
+    },
+    KnownProvider {
+        id: "xai",
+        label: "xAI Grok",
+        base_url: "https://api.x.ai/v1",
+        models: &["grok-4", "grok-code-fast-1"],
+    },
+    KnownProvider {
+        id: "groq",
+        label: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        models: &["llama-3.3-70b-versatile", "qwen/qwen3-32b"],
+    },
+    KnownProvider {
+        id: "mistral",
+        label: "Mistral",
+        base_url: "https://api.mistral.ai/v1",
+        models: &["mistral-large-latest", "codestral-latest"],
+    },
+    KnownProvider {
+        id: "together",
+        label: "Together AI",
+        base_url: "https://api.together.xyz/v1",
+        models: &["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-Coder"],
+    },
+    KnownProvider {
+        id: "fireworks",
+        label: "Fireworks AI",
+        base_url: "https://api.fireworks.ai/inference/v1",
+        models: &["accounts/fireworks/models/deepseek-v3"],
+    },
+    KnownProvider {
+        id: "perplexity",
+        label: "Perplexity",
+        base_url: "https://api.perplexity.ai",
+        models: &["sonar-pro", "sonar"],
+    },
+    KnownProvider {
+        id: "cohere",
+        label: "Cohere",
+        base_url: "https://api.cohere.com/v2",
+        models: &["command-a-03-2025"],
+    },
+    KnownProvider {
+        id: "cerebras",
+        label: "Cerebras",
+        base_url: "https://api.cerebras.ai/v1",
+        models: &["llama-4-scout-17b-16e-instruct"],
+    },
+    KnownProvider {
+        id: "sambanova",
+        label: "SambaNova",
+        base_url: "https://api.sambanova.ai/v1",
+        models: &["Meta-Llama-3.1-70B-Instruct"],
+    },
+    KnownProvider {
+        id: "deepinfra",
+        label: "DeepInfra",
+        base_url: "https://api.deepinfra.com/v1/openai",
+        models: &["deepseek-ai/DeepSeek-V3"],
+    },
+    KnownProvider {
+        id: "novita",
+        label: "Novita AI",
+        base_url: "https://api.novita.ai/v3/openai",
+        models: &["deepseek/deepseek-v3"],
+    },
+    KnownProvider {
+        id: "hyperbolic",
+        label: "Hyperbolic",
+        base_url: "https://api.hyperbolic.xyz/v1",
+        models: &["meta-llama/Llama-3.3-70B-Instruct"],
+    },
+    KnownProvider {
+        id: "siliconflow",
+        label: "SiliconFlow",
+        base_url: "https://api.siliconflow.cn/v1",
+        models: &["deepseek-ai/DeepSeek-V3"],
+    },
+    KnownProvider {
+        id: "moonshot",
+        label: "Moonshot Kimi",
+        base_url: "https://api.moonshot.ai/v1",
+        models: &["kimi-k2-0905-preview"],
+    },
+    KnownProvider {
+        id: "zhipu",
+        label: "Zhipu GLM",
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        models: &["glm-4.6"],
+    },
+    KnownProvider {
+        id: "dashscope",
+        label: "Qwen DashScope",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        models: &["qwen3-coder-plus", "qwen-max"],
+    },
+    KnownProvider {
+        id: "minimax",
+        label: "MiniMax",
+        base_url: "https://api.minimax.io/v1",
+        models: &["MiniMax-M2"],
+    },
+    KnownProvider {
+        id: "synthetic",
+        label: "Synthetic",
+        base_url: "https://api.synthetic.new/v1",
+        models: &["hf:deepseek-ai/DeepSeek-V4.1-Flash-1017"],
+    },
+    KnownProvider {
+        id: "opencode-go",
+        label: "OpenCode Go",
+        base_url: "https://api.opencode.ai/v1",
+        models: &["deepseek-v4.1-flash"],
+    },
+    KnownProvider {
+        id: "github-models",
+        label: "GitHub Models",
+        base_url: "https://models.github.ai/inference",
+        models: &["openai/gpt-4.1"],
+    },
+    KnownProvider {
+        id: "azure-openai",
+        label: "Azure OpenAI",
+        base_url: "https://YOUR-RESOURCE.openai.azure.com/openai/v1",
+        models: &["gpt-4.1"],
+    },
+    KnownProvider {
+        id: "ollama",
+        label: "Ollama (local)",
+        base_url: "http://127.0.0.1:11434/v1",
+        models: &["qwen3", "deepseek-r1", "llama3"],
+    },
+    KnownProvider {
+        id: "lmstudio",
+        label: "LM Studio (local)",
+        base_url: "http://127.0.0.1:1234/v1",
+        models: &["local-model"],
+    },
+    KnownProvider {
+        id: "vllm",
+        label: "vLLM (local)",
+        base_url: "http://127.0.0.1:8000/v1",
+        models: &["local-model"],
+    },
+    KnownProvider {
+        id: "llamacpp",
+        label: "llama.cpp server",
+        base_url: "http://127.0.0.1:8080/v1",
+        models: &["local-model"],
+    },
+];
+
+fn session_entries(snapshot: &Value, query: &str) -> Vec<(String, String, String, u64)> {
+    let needle = query.trim().to_lowercase();
+    let mut rows: Vec<(u64, String, String, String)> = snapshot
+        .get("sessions")
+        .and_then(Value::as_array)
+        .map(|sessions| {
+            sessions
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str)?.to_owned();
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Session")
+                        .to_owned();
+                    let status = item
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("idle")
+                        .to_owned();
+                    let updated = item.get("updated_at").and_then(Value::as_u64).unwrap_or(0);
+                    if !needle.is_empty()
+                        && !title.to_lowercase().contains(&needle)
+                        && !id.to_lowercase().contains(&needle)
+                        && !status.to_lowercase().contains(&needle)
+                    {
+                        return None;
+                    }
+                    Some((updated, id, title, status))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+    rows.into_iter()
+        .map(|(updated, id, title, status)| (id, title, status, updated))
+        .collect()
+}
+
+fn day_bucket(updated_ms: u64, now_ms: u64) -> String {
+    const DAY: u64 = 86_400_000;
+    if updated_ms == 0 {
+        return String::from("Undated");
+    }
+    let today = now_ms / DAY;
+    let day = updated_ms / DAY;
+    if day >= today {
+        String::from("Today")
+    } else if day + 1 == today {
+        String::from("Yesterday")
+    } else {
+        // Stable date label from Unix days (UTC), e.g. 2026-12-19.
+        let days = day as i64;
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!("{y:04}-{m:02}-{d:02}")
+    }
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+fn provider_index(query: &str, custom: bool) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    let mut out: Vec<usize> = KNOWN_PROVIDERS
+        .iter()
+        .enumerate()
+        .filter(|(_, provider)| {
+            needle.is_empty()
+                || provider.id.contains(&needle)
+                || provider.label.to_lowercase().contains(&needle)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if custom {
+        out.push(KNOWN_PROVIDERS.len());
+    }
+    out
+}
+
+fn connect_provider_action(
+    client: &BackendClient,
+    provider: &str,
+    base_url: &str,
+    api_key: &str,
+    view: &mut ViewState,
+) -> bool {
+    if provider.trim().is_empty() || base_url.trim().is_empty() || api_key.is_empty() {
+        view.error = Some(String::from(
+            "provider id, base URL and API key are required",
+        ));
+        return false;
+    }
+    let action = json!({
+        "type": "provider_connect",
+        "provider": provider.trim(),
+        "base_url": base_url.trim(),
+        "api_key": api_key,
+    });
+    match client.action(&action) {
+        Ok(value) => {
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                view.error = Some(format!("provider connection failed: {error}"));
+                return false;
+            }
+            let models: Vec<String> = value
+                .get("provider_models")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            view.provider_models = models;
+            view.provider_models_selected = 0;
+            view.provider_key.clear();
+            view.provider_step = 5;
+            view.error = None;
+            true
+        }
+        Err(error) => {
+            view.error = Some(format!("provider connection failed: {error}"));
+            false
+        }
+    }
+}
+
+fn persist_preferences(catalogs: &UiCatalogs, style: &str, theme: &str, view: &mut ViewState) {
+    if let Err(error) = catalogs.save_preferences(
+        theme,
+        style,
+        view.transparent_background,
+        view.copy_on_select,
+    ) {
+        view.error = Some(format!("preferences save failed: {error}"));
+    }
+}
+
+fn execute_palette(
+    client: &BackendClient,
+    id: &str,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    if let Some(name) = id.strip_prefix("tab:") {
+        if let Some(tab) = Tab::from_name(name) {
+            view.switch_tab(tab);
+        }
+        return;
+    }
+    if id == "tab_next" {
+        let tab = view.tab.next();
+        view.switch_tab(tab);
+        return;
+    }
+    if id == "tab_prev" {
+        let tab = view.tab.previous();
+        view.switch_tab(tab);
+        return;
+    }
+    if let Some(action_id) = id.strip_prefix("plugin_action:") {
+        invoke_plugin_action(client, action_id, snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if let Some(name) = id.strip_prefix("plugin_style:") {
+        *style = name.to_owned();
+        view.style_spec = catalogs.resolve_style(name);
+        let _ = report_action(client, json!({"type": "set_style", "style": name}), view);
+        if snapshot.get("plugin_control").is_some() {
+            let _ = report_action(
+                client,
+                json!({"type": "plugin_control", "action": {"type": "apply", "style": name}}),
+                view,
+            );
+        }
+        persist_preferences(catalogs, style, theme, view);
+        return;
+    }
+    if let Some(name) = id.strip_prefix("plugin_theme:") {
+        *theme = name.to_owned();
+        if snapshot.get("plugin_control").is_some() {
+            let _ = report_action(
+                client,
+                json!({"type": "plugin_control", "action": {"type": "apply", "theme": name}}),
+                view,
+            );
+        }
+        persist_preferences(catalogs, style, theme, view);
+        return;
+    }
+    if id == "show:toggle_all" {
+        toggle_all_context_shows(snapshot, view);
+        return;
+    }
+    if let Some(show_id) = id.strip_prefix("show:toggle:") {
+        toggle_show(view, show_id);
+        return;
+    }
+    match id {
+        "new_session" => {
+            if report_action(client, json!({"type": "new_session"}), view) {
+                view.draft.clear();
+                view.cursor = 0;
+                view.search = None;
+                view.expanded_shows.clear();
+            }
+        }
+        "toggle_sidebar" => view.sidebar_visible = !view.sidebar_visible,
+        "jump_current" => view.jump_to_current(),
+        "queue_take_next" => match client.action(&json!({"type": "queue_take"})) {
+            Ok(value) => {
+                if let Some(text) = value
+                    .get("taken")
+                    .and_then(|taken| taken.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    view.draft = text.to_owned();
+                    view.cursor = view.draft.chars().count();
+                    view.error = None;
+                } else {
+                    view.error = Some(String::from("no queued prompt to take back"));
+                }
+            }
+            Err(error) => {
+                view.error = Some(clean_backend_error(&error.to_string()));
+            }
+        },
+        "queue_toggle_mode" => toggle_queue_mode(view),
+        "queue_clear" => {
+            let _ = report_action(client, json!({"type": "queue_clear"}), view);
+        }
+        "queue_resume" => {
+            let _ = report_action(client, json!({"type": "queue_resume"}), view);
+        }
+        "toggle_copy_on_select" => {
+            view.copy_on_select = !view.copy_on_select;
+            persist_preferences(catalogs, style, theme, view);
+            view.notice = Some(format!(
+                "Copy on select: {}",
+                if view.copy_on_select { "on" } else { "off" }
+            ));
+        }
+        "clear_selection" => {
+            view.selection = None;
+            view.notice = Some(String::from("Selection cleared"));
+        }
+        "select_all_visible" => {
+            let metrics = view.conversation_metrics.get();
+            if metrics.content_height == 0 || metrics.viewport_w == 0 {
+                view.notice = Some(String::from("No rendered conversation text to select"));
+            } else {
+                let clip = view
+                    .selection_clip
+                    .get()
+                    .unwrap_or(crate::render::SelectionClip::new(
+                        metrics.viewport_x,
+                        metrics.viewport_y,
+                        metrics.viewport_w,
+                        metrics.content_height,
+                    ));
+                view.selection = Some(crate::render::TextSelection {
+                    anchor: crate::render::TextPoint {
+                        x: clip.x,
+                        y: clip.y,
+                    },
+                    focus: crate::render::TextPoint {
+                        x: clip.x + clip.w.saturating_sub(1),
+                        y: clip.y + clip.h.saturating_sub(1),
+                    },
+                });
+                view.suspend_auto_follow_for_selection();
+                view.notice = Some(format!(
+                    "Selected {} visible conversation line(s)",
+                    metrics.content_height
+                ));
+            }
+        }
+        "rewind_conversation" => open_rewind_modal(client, view, false, false),
+        "rewind_conversation_workspace" => open_rewind_modal(client, view, false, true),
+        "fork_conversation" => open_rewind_modal(client, view, true, false),
+        "undo_rewind" => {
+            if report_action(client, json!({"type": "rewind_undo"}), view) {
+                view.selection = None;
+                view.jump_to_current();
+                view.notice = Some(String::from(
+                    "Conversation rewind undone; files and kernel state are unchanged",
+                ));
+            }
+        }
+        "attachments_attach_path" => {
+            view.attach_path_draft.clear();
+            view.modal = Some(String::from("attach_path"));
+        }
+        "attachments_attach_clipboard" => {
+            paste_into_draft_with_client(client, view);
+        }
+        "attachments_manage" => {
+            if let Ok(value) = client.action(&json!({"type": "attachment_list"}))
+                && let Some(items) = value.get("items").and_then(Value::as_array)
+            {
+                view.attachment_metadata.clear();
+                for item in items {
+                    if let Some(id) = item.get("id").and_then(Value::as_str) {
+                        view.attachment_metadata.insert(id.to_owned(), item.clone());
+                    }
+                }
+            }
+            view.attachment_selected = 0;
+            view.modal = Some(String::from("attachments"));
+        }
+        "copy_last_source" => match last_assistant_source(snapshot) {
+            Some(source) => copy_text_to_clipboard(&source, "", view),
+            None => view.notice = Some(String::from("No assistant response to copy")),
+        },
+        "copy_last_code_block" => match last_assistant_source(snapshot)
+            .as_deref()
+            .and_then(first_code_block)
+        {
+            Some(code) => copy_text_to_clipboard(&code, "", view),
+            None => view.notice = Some(String::from("No fenced code block in the last response")),
+        },
+        "attachments_remove_last" => {
+            if remove_last_attachment_mention(&mut view.draft) {
+                view.cursor = view.cursor.min(view.draft.chars().count());
+                view.notice = Some(String::from("Removed last attachment mention"));
+            } else {
+                view.notice = Some(String::from("No attachment mention in draft"));
+            }
+        }
+        "attachments_clear" => {
+            if clear_attachment_mentions(&mut view.draft) {
+                view.cursor = 0;
+                view.notice = Some(String::from("Cleared attachment mentions"));
+            } else {
+                view.notice = Some(String::from("No attachment mentions in draft"));
+            }
+        }
+        "attachments_details" => {
+            let mention = crate::render::draft_attachments(&view.draft).pop();
+            if let Some((id, _)) = mention {
+                match client.action(&json!({"type": "attachment_get", "id": id})) {
+                    Ok(value) => {
+                        let meta = value.get("attachment").cloned().unwrap_or(Value::Null);
+                        view.notice = Some(
+                            automata_ui::projection::AttachmentProjection::from_json(&meta)
+                                .named_detail(),
+                        );
+                    }
+                    Err(error) => {
+                        view.notice = Some(format!("Attachment preview failed: {error}"));
+                    }
+                }
+            } else {
+                view.notice = Some(String::from("No attachment mention in draft"));
+            }
+        }
+        "attachments_list" => match client.action(&json!({"type": "attachment_list"})) {
+            Ok(value) => {
+                let items = value.get("items").and_then(Value::as_array);
+                let count = items.map_or(0, Vec::len);
+                let names = items
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.get("name").and_then(Value::as_str))
+                            .take(4)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                view.notice = Some(if count == 0 {
+                    String::from("No session attachments")
+                } else {
+                    format!("{count} attachment(s): {names}")
+                });
+            }
+            Err(error) => {
+                view.notice = Some(format!("Attachment list failed: {error}"));
+            }
+        },
+        "toggle_transparent_background" => {
+            view.transparent_background = !view.transparent_background;
+            persist_preferences(catalogs, style, theme, view);
+        }
+        "next_session" => switch_session(client, snapshot, 1, view),
+        "prev_session" => switch_session(client, snapshot, -1, view),
+        "style_cycle" => cycle_style(client, style, theme, catalogs, view),
+        "sessions_menu" => {
+            view.modal = Some(String::from("sessions"));
+            view.sessions_query.clear();
+            view.sessions_selected = 0;
+            view.sessions_filter_mode = false;
+            view.sessions_selected_id = None;
+            view.sessions_delete_armed = None;
+            view.sessions_delete_armed_at = None;
+        }
+        "theme_menu" => {
+            open_picker("theme", snapshot, style, theme, view, catalogs);
+        }
+        "style_menu" => {
+            open_picker("skin", snapshot, style, theme, view, catalogs);
+        }
+        "providers_menu" => {
+            view.modal = Some(String::from("providers"));
+            view.provider_query.clear();
+            view.provider_selected = 0;
+            view.provider_step = 0;
+            view.provider_id.clear();
+            view.provider_base.clear();
+            view.provider_key.clear();
+            view.provider_models.clear();
+            view.provider_models_selected = 0;
+        }
+        "new_session_path" => {
+            view.modal = Some(String::from("new_session_path"));
+            view.new_workspace_draft = snapshot
+                .get("workspace")
+                .and_then(|workspace| workspace.get("path").or(Some(workspace)))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+        }
+        "theme_picker" | "edit_theme" => {
+            open_picker("theme", snapshot, style, theme, view, catalogs);
+            if id == "edit_theme" {
+                let source = theme.clone();
+                open_theme_editor(&source, theme, view, catalogs);
+            }
+        }
+        "skin_picker" => open_picker("skin", snapshot, style, theme, view, catalogs),
+        "effort_picker" => open_picker("effort", snapshot, style, theme, view, catalogs),
+        "model_picker" => open_picker("model", snapshot, style, theme, view, catalogs),
+        "agent_cycle" => cycle_agent(client, snapshot, view),
+        "send_now" => {
+            let _ = begin_send_now(client, snapshot, view);
+        }
+        "stop" => {
+            if matches!(status_of(snapshot), "streaming" | "permission") {
+                report_action(client, json!({"type": "cancel"}), view);
+            }
+        }
+        "search" => {
+            view.search_query = view.search.clone().unwrap_or_default();
+            view.modal = Some(String::from("search"));
+        }
+        "help" => view.modal = Some(String::from("help")),
+        "permission_modal" => view.modal = Some(String::from("permission")),
+        "plugin_control" => view.modal = Some(String::from("plugin_control")),
+        "connect_provider" => {
+            view.modal = Some(String::from("connect_provider"));
+            view.connect_provider.clear();
+            view.connect_key.clear();
+            view.connect_key_step = false;
+        }
+        "approve_permission" => decide_permission(client, snapshot, "approve", view),
+        "deny_permission" => decide_permission(client, snapshot, "deny", view),
+        "rename_session" => {
+            open_rename_modal(snapshot, view);
+        }
+        "delete_session" => view.modal = Some(String::from("confirm_delete")),
+        "close_session_tab" => {
+            if let Some(id) = active_session_id(snapshot) {
+                close_session_tab(client, snapshot, view, id);
+            }
+        }
+        "reopen_session_tab" => reopen_closed_session_tab(client, snapshot, view),
+        _ => {}
+    }
+}
+
+fn cycle_search(buffer: &CellBuffer, view: &mut ViewState, previous: bool, _unused: bool) {
+    if view.search.is_none() {
+        return;
+    }
+    let count = footer_match_count(buffer);
+    if count == 0 {
+        view.search_selected = 0;
+        return;
+    }
+    if previous {
+        view.search_selected = if view.search_selected == 0 {
+            count - 1
+        } else {
+            view.search_selected - 1
+        };
+    } else {
+        view.search_selected = (view.search_selected + 1) % count;
+    }
+}
+
+fn footer_match_count(buffer: &CellBuffer) -> usize {
+    for y in 0..buffer.height() {
+        let row = buffer.row_text(y);
+        if let Some(index) = row.find("Search:") {
+            let rest = &row[index..];
+            for token in rest.split_whitespace() {
+                if let Some((left, right)) = token.split_once('/')
+                    && left.chars().all(|ch| ch.is_ascii_digit())
+                    && !left.is_empty()
+                    && let Ok(count) = right.parse::<usize>()
+                {
+                    return count;
+                }
+            }
+        }
+    }
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_plugin_control(
+    snapshot: &Value,
+    catalogs: &mut UiCatalogs,
+    last_control: &mut Option<Value>,
+    view: &mut ViewState,
+    style: &mut String,
+    theme: &mut String,
+    apply_default_style: bool,
+    apply_default_theme: bool,
+) {
+    let Some(control) = snapshot
+        .get("plugin_control")
+        .filter(|control| !control.is_null())
+    else {
+        return;
+    };
+    if last_control.as_ref() == Some(control) {
+        return;
+    }
+    let first_control = last_control.is_none();
+    *last_control = Some(control.clone());
+    match catalogs.apply_plugin_control(control) {
+        Ok(()) => {
+            let ignore_default = fault::active("ignore-plugin-default");
+            if first_control
+                && apply_default_style
+                && !ignore_default
+                && let Some(default) = catalogs.default_style.clone()
+                && catalogs.styles.get(&default).is_some()
+            {
+                *style = default;
+            }
+            if first_control
+                && apply_default_theme
+                && !ignore_default
+                && let Some(default) = catalogs.default_theme.clone()
+                && catalogs.themes.get(&default).is_ok()
+            {
+                *theme = default;
+            }
+        }
+        Err(error) => {
+            view.error = Some(format!("plugin control rejected: {error}"));
+        }
+    }
+}
+
+/// Open the kernel error/crash popup once per reported generation.
+fn sync_kernel_popup(state: &Value, view: &mut ViewState, seen: &mut Option<u64>) {
+    let Some(kernel) = state.get("kernel") else {
+        return;
+    };
+    let generation = kernel
+        .get("generation")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let state_name = kernel.get("state").and_then(Value::as_str).unwrap_or("");
+    let crashed = kernel
+        .get("crashed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let error = kernel.get("error").and_then(Value::as_str);
+    let bad = crashed || matches!(state_name, "error" | "crashed");
+    let Some(error) = error.filter(|_| bad) else {
+        return;
+    };
+    if *seen == Some(generation) {
+        return;
+    }
+    *seen = Some(generation);
+    let restarts = kernel.get("restarts").and_then(Value::as_u64).unwrap_or(0);
+    let pid = kernel
+        .get("pid")
+        .and_then(Value::as_u64)
+        .map_or_else(|| String::from("-"), |pid| pid.to_string());
+    view.kernel_popup_title = Some(if crashed {
+        String::from("Kernel crashed")
+    } else {
+        String::from("Kernel error")
+    });
+    view.kernel_popup = Some(format!(
+        "{error}\n\nstate: {state_name}   restarts: {restarts}   pid: {pid}"
+    ));
+}
+
+fn status_of(snapshot: &Value) -> &str {
+    snapshot
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle")
+}
+
+fn session_title(snapshot: &Value) -> String {
+    snapshot
+        .get("session")
+        .and_then(|session| session.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// The tab Ctrl-R/Alt-R renames: the hovered session tab when the pointer is
+/// over one, else the active session. Returns (session id, current title).
+fn rename_target_for(snapshot: &Value, view: &ViewState) -> (String, String) {
+    let active_id = snapshot
+        .get("session")
+        .and_then(|session| session.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let hovered_id = view.hovered.as_deref().and_then(|hovered| {
+        hovered
+            .strip_prefix("session-close:")
+            .or_else(|| hovered.strip_prefix("session:"))
+            .filter(|id| *id != "new")
+    });
+    let id = hovered_id
+        .filter(|id| {
+            snapshot
+                .get("open_sessions")
+                .or_else(|| snapshot.get("sessions"))
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.get("id").and_then(Value::as_str) == Some(*id))
+                })
+        })
+        .map_or(active_id, str::to_owned);
+    let title = snapshot
+        .get("open_sessions")
+        .or_else(|| snapshot.get("sessions"))
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        })
+        .and_then(|item| item.get("title").and_then(Value::as_str))
+        .map_or_else(|| session_title(snapshot), str::to_owned);
+    (id, title)
+}
+
+fn open_rename_modal(snapshot: &Value, view: &mut ViewState) {
+    let (id, title) = rename_target_for(snapshot, view);
+    view.rename_draft = title;
+    view.rename_target = if id.is_empty() { None } else { Some(id) };
+    view.modal = Some(String::from("rename"));
+}
+
+/// Whether the process is running on an interactive terminal.
+#[must_use]
+pub fn is_interactive_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{execute_palette, handle_wheel};
+    use crate::BackendClient;
+    use crate::ViewState;
+    use crate::custom::UiCatalogs;
+    use crate::preferences::Preferences;
+    use crate::render_snapshot_view_frame;
+    use crate::tabs::Tab;
+    use crossterm::event::KeyModifiers;
+    use serde_json::json;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn theme() -> automata_ui::Theme {
+        UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone()
+    }
+
+    fn snapshot() -> serde_json::Value {
+        json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete", "effort": "low"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "context": {"rounds": []},
+            "repl": {"cells": [
+                {"n": 0, "state": "ok", "code": "value = 1", "stdout": "", "result": "", "annotations": []},
+                {"n": 1, "state": "ok", "code": "value = 2", "stdout": "", "result": "", "annotations": []}
+            ]}
+        })
+    }
+
+    #[test]
+    fn jump_to_current_returns_to_live_edge_and_new_output_does_not_move_detached_view() {
+        let mut snapshot = snapshot();
+        let mut blocks = Vec::new();
+        for index in 0..18 {
+            blocks.push(json!({
+                "type": "user", "id": format!("user-{index}"),
+                "text": format!("question {index}")
+            }));
+            blocks.push(json!({
+                "type": "say", "id": format!("say-{index}"), "say_kind": "markdown",
+                "title": "", "text": format!("answer {index}\n\nsecond line for {index}")
+            }));
+        }
+        snapshot["transcript"] = json!(blocks);
+        snapshot["status"] = json!("streaming");
+        let theme = theme();
+        let mut view = ViewState::default();
+        view.tab = Tab::Conversation;
+
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert!(!(0..buffer.height()).any(|y| buffer.row_text(y).contains("Jump to current")));
+        assert!(
+            regions
+                .regions()
+                .iter()
+                .all(|region| region.id != "conversation.jump_current")
+        );
+
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            true,
+            KeyModifiers::NONE,
+            80,
+            24,
+            &theme,
+        );
+        assert!(view.conversation_detached());
+        let top_before = view.detached_top.expect("anchored top");
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        let jump = regions
+            .regions()
+            .iter()
+            .find(|region| region.id == "conversation.jump_current")
+            .expect("jump button region");
+        assert!(buffer.row_text(jump.rect.y).contains("Jump to current"));
+
+        // More output arrives while the reader is detached: the anchored top
+        // line stays fixed, and the button advertises the new output.
+        snapshot["transcript"]
+            .as_array_mut()
+            .expect("transcript")
+            .push(json!({
+                "type": "say", "id": "say-new", "say_kind": "markdown",
+                "title": "", "text": "new output".repeat(40)
+            }));
+        let (_, region_before) =
+            render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert_eq!(view.detached_top, Some(top_before));
+        let _ = region_before;
+        let (buffer, _) = render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert!((0..buffer.height()).any(|y| buffer.row_text(y).contains("Jump to current · new")));
+
+        // Jumping reattaches and hides the button again.
+        execute_palette(
+            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            "jump_current",
+            &snapshot,
+            &mut String::from("loom"),
+            &mut String::from("ayu-slate"),
+            &mut view,
+            &mut UiCatalogs::bundled(),
+        );
+        assert!(!view.conversation_detached());
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert!(!(0..buffer.height()).any(|y| buffer.row_text(y).contains("Jump to current")));
+        assert!(
+            regions
+                .regions()
+                .iter()
+                .all(|region| region.id != "conversation.jump_current")
+        );
+    }
+
+    #[test]
+    fn wheel_direction_is_consistent_and_debug_raw_is_not_inverted() {
+        let mut snapshot = snapshot();
+        snapshot["repl"]["cells"][0]["code"] = json!(
+            (0..60)
+                .map(|n| format!("line_{n} = {n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let theme = theme();
+        let mut view = ViewState::default();
+        view.tab = Tab::Conversation;
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            true,
+            KeyModifiers::NONE,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.scroll, 3);
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            false,
+            KeyModifiers::NONE,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.scroll, 0);
+
+        view.tab = Tab::DebugRaw;
+        view.scroll = 20;
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            true,
+            KeyModifiers::NONE,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.scroll, 17);
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            false,
+            KeyModifiers::NONE,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.scroll, 20);
+
+        view.tab = Tab::Repl;
+        view.scroll = 0;
+        view.repl_selected = 1;
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            true,
+            KeyModifiers::SHIFT,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.repl_selected, 0);
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            false,
+            KeyModifiers::SHIFT,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.repl_selected, 1);
+        view.repl_selected = 0;
+        view.scroll = 10;
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            true,
+            KeyModifiers::NONE,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.scroll, 7);
+        handle_wheel(
+            &snapshot,
+            &mut view,
+            false,
+            KeyModifiers::NONE,
+            100,
+            30,
+            &theme,
+        );
+        assert_eq!(view.scroll, 10);
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = PathBuf::from("/tmp/opencode").join(format!(
+            "automata-tui-interactive-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn cleanup(dir: &Path) {
+        fs::remove_dir_all(dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn palette_toggle_flips_transparency_and_persists_it() {
+        let dir = temp_dir("toggle");
+        let path = dir.join("preferences.toml");
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs.set_preferences_path(Some(path.clone()));
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("loopback client");
+        let snapshot = json!({});
+        let mut style = String::from("loom");
+        let mut theme = String::from("ayu-slate");
+        let mut view = ViewState::default();
+        execute_palette(
+            &client,
+            "toggle_transparent_background",
+            &snapshot,
+            &mut style,
+            &mut theme,
+            &mut view,
+            &mut catalogs,
+        );
+        assert!(view.transparent_background);
+        let saved = Preferences::load(&path)
+            .expect("load preferences")
+            .expect("preferences file exists");
+        assert!(saved.transparent_background);
+        assert_eq!(saved.theme.as_deref(), Some("ayu-slate"));
+        assert_eq!(saved.style.as_deref(), Some("loom"));
+        execute_palette(
+            &client,
+            "toggle_transparent_background",
+            &snapshot,
+            &mut style,
+            &mut theme,
+            &mut view,
+            &mut catalogs,
+        );
+        assert!(!view.transparent_background);
+        let saved = Preferences::load(&path)
+            .expect("load preferences")
+            .expect("preferences file exists");
+        assert!(!saved.transparent_background);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn lean_context_messages_survive_refresh_and_fill_by_turn_round() {
+        let mut full = json!({
+            "epoch": 1,
+            "revision": 2,
+            "context": {
+                "used": 1,
+                "window": 10,
+                "rounds": [{
+                    "turn": 1, "round": 1,
+                    "prompt_tokens": 1, "completion_tokens": 2,
+                    "messages": [{"role": "user", "n": 1, "tokens_est": 1, "text": "hi"}]
+                }]
+            }
+        });
+        assert_eq!(super::state_revision(&full), Some((1, 2)));
+        assert_eq!(
+            super::health_revision(&json!({"epoch": 1, "revision": 2})),
+            Some((1, 2))
+        );
+        assert!(!super::context_rounds_missing(&full));
+        let mut carried = super::take_context_messages(&mut full);
+        assert!(full["context"]["rounds"][0].get("messages").is_none());
+        assert!(super::context_rounds_missing(&full));
+        let mut merged = full;
+        super::merge_context_messages(&mut merged, &mut carried);
+        assert_eq!(merged["context"]["rounds"][0]["messages"][0]["text"], "hi");
+        assert!(!super::context_rounds_missing(&merged));
+
+        let mut lean = json!({
+            "context": {"rounds": [
+                {"turn": 1, "round": 1},
+                {"turn": 2, "round": 1}
+            ]}
+        });
+        assert!(super::install_context_messages(
+            &mut lean,
+            vec![json!({
+                "turn": 2, "round": 1,
+                "messages": [{"role": "user", "n": 1, "text": "next"}]
+            })]
+        ));
+        assert!(lean["context"]["rounds"][0].get("messages").is_none());
+        assert_eq!(lean["context"]["rounds"][1]["messages"][0]["text"], "next");
+    }
+
+    #[test]
+    fn rewind_targets_only_complete_messages_and_palette_opens_modal() {
+        let snapshot = json!({
+            "status": "complete",
+            "transcript": [
+                {"type": "user", "id": "u1", "text": "first prompt"},
+                {"type": "cell", "id": "c1", "n": 0, "state": "ok"},
+                {"type": "say", "id": "s1", "say_kind": "markdown", "text": "final answer"},
+                {"type": "permission", "id": "p1", "state": "approved"}
+            ]
+        });
+        let targets = crate::render::rewind_targets(&snapshot);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].0, 0);
+        assert_eq!(targets[1].0, 2);
+        let mut view = ViewState::default();
+        execute_palette(
+            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            "rewind_conversation",
+            &snapshot,
+            &mut String::from("loom"),
+            &mut String::from("ayu-slate"),
+            &mut view,
+            &mut UiCatalogs::bundled(),
+        );
+        assert_eq!(view.modal.as_deref(), Some("rewind"));
+        let (buffer, _) = render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
+        assert!((0..buffer.height()).any(|y| buffer.row_text(y).contains("choose a message")));
+    }
+
+    #[test]
+    fn clipboard_file_offers_read_existing_local_files_only() {
+        let dir = temp_dir("file-offer");
+        let image = dir.join("shot.png");
+        fs::write(&image, b"PNG-fixture").expect("write fixture");
+        let missing = dir.join("missing.bin");
+        let files = super::local_offer_files(&[
+            image.display().to_string(),
+            dir.display().to_string(),
+            missing.display().to_string(),
+        ]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "shot.png");
+        assert_eq!(files[0].1, b"PNG-fixture");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn word_navigation_and_forward_delete_are_unicode_safe() {
+        let text = "alpha beta  gamma";
+        assert_eq!(super::word_right(text, 0), 6);
+        assert_eq!(super::word_right(text, 6), 12);
+        assert_eq!(super::word_left(text, 16), 12);
+        assert_eq!(super::word_left(text, 5), 0);
+        let mut draft = String::from("hello world");
+        let mut cursor = 0;
+        super::delete_word_forward(&mut draft, &mut cursor);
+        assert_eq!(draft, "world");
+        let unicode = "café 東京";
+        assert_eq!(super::word_right(unicode, 0), 5);
+        assert_eq!(super::word_left(unicode, 7), 5);
+    }
+
+    #[test]
+    fn draft_editing_and_click_snap_respect_grapheme_clusters() {
+        let text = "e\u{301}x";
+        assert_eq!(super::grapheme_cursor_right(text, 0), 2);
+        assert_eq!(super::grapheme_cursor_left(text, 2), 0);
+        assert_eq!(super::grapheme_cursor_left(text, 3), 2);
+        let mut draft = String::from(text);
+        let mut cursor = 2;
+        super::backspace(&mut draft, &mut cursor);
+        assert_eq!(draft, "x");
+        assert_eq!(cursor, 0);
+        let mut draft = String::from(text);
+        let mut cursor = 0;
+        super::delete_at(&mut draft, &mut cursor);
+        assert_eq!(draft, "x");
+        assert_eq!(cursor, 0);
+        assert_eq!(super::snap_cursor_to_grapheme(text, 1), 0);
+        assert_eq!(super::snap_cursor_to_grapheme(text, 2), 2);
+    }
+
+    #[test]
+    fn draft_attachment_tray_parses_and_removes_mentions() {
+        let digest = "a".repeat(64);
+        let mut draft = format!("look @attachment:{digest} (shot.png) and more");
+        let parsed = crate::render::draft_attachments(&draft);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, digest);
+        assert_eq!(parsed[0].1, "shot.png");
+        assert!(super::remove_last_attachment_mention(&mut draft));
+        assert!(!draft.contains("@attachment:"));
+        assert!(
+            draft.contains("look and more")
+                || draft.contains("look  and more")
+                || draft.contains("look")
+        );
+        assert!(!super::remove_last_attachment_mention(&mut draft));
+        let mut multiple = format!(
+            "@attachment:{digest} (a.png) @attachment:{} (b.png)",
+            "b".repeat(64)
+        );
+        assert_eq!(crate::render::draft_attachments(&multiple).len(), 2);
+        assert!(super::clear_attachment_mentions(&mut multiple));
+        assert!(multiple.trim().is_empty());
+    }
+
+    #[test]
+    fn attachment_modal_removes_the_selected_mention() {
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        let mut draft = format!(
+            "one @attachment:{first} (first.png) two @attachment:{second} (second.png) three"
+        );
+        assert_eq!(super::attachment_mention_spans(&draft).len(), 2);
+        assert!(super::remove_attachment_mention_at(&mut draft, 0));
+        assert!(!draft.contains(&first));
+        assert!(draft.contains(&second));
+        let parsed = crate::render::draft_attachments(&draft);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1, "second.png");
+        let mut view = ViewState::default();
+        view.draft = draft;
+        view.modal = Some(String::from("attachments"));
+        let snapshot = snapshot();
+        super::handle_modal_key(
+            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            crossterm::event::KeyEvent::new(crossterm::event::KeyCode::Delete, KeyModifiers::NONE),
+            &snapshot,
+            &mut String::from("loom"),
+            &mut String::from("ayu-slate"),
+            &crate::Keymap::default(),
+            &mut view,
+            &mut UiCatalogs::bundled(),
+        );
+        assert!(!view.draft.contains("@attachment:"));
+        let (buffer, _) = render_snapshot_view_frame(
+            &snapshot,
+            80,
+            24,
+            "loom",
+            "ayu-slate",
+            &ViewState {
+                draft: format!("x @attachment:{first} (first.png)"),
+                modal: Some(String::from("attachments")),
+                ..ViewState::default()
+            },
+        );
+        assert!((0..buffer.height()).any(|y| buffer.row_text(y).contains("Draft attachments")));
+        let digest = first.clone();
+        let mut metadata = std::collections::BTreeMap::new();
+        metadata.insert(
+            digest.clone(),
+            json!({
+                "kind": "image", "mime": "image/png", "bytes": 1234,
+                "width": 800, "height": 600
+            }),
+        );
+        let (buffer, _) = render_snapshot_view_frame(
+            &snapshot,
+            100,
+            30,
+            "loom",
+            "ayu-slate",
+            &ViewState {
+                draft: format!("x @attachment:{digest} (first.png)"),
+                modal: Some(String::from("attachments")),
+                attachment_metadata: metadata,
+                ..ViewState::default()
+            },
+        );
+        let rendered = (0..buffer.height())
+            .map(|y| buffer.row_text(y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("800x600"), "{rendered}");
+        assert!(rendered.contains("provider"), "{rendered}");
+        assert!(rendered.contains("redaction"), "{rendered}");
+    }
+
+    #[test]
+    fn source_and_code_copy_helpers_select_last_assistant_block() {
+        let snapshot = json!({
+            "transcript": [
+                {"type": "say", "text": "old"},
+                {"type": "user", "text": "prompt"},
+                {"type": "say", "text": "new\n\n```rust\nfn main() {}\n```\nend"}
+            ]
+        });
+        let source = super::last_assistant_source(&snapshot).expect("source");
+        assert!(source.starts_with("new"));
+        assert_eq!(
+            super::first_code_block(&source),
+            Some(String::from("fn main() {}"))
+        );
+        let no_code = json!({"transcript": [{"type": "say", "text": "plain"}]});
+        assert!(
+            super::first_code_block(
+                super::last_assistant_source(&no_code)
+                    .unwrap_or_default()
+                    .as_str()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn word_and_line_selection_helpers_cover_double_and_triple_click() {
+        let mut buffer = crate::buffer::CellBuffer::new(30, 2);
+        buffer.write_text(0, 0, "  alpha beta_2", 30, crate::buffer::Style::default());
+        let point = crate::render::TextPoint { x: 4, y: 0 };
+        let (start, end) = super::select_word_at(&buffer, point);
+        assert_eq!((start.x, end.x), (2, 6));
+        let (start, end) = super::select_line_at(&buffer, point);
+        assert_eq!((start.x, end.x), (0, 13));
+        let mut block = crate::buffer::CellBuffer::new(20, 5);
+        block.write_text(0, 0, "line one", 20, crate::buffer::Style::default());
+        block.write_text(0, 1, "line two", 20, crate::buffer::Style::default());
+        block.write_text(0, 3, "next block", 20, crate::buffer::Style::default());
+        let (start, end) = super::select_block_at(&block, crate::render::TextPoint { x: 2, y: 1 });
+        assert_eq!((start.y, end.y), (0, 1));
+        assert_eq!(end.x, 7);
+        let mut selection = crate::render::TextSelection {
+            anchor: point,
+            focus: point,
+        };
+        let mut view = ViewState::default();
+        view.selection = Some(selection);
+        assert!(super::extend_selection_with_key(
+            &buffer,
+            crossterm::event::KeyCode::Right,
+            KeyModifiers::SHIFT,
+            &mut view
+        ));
+        selection.focus = view.selection.expect("selection").focus;
+        assert_eq!(selection.focus.x, 5);
+        assert!(super::extend_selection_with_key(
+            &buffer,
+            crossterm::event::KeyCode::Right,
+            KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+            &mut view
+        ));
+        let selection = view.selection.expect("selection");
+        assert_eq!(selection.focus.x, 8, "Ctrl+Shift+Right moves by word");
+    }
+
+    #[test]
+    fn queue_delivery_mode_toggles_and_is_forwarded_on_submit() {
+        let mut view = ViewState::default();
+        assert!(!view.queue_next_round);
+        super::toggle_queue_mode(&mut view);
+        assert!(view.queue_next_round);
+        assert!(
+            view.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("next model round")
+        );
+        let action = super::submit_action("hello", view.queue_next_round);
+        assert_eq!(action["type"], "submit");
+        assert_eq!(action["mode"], "next_round");
+        super::toggle_queue_mode(&mut view);
+        assert!(!view.queue_next_round);
+        let action = super::submit_action("hello", view.queue_next_round);
+        assert_eq!(action["mode"], "queue");
+    }
+
+    #[test]
+    fn rewind_action_carries_the_revision_confirmed_by_the_modal() {
+        let action = super::rewind_action(2, Some("rev-abc"), false);
+        assert_eq!(action["type"], "rewind");
+        assert_eq!(action["index"], 2);
+        assert_eq!(action["expected_revision"], "rev-abc");
+        let missing = super::rewind_action(0, None, false);
+        assert!(missing.get("expected_revision").is_none());
+        let restore = super::rewind_action(3, Some("rev-abc"), true);
+        assert_eq!(restore["restore_workspace"], true);
+        let fork = super::rewind_fork_action(1, Some("rev-abc"));
+        assert_eq!(fork["type"], "rewind_fork");
+        assert_eq!(fork["index"], 1);
+        assert_eq!(fork["expected_revision"], "rev-abc");
+    }
+
+    #[test]
+    fn rewinding_clears_stale_selection_and_returns_to_live_edge() {
+        let mut view = ViewState::default();
+        view.modal = Some(String::from("confirm_rewind"));
+        view.rewind_revision = Some(String::from("rev"));
+        view.selection = Some(crate::render::TextSelection {
+            anchor: crate::render::TextPoint { x: 0, y: 20 },
+            focus: crate::render::TextPoint { x: 4, y: 20 },
+        });
+        view.follow_live = false;
+        view.detached_top = Some(4);
+        super::finish_rewind_view(&mut view, false, 3);
+        assert!(view.selection.is_none());
+        assert!(view.follow_live);
+        assert!(view.detached_top.is_none());
+        assert!(view.modal.is_none());
+        assert!(view.rewind_revision.is_none());
+        assert!(
+            view.notice
+                .as_deref()
+                .unwrap_or("")
+                .contains("Conversation rewound")
+        );
+    }
+
+    #[test]
+    fn selecting_text_freezes_auto_follow_at_the_current_top_line() {
+        use crate::render::{ConversationMetrics, TextPoint, TextSelection};
+        let mut view = ViewState::default();
+        view.conversation_metrics.set(ConversationMetrics {
+            total_lines: 100,
+            content_height: 10,
+            search_active: false,
+            viewport_x: 2,
+            viewport_y: 5,
+            viewport_w: 40,
+        });
+        view.follow_live = true;
+        view.suspend_auto_follow_for_selection();
+        assert!(!view.follow_live);
+        assert_eq!(view.detached_top, Some(90));
+        assert_eq!(view.detached_baseline, 100);
+        // Selection starts a session; further calls keep the original anchor.
+        view.conversation_metrics.set(ConversationMetrics {
+            total_lines: 130,
+            content_height: 10,
+            search_active: false,
+            ..ConversationMetrics::default()
+        });
+        view.suspend_auto_follow_for_selection();
+        assert_eq!(view.detached_top, Some(90));
+        let mut selected = view;
+        selected.selection = Some(TextSelection {
+            anchor: TextPoint { x: 0, y: 2 },
+            focus: TextPoint { x: 3, y: 2 },
+        });
+        selected.jump_to_current();
+        assert!(selected.follow_live);
+        assert!(selected.detached_top.is_none());
+    }
+
+    #[test]
+    fn session_viewport_detach_state_survives_session_switches() {
+        let mut view = ViewState::default();
+        assert!(view.sync_active_session(Some("a")));
+        view.follow_live = false;
+        view.detached_top = Some(7);
+        view.detached_baseline = 50;
+        view.scroll = 3;
+        assert!(view.sync_active_session(Some("b")));
+        assert!(view.follow_live);
+        assert_eq!(view.detached_top, None);
+        assert_eq!(view.scroll, 0);
+        assert!(view.sync_active_session(Some("a")));
+        assert!(!view.follow_live);
+        assert_eq!(view.detached_top, Some(7));
+        assert_eq!(view.detached_baseline, 50);
+        assert_eq!(view.scroll, 3);
+        assert!(
+            !view.sync_active_session(Some("a")),
+            "same session is a no-op"
+        );
+    }
+
+    #[test]
+    fn send_now_waits_for_the_cancelled_run_to_settle_before_dispatch() {
+        let mut view = ViewState::default();
+        view.pending_send_now = Some(String::from("send after cancel"));
+        assert!(super::take_ready_send_now(&mut view, "streaming").is_none());
+        assert_eq!(view.pending_send_now.as_deref(), Some("send after cancel"));
+        assert!(super::take_ready_send_now(&mut view, "permission").is_none());
+        assert_eq!(
+            super::take_ready_send_now(&mut view, "stopped").as_deref(),
+            Some("send after cancel")
+        );
+        assert!(view.pending_send_now.is_none());
+    }
+
+    #[test]
+    fn select_all_visible_is_limited_to_materialised_conversation_rows() {
+        use crate::render::ConversationMetrics;
+        let mut view = ViewState::default();
+        view.conversation_metrics.set(ConversationMetrics {
+            total_lines: 500,
+            content_height: 12,
+            search_active: false,
+            viewport_x: 4,
+            viewport_y: 3,
+            viewport_w: 80,
+        });
+        super::execute_palette(
+            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            "select_all_visible",
+            &json!({}),
+            &mut String::from("loom"),
+            &mut String::from("ayu-slate"),
+            &mut view,
+            &mut UiCatalogs::bundled(),
+        );
+        let selection = view.selection.expect("visible selection");
+        assert_eq!(selection.anchor.x, 4);
+        assert_eq!(selection.anchor.y, 3);
+        assert_eq!(selection.focus.x, 83);
+        assert_eq!(selection.focus.y, 14);
+        assert!(view.notice.as_deref().unwrap_or("").contains("12 visible"));
+        view.conversation_metrics
+            .set(ConversationMetrics::default());
+        view.selection = None;
+        super::execute_palette(
+            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            "select_all_visible",
+            &json!({}),
+            &mut String::from("loom"),
+            &mut String::from("ayu-slate"),
+            &mut view,
+            &mut UiCatalogs::bundled(),
+        );
+        assert!(
+            view.selection.is_none(),
+            "nothing materialised means no selection"
+        );
+    }
+
+    #[test]
+    fn composer_click_places_caret_inside_wrapped_text() {
+        let mut view = ViewState::default();
+        view.draft = String::from("abcdefghij");
+        view.cursor = 0;
+        view.style_spec = crate::style::StyleSpec::builtin("loom").expect("loom");
+        let composer_h = crate::render::composer_height_for(
+            &view.draft,
+            view.cursor,
+            &view.style_spec,
+            80,
+            36,
+            0,
+        );
+        let top = 36usize.saturating_sub(1 + composer_h);
+        let (_, cursor) = super::composer_click_position(&view, 5, top + 1, 80, 36)
+            .expect("clicking the visible composer input should resolve a caret position");
+        assert!(cursor > 0 && cursor <= view.draft.chars().count());
+        let (buffer, regions) = crate::render::render_snapshot_view_frame(
+            &json!({"status": "idle", "transcript": [], "workspace": {"name": "w", "path": "/tmp"}}),
+            80,
+            36,
+            "loom",
+            "ayu-slate",
+            &view,
+        );
+        let _ = buffer;
+        assert!(
+            regions
+                .regions()
+                .iter()
+                .any(|region| region.id == "composer.input"),
+            "composer input must be addressable"
+        );
+    }
+
+    #[test]
+    fn attach_path_modal_reads_local_files_and_rejects_directories() {
+        let dir = temp_dir("attach-path");
+        let file = dir.join("note.txt");
+        fs::write(&file, b"hello attach").expect("fixture");
+        let (name, bytes) = super::read_attach_path(&file.display().to_string()).expect("read");
+        assert_eq!(name, "note.txt");
+        assert_eq!(bytes, b"hello attach");
+        assert!(
+            super::read_attach_path(&dir.display().to_string())
+                .expect_err("directory must be rejected")
+                .contains("not a regular file")
+        );
+        let mut view = ViewState::default();
+        view.attach_path_draft = file.display().to_string();
+        view.modal = Some(String::from("attach_path"));
+        let snapshot = json!({
+            "status": "idle",
+            "session": {"id": "s", "title": "s", "status": "idle", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("Attach file"), "{rendered}");
+        assert!(rendered.contains("Path:"), "{rendered}");
+        assert!(rendered.contains("Enter upload"), "{rendered}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn asynchronous_clipboard_payloads_apply_without_blocking_the_loop() {
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let mut view = ViewState::default();
+        super::apply_clipboard_paste(
+            &client,
+            Ok(crate::clipboard::ClipboardPaste::Text(String::from(
+                "hello clip",
+            ))),
+            &mut view,
+        );
+        assert_eq!(view.draft, "hello clip");
+        assert_eq!(view.cursor, 10);
+        view.draft.clear();
+        view.cursor = 0;
+        super::apply_clipboard_paste(
+            &client,
+            Ok(crate::clipboard::ClipboardPaste::Empty),
+            &mut view,
+        );
+        assert!(view.draft.is_empty());
+        super::apply_clipboard_paste(&client, Err(String::from("denied")), &mut view);
+        assert!(
+            view.notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("Clipboard read failed"))
+        );
+    }
+
+    #[test]
+    fn remapped_semantic_action_moves_the_draft_cursor() {
+        use crate::Keymap;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let snapshot = snapshot();
+        let buffer = crate::buffer::CellBuffer::new(80, 24);
+        let keymap: Keymap = serde_json::from_str(r#"{"move_word_left":"alt+h"}"#).expect("keymap");
+        let mut view = ViewState::default();
+        view.draft = String::from("alpha beta");
+        view.cursor = 10;
+        let mut history = Vec::new();
+        let mut history_index = None;
+        let mut quit = false;
+        let mut style = String::from("loom");
+        let mut theme = String::from("ayu-slate");
+        let mut catalogs = UiCatalogs::bundled();
+        let mut clipboard = None;
+        super::handle_key(
+            &client,
+            crossterm::event::KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT),
+            &snapshot,
+            80,
+            24,
+            &buffer,
+            &mut style,
+            &mut theme,
+            &keymap,
+            &mut view,
+            &mut history,
+            &mut history_index,
+            &mut quit,
+            &mut catalogs,
+            &mut clipboard,
+        );
+        assert_eq!(view.cursor, 6);
+        assert!(!quit);
+    }
+
+    #[test]
+    fn ctrl_r_rename_targets_the_hovered_tab_or_active_tab() {
+        let snapshot = json!({
+            "session": {"id": "s1", "title": "One"},
+            "open_sessions": [
+                {"id": "s1", "title": "One", "active": true},
+                {"id": "s2", "title": "Two", "active": false}
+            ]
+        });
+        let mut view = ViewState::default();
+        assert_eq!(
+            super::rename_target_for(&snapshot, &view),
+            ("s1".to_owned(), "One".to_owned())
+        );
+        view.hovered = Some(String::from("session:s2"));
+        assert_eq!(
+            super::rename_target_for(&snapshot, &view),
+            ("s2".to_owned(), "Two".to_owned())
+        );
+        view.hovered = Some(String::from("session-close:s2"));
+        assert_eq!(
+            super::rename_target_for(&snapshot, &view),
+            ("s2".to_owned(), "Two".to_owned())
+        );
+        view.hovered = Some(String::from("session:new"));
+        assert_eq!(
+            super::rename_target_for(&snapshot, &view),
+            ("s1".to_owned(), "One".to_owned())
+        );
+    }
+
+    #[test]
+    fn repl_outputs_are_hidden_by_default_and_toggle_from_the_region() {
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let snapshot = json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "repl": {"count": 1, "annotations": [], "cells": [{
+                "n": 0, "state": "ok", "duration": "0.1s", "code": "print(42)",
+                "stdout": "hidden stdout\n", "result": "42", "annotations": []
+            }]},
+            "context": {"rounds": []}
+        });
+        let mut view = ViewState::default();
+        view.tab = Tab::Repl;
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("[ Show output ]"), "{rendered}");
+        assert!(!rendered.contains("hidden stdout"), "{rendered}");
+        let toggle = regions
+            .regions()
+            .iter()
+            .find(|region| region.id == "repl:output:0")
+            .expect("repl output toggle region");
+        let mut style = String::from("loom");
+        let mut theme_name = String::from("ayu-slate");
+        let keymap = crate::Keymap::default();
+        let mut history = Vec::new();
+        let mut catalogs = UiCatalogs::bundled();
+        super::handle_click(
+            &client,
+            toggle.rect.x + 1,
+            toggle.rect.y,
+            &snapshot,
+            100,
+            30,
+            &buffer,
+            &regions,
+            &mut style,
+            &mut theme_name,
+            &keymap,
+            &mut view,
+            &mut history,
+            &mut catalogs,
+        );
+        assert!(view.repl_expanded.contains(&0));
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let expanded = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded.contains("hidden stdout"), "{expanded}");
+        assert!(expanded.contains("=> 42"), "{expanded}");
+        assert!(expanded.contains("[ Hide output ]"), "{expanded}");
+    }
+
+    #[test]
+    fn message_actions_modal_offers_revert_fork_and_markdown_copy() {
+        let snapshot = json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [{"type": "say", "id": "say-1", "say_kind": "markdown",
+                            "title": "", "text": "hello **markdown**"}],
+            "context": {"rounds": []}
+        });
+        let mut view = ViewState::default();
+        view.modal = Some(String::from("message_actions"));
+        view.message_actions_index = Some(0);
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for needle in [
+            "Message actions",
+            "[ Revert to here ]",
+            "[ Fork from here ]",
+            "[ Copy markdown ]",
+            "[ Close ]",
+        ] {
+            assert!(rendered.contains(needle), "missing {needle}: {rendered}");
+        }
+    }
+
+    #[test]
+    fn plugin_sidebar_panels_collapse_from_their_header_region() {
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let snapshot = json!({
+            "status": "complete",
+            "style": "ayu-slate",
+            "theme": "ayu-slate",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "workspace": {"name": "w", "path": "/tmp"},
+            "transcript": [],
+            "context": {"used": 10, "window": 1000, "percent": 1, "rounds": []},
+            "plugin_control": {
+                "label": "TUI controls",
+                "sidebar": [{
+                    "id": "plugin.activity", "title": "Plugin activity", "plugin": "ui-panels",
+                    "items": [{"id": "go", "label": "Go ui-panels", "state": "active"}]
+                }]
+            }
+        });
+        let mut view = ViewState::default();
+        view.style_spec = crate::style::StyleSpec::builtin("ayu-slate").expect("style");
+        view.theme_override = Some(theme());
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 140, 36, "ayu-slate", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("Plugin activity"), "{rendered}");
+        assert!(rendered.contains("Go ui-panels"), "{rendered}");
+        let header = regions
+            .regions()
+            .iter()
+            .find(|region| region.id == "panel:toggle:plugin.activity")
+            .expect("panel toggle region");
+        let mut style = String::from("ayu-slate");
+        let mut theme_name = String::from("ayu-slate");
+        let keymap = crate::Keymap::default();
+        let mut history = Vec::new();
+        let mut catalogs = UiCatalogs::bundled();
+        super::handle_click(
+            &client,
+            header.rect.x + 1,
+            header.rect.y,
+            &snapshot,
+            140,
+            36,
+            &buffer,
+            &regions,
+            &mut style,
+            &mut theme_name,
+            &keymap,
+            &mut view,
+            &mut history,
+            &mut catalogs,
+        );
+        assert!(view.collapsed_panels.contains("plugin.activity"));
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 140, 36, "ayu-slate", "ayu-slate", &view);
+        let collapsed = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!collapsed.contains("Go ui-panels"), "{collapsed}");
+        assert!(collapsed.contains("Plugin activity (1)"), "{collapsed}");
+    }
+}

@@ -1,0 +1,2 @@
+# No grandfathered commits: pre-production history is one clean root commit.
+# Format: <sha> <reason>. Entries are an admission, never an exemption.
