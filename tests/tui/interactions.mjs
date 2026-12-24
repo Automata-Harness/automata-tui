@@ -82,9 +82,17 @@ assert(
 await post({ type: 'set_style', style: 'loom' });
 
 await post({ type: 'new_session' });
+const created = await state();
+const createdTabs = created.open_sessions || [];
+assert(
+  createdTabs.length === 6 &&
+    createdTabs[createdTabs.length - 1].active &&
+    createdTabs[createdTabs.length - 1].id === created.session.id,
+  'new session must append an active tab on the right',
+);
 text = frame('tui-interaction-new-session.txt');
 assert(
-  text.includes('New session') && (text.includes('● Idle') || text.includes('No messages')),
+  text.includes('● Idle') && text.includes('automata'),
   'new session frame',
 );
 
