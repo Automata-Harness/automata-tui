@@ -1837,6 +1837,59 @@ def _():
         shutil.rmtree(directory, ignore_errors=True)
 
 
+@test("automation management palette runs toggles pauses and approves")
+def _():
+    with TuiMcp() as client:
+        session = client.open("showcase", cols=140, rows=36)
+        try:
+            client.fixture(
+                session,
+                "patch_state",
+                patch={
+                    "automations": {
+                        "schema_version": 1,
+                        "paused": False,
+                        "automations": [
+                            {
+                                "id": "daily",
+                                "name": "Daily review",
+                                "enabled": True,
+                                "next_run_ms": 123,
+                                "last_run": {"status": "succeeded"},
+                                "pending_approvals": 0,
+                            }
+                        ],
+                        "pending_approvals": [{"id": "approval@manual@1"}],
+                        "runs": [],
+                    }
+                },
+            )
+            client.keys(session, keys=["ctrl+p"])
+            client.wait(session, text="Command palette")
+            client.keys(session, text="Automation: run Daily review")
+            client.wait(session, text="Automation: run Daily review")
+            client.keys(session, keys=["enter"])
+            action = wait_action(client, session, "automation_run_now")
+            assert_true(action.get("id") == "daily", str(action))
+            client.wait(session, text="Automation daily run requested")
+            client.keys(session, keys=["ctrl+p"])
+            client.wait(session, text="Command palette")
+            client.keys(session, text="Automation: pause scheduler")
+            client.wait(session, text="Automation: pause scheduler")
+            client.keys(session, keys=["enter"])
+            wait_action(client, session, "automation_pause")
+            client.wait(session, text="Automation scheduler paused")
+            client.keys(session, keys=["ctrl+p"])
+            client.wait(session, text="Command palette")
+            client.keys(session, text="Automation: approve approval@manual@1")
+            client.wait(session, text="Automation: approve approval@manual@1")
+            client.keys(session, keys=["enter"])
+            action = wait_action(client, session, "automation_approve")
+            assert_true(action.get("occurrence") == "approval@manual@1", str(action))
+        finally:
+            client.close(session)
+
+
 @test("plugin commands run from slash, palette and keybinding with validated effects")
 def _():
     with TuiMcp() as client:

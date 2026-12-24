@@ -5611,6 +5611,77 @@ fn execute_palette(
         }
         return;
     }
+    if id == "automation_pause" {
+        if report_action(client, json!({"type": "automation_pause"}), view) {
+            view.notice = Some(String::from("Automation scheduler paused"));
+        }
+        return;
+    }
+    if id == "automation_resume" {
+        if report_action(client, json!({"type": "automation_resume"}), view) {
+            view.notice = Some(String::from("Automation scheduler resumed"));
+        }
+        return;
+    }
+    if let Some(automation_id) = id.strip_prefix("automation_run:") {
+        if report_action(
+            client,
+            json!({"type": "automation_run_now", "id": automation_id}),
+            view,
+        ) {
+            view.notice = Some(format!("Automation {automation_id} run requested"));
+        }
+        return;
+    }
+    if let Some(automation_id) = id.strip_prefix("automation_toggle:") {
+        let enabled = snapshot
+            .get("automations")
+            .and_then(|data| data.get("automations"))
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(automation_id))
+            })
+            .and_then(|item| item.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(false);
+        let action_type = if enabled {
+            "automation_disable"
+        } else {
+            "automation_enable"
+        };
+        if report_action(
+            client,
+            json!({"type": action_type, "id": automation_id}),
+            view,
+        ) {
+            view.notice = Some(format!(
+                "Automation {automation_id} {}",
+                if enabled { "disabled" } else { "enabled" }
+            ));
+        }
+        return;
+    }
+    if let Some(occurrence) = id.strip_prefix("automation_approve:") {
+        if report_action(
+            client,
+            json!({"type": "automation_approve", "occurrence": occurrence, "approve": true}),
+            view,
+        ) {
+            view.notice = Some(format!("Automation occurrence {occurrence} approved"));
+        }
+        return;
+    }
+    if let Some(occurrence) = id.strip_prefix("automation_deny:") {
+        if report_action(
+            client,
+            json!({"type": "automation_approve", "occurrence": occurrence, "approve": false}),
+            view,
+        ) {
+            view.notice = Some(format!("Automation occurrence {occurrence} denied"));
+        }
+        return;
+    }
     if let Some(name) = id.strip_prefix("plugin_style:") {
         *style = name.to_owned();
         view.style_spec = catalogs.resolve_style(name);

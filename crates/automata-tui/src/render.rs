@@ -1320,6 +1320,72 @@ fn palette_items_with_transparency(
             });
         }
     }
+    if let Some(automations) = snapshot
+        .get("automations")
+        .and_then(|data| data.get("automations"))
+        .and_then(Value::as_array)
+    {
+        for item in automations {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = item.get("name").and_then(Value::as_str).unwrap_or(id);
+            let enabled = item
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let last = item
+                .get("last_run")
+                .and_then(|run| run.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            items.push(PaletteItem {
+                id: format!("automation_run:{id}"),
+                label: format!(
+                    "Automation: run {name} [{} last={last}]",
+                    if enabled { "enabled" } else { "disabled" }
+                ),
+            });
+            items.push(PaletteItem {
+                id: format!("automation_toggle:{id}"),
+                label: format!(
+                    "Automation: {} {name}",
+                    if enabled { "disable" } else { "enable" }
+                ),
+            });
+        }
+    }
+    if let Some(data) = snapshot.get("automations") {
+        let paused = data.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        items.push(PaletteItem {
+            id: String::from(if paused {
+                "automation_resume"
+            } else {
+                "automation_pause"
+            }),
+            label: String::from(if paused {
+                "Automation: resume scheduler"
+            } else {
+                "Automation: pause scheduler"
+            }),
+        });
+        if let Some(approvals) = data.get("pending_approvals").and_then(Value::as_array) {
+            for approval in approvals {
+                let occurrence = approval.get("id").and_then(Value::as_str).unwrap_or("");
+                if occurrence.is_empty() {
+                    continue;
+                }
+                items.push(PaletteItem {
+                    id: format!("automation_approve:{occurrence}"),
+                    label: format!("Automation: approve {occurrence}"),
+                });
+                items.push(PaletteItem {
+                    id: format!("automation_deny:{occurrence}"),
+                    label: format!("Automation: deny {occurrence}"),
+                });
+            }
+        }
+    }
     // Built-in presets stay selectable even without a plugin control document
     // or when a plugin only contributes extra definitions.
     for (name, label) in BUILTIN_PRESET_STYLES {

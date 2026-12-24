@@ -1137,6 +1137,89 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 object.insert(String::from("plugin_effects"), json!(effects));
             }
         }
+        "automation_pause" => {
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                data.insert(String::from("paused"), json!(true));
+            }
+        }
+        "automation_resume" => {
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                data.insert(String::from("paused"), json!(false));
+            }
+        }
+        "automation_enable" | "automation_disable" => {
+            let enabled = kind == "automation_enable";
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(items) = state
+                .get_mut("automations")
+                .and_then(|data| data.get_mut("automations"))
+                .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if item.get("id").and_then(Value::as_str) == Some(id) {
+                        item["enabled"] = json!(enabled);
+                    }
+                }
+            }
+        }
+        "automation_run_now" => {
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            let mut found = false;
+            if let Some(items) = state
+                .get_mut("automations")
+                .and_then(|data| data.get_mut("automations"))
+                .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if item.get("id").and_then(Value::as_str) == Some(id) {
+                        found = true;
+                        item["last_run"] = json!({"status": "succeeded", "attempts": 1});
+                    }
+                }
+            }
+            if !found {
+                return Err(format!("unknown automation {id}"));
+            }
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                if let Some(runs) = data.get_mut("runs").and_then(Value::as_array_mut) {
+                    runs.insert(
+                        0,
+                        json!({"id": format!("{id}@manual"), "automation_id": id, "status": "succeeded", "attempts": 1, "scheduled_ms": 0}),
+                    );
+                }
+            }
+        }
+        "automation_approve" => {
+            let occurrence = action
+                .get("occurrence")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let approve = action
+                .get("approve")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                if let Some(approvals) = data
+                    .get_mut("pending_approvals")
+                    .and_then(Value::as_array_mut)
+                {
+                    approvals
+                        .retain(|item| item.get("id").and_then(Value::as_str) != Some(occurrence));
+                }
+                if let Some(runs) = data.get_mut("runs").and_then(Value::as_array_mut) {
+                    runs.insert(
+                        0,
+                        json!({
+                            "id": occurrence,
+                            "automation_id": "approval",
+                            "status": if approve { "approved" } else { "denied" },
+                            "attempts": 0,
+                            "scheduled_ms": 0
+                        }),
+                    );
+                }
+            }
+        }
         "plugin_command" => {
             let id = action.get("id").and_then(Value::as_str).unwrap_or("");
             let effects: Vec<Value> = match id {
@@ -1770,6 +1853,13 @@ fn base_snapshot() -> Value {
                 "keys": ["alt+y"]
             }
         ],
+        "automations": {
+            "schema_version": 1,
+            "paused": false,
+            "automations": [],
+            "pending_approvals": [],
+            "runs": []
+        },
         "plugin_pane": {"scene": {"nodes": [{"name": "go-ui-panels"}]}},
         "error": null
     })
