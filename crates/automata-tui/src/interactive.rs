@@ -1082,9 +1082,16 @@ fn handle_key(
         return;
     }
     if !keymap.builtin_matches(key.code, key.modifiers)
-        && let Some(action_id) = match_plugin_key(snapshot, keymap, key, view)
+        && let Some(target) = match_plugin_key(snapshot, keymap, key, view)
     {
-        invoke_plugin_action(client, &action_id, snapshot, style, theme, view, catalogs);
+        match target {
+            PluginKeyTarget::Action(action_id) => {
+                invoke_plugin_action(client, &action_id, snapshot, style, theme, view, catalogs);
+            }
+            PluginKeyTarget::Command(command_id) => {
+                invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs);
+            }
+        }
         return;
     }
     if view.tab != Tab::Conversation {
@@ -1112,7 +1119,16 @@ fn handle_key(
         return;
     }
     if keymap.submit.matches(key.code, key.modifiers) {
-        submit(client, view, history, history_index);
+        submit(
+            client,
+            snapshot,
+            style,
+            theme,
+            view,
+            history,
+            history_index,
+            catalogs,
+        );
         return;
     }
     if let Some(action) = semantic {
@@ -2504,7 +2520,9 @@ fn handle_click(
             }
             "composer.send" => {
                 let mut none = None;
-                submit(client, view, history, &mut none);
+                submit(
+                    client, snapshot, style, theme, view, history, &mut none, catalogs,
+                );
                 return;
             }
             "composer.input" => {
@@ -2622,7 +2640,9 @@ fn handle_click(
     }
     if click_token(buffer, x, y, "[ Send ]") {
         let mut none = None;
-        submit(client, view, history, &mut none);
+        submit(
+            client, snapshot, style, theme, view, history, &mut none, catalogs,
+        );
         return;
     }
     let _ = keymap;
@@ -3698,11 +3718,16 @@ fn composer_click_position(
     Some((view.draft.clone(), cursor))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn submit(
     client: &BackendClient,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
     view: &mut ViewState,
     history: &mut Vec<String>,
     history_index: &mut Option<usize>,
+    catalogs: &mut UiCatalogs,
 ) {
     let trimmed = view.draft.trim().to_owned();
     if trimmed.is_empty() || fault::active("swallow-submit") {
@@ -3744,6 +3769,39 @@ fn submit(
             "context": {"args": args},
         });
         if report_action(client, action, view) {
+            history.push(trimmed);
+            *history_index = None;
+            view.draft.clear();
+            view.cursor = 0;
+            view.scroll = 0;
+            view.search = None;
+        }
+        return;
+    }
+    // Plugin slash commands run after built-in commands and keep their own
+    // declared slash spelling; only commands declaring slash context apply.
+    if let Some(command_id) = snapshot
+        .get("plugin_commands")
+        .and_then(Value::as_array)
+        .and_then(|commands| {
+            commands.iter().find_map(|command| {
+                let slash = command.get("slash").and_then(Value::as_str);
+                let slash_ok = command
+                    .get("contexts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|contexts| {
+                        contexts
+                            .iter()
+                            .any(|context| context.as_str() == Some("slash"))
+                    });
+                (slash == Some(trimmed.as_str()) && slash_ok)
+                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+            })
+        })
+    {
+        invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs);
+        if view.error.is_none() {
             history.push(trimmed);
             *history_index = None;
             view.draft.clear();
@@ -3811,26 +3869,81 @@ fn plugin_context_matches(context: &str, view: &ViewState) -> bool {
     }
 }
 
+enum PluginKeyTarget {
+    Action(String),
+    Command(String),
+}
+
+fn plugin_commands(snapshot: &Value) -> Vec<(String, Vec<String>, Vec<String>)> {
+    snapshot
+        .get("plugin_commands")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|command| {
+                    let id = command.get("id").and_then(Value::as_str)?.to_owned();
+                    let keys: Vec<String> = command
+                        .get("keys")
+                        .and_then(Value::as_array)
+                        .map(|keys| {
+                            keys.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let contexts: Vec<String> = command
+                        .get("contexts")
+                        .and_then(Value::as_array)
+                        .map(|contexts| {
+                            contexts
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (!keys.is_empty()).then_some((id, keys, contexts))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn command_context_matches(contexts: &[String], view: &ViewState) -> bool {
+    contexts
+        .iter()
+        .any(|context| plugin_context_matches(context, view))
+}
+
 fn match_plugin_key(
     snapshot: &Value,
     keymap: &Keymap,
     key: KeyEvent,
     view: &ViewState,
-) -> Option<String> {
+) -> Option<PluginKeyTarget> {
     let bindings = plugin_keybindings(snapshot);
-    // User bindings (action id -> key) override plugin defaults.
+    let commands = plugin_commands(snapshot);
+    // User bindings (action/command id -> key) override plugin defaults and
+    // are consulted after built-in keys were already ruled out.
     for (action_id, spec) in &keymap.plugin_bindings {
-        let context = bindings
-            .iter()
-            .find(|(id, _, _, _)| id == action_id)
-            .map(|(_, _, _, context)| context.clone())
-            .unwrap_or_else(|| String::from("global"));
-        if !plugin_context_matches(&context, view) {
+        if let Some((_, _, _, context)) = bindings.iter().find(|(id, _, _, _)| id == action_id)
+            && plugin_context_matches(context, view)
+        {
+            let binding = crate::keymap::KeyBinding::from(spec.clone());
+            if binding.matches(key.code, key.modifiers) {
+                return Some(PluginKeyTarget::Action(action_id.clone()));
+            }
             continue;
         }
-        let binding = crate::keymap::KeyBinding::from(spec.clone());
-        if binding.matches(key.code, key.modifiers) {
-            return Some(action_id.clone());
+        if let Some((_, _, contexts)) = commands.iter().find(|(id, _, _)| id == action_id)
+            && command_context_matches(contexts, view)
+        {
+            let binding = crate::keymap::KeyBinding::from(spec.clone());
+            if binding.matches(key.code, key.modifiers) {
+                return Some(PluginKeyTarget::Command(action_id.clone()));
+            }
         }
     }
     for (id, _, keys, context) in bindings {
@@ -3843,7 +3956,21 @@ fn match_plugin_key(
         for spec in keys {
             let binding = crate::keymap::KeyBinding::from(spec);
             if binding.matches(key.code, key.modifiers) {
-                return Some(id.clone());
+                return Some(PluginKeyTarget::Action(id.clone()));
+            }
+        }
+    }
+    for (id, keys, contexts) in commands {
+        if keymap.plugin_bindings.contains_key(&id) {
+            continue;
+        }
+        if !command_context_matches(&contexts, view) {
+            continue;
+        }
+        for spec in keys {
+            let binding = crate::keymap::KeyBinding::from(spec);
+            if binding.matches(key.code, key.modifiers) {
+                return Some(PluginKeyTarget::Command(id.clone()));
             }
         }
     }
@@ -3859,12 +3986,42 @@ fn invoke_plugin_action(
     view: &mut ViewState,
     catalogs: &mut UiCatalogs,
 ) {
-    let context = json!({
+    let context = plugin_action_context(view, style, theme);
+    let action = json!({"type": "plugin_action", "id": action_id, "context": context});
+    invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
+}
+
+fn invoke_plugin_command(
+    client: &BackendClient,
+    command_id: &str,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    let context = plugin_action_context(view, style, theme);
+    let action = json!({"type": "plugin_command", "id": command_id, "context": context});
+    invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
+}
+
+fn plugin_action_context(view: &ViewState, style: &str, theme: &str) -> Value {
+    json!({
         "tab": view.tab.label().to_lowercase(),
         "style": style,
         "theme": theme,
-    });
-    let action = json!({"type": "plugin_action", "id": action_id, "context": context});
+    })
+}
+
+fn invoke_plugin_effect_action(
+    client: &BackendClient,
+    action: Value,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
     match client.action(&action) {
         Ok(value) => {
             if let Some(error) = value
@@ -3878,61 +4035,80 @@ fn invoke_plugin_action(
             }
             view.error = None;
             if let Some(effects) = value.get("plugin_effects").and_then(Value::as_array) {
-                for effect in effects {
-                    let kind = effect.get("type").and_then(Value::as_str).unwrap_or("");
-                    match kind {
-                        "apply_theme" => {
-                            if let Some(name) = effect.get("theme").and_then(Value::as_str) {
-                                *theme = name.to_owned();
-                                if let Ok(resolved) = catalogs.themes.get(name) {
-                                    view.theme_override = Some(resolved.clone());
-                                }
-                                persist_preferences(catalogs, style, theme, view);
-                            }
-                        }
-                        "apply_style" => {
-                            if let Some(name) = effect.get("style").and_then(Value::as_str) {
-                                *style = name.to_owned();
-                                view.style_spec = catalogs.resolve_style(name);
-                                persist_preferences(catalogs, style, theme, view);
-                            }
-                        }
-                        "notify" => {
-                            if let Some(text) = effect.get("text").and_then(Value::as_str) {
-                                view.error = Some(text.to_owned());
-                            }
-                        }
-                        "open_pane" => {
-                            let pane = effect.get("pane").and_then(Value::as_str).unwrap_or("");
-                            let is_panel = !pane.is_empty()
-                                && snapshot
-                                    .get("plugin_control")
-                                    .and_then(|control| control.get("sidebar"))
-                                    .and_then(Value::as_array)
-                                    .is_some_and(|panels| {
-                                        panels.iter().any(|panel| {
-                                            panel.get("id").and_then(Value::as_str) == Some(pane)
-                                        })
-                                    });
-                            if is_panel {
-                                view.modal = Some(format!("panel:{pane}"));
-                                view.panel_selected = 0;
-                            } else {
-                                view.modal = Some(String::from("plugin_control"));
-                            }
-                        }
-                        "palette_command" => {
-                            if let Some(id) = effect.get("id").and_then(Value::as_str) {
-                                execute_palette(client, id, snapshot, style, theme, view, catalogs);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                apply_plugin_effects_json(client, effects, snapshot, style, theme, view, catalogs);
             }
         }
         Err(error) => {
             view.error = Some(clean_backend_error(&error.to_string()));
+        }
+    }
+}
+
+fn apply_plugin_effects_json(
+    client: &BackendClient,
+    effects: &[Value],
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    for effect in effects {
+        let kind = effect.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "apply_theme" => {
+                if let Some(name) = effect.get("theme").and_then(Value::as_str) {
+                    *theme = name.to_owned();
+                    if let Ok(resolved) = catalogs.themes.get(name) {
+                        view.theme_override = Some(resolved.clone());
+                    }
+                    persist_preferences(catalogs, style, theme, view);
+                }
+            }
+            "apply_style" => {
+                if let Some(name) = effect.get("style").and_then(Value::as_str) {
+                    *style = name.to_owned();
+                    view.style_spec = catalogs.resolve_style(name);
+                    persist_preferences(catalogs, style, theme, view);
+                }
+            }
+            "notify" => {
+                if let Some(text) = effect.get("text").and_then(Value::as_str) {
+                    view.error = Some(text.to_owned());
+                }
+            }
+            "open_pane" => {
+                let pane = effect.get("pane").and_then(Value::as_str).unwrap_or("");
+                let is_panel = !pane.is_empty()
+                    && snapshot
+                        .get("plugin_control")
+                        .and_then(|control| control.get("sidebar"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|panels| {
+                            panels
+                                .iter()
+                                .any(|panel| panel.get("id").and_then(Value::as_str) == Some(pane))
+                        });
+                if is_panel {
+                    view.modal = Some(format!("panel:{pane}"));
+                    view.panel_selected = 0;
+                } else {
+                    view.modal = Some(String::from("plugin_control"));
+                }
+            }
+            "dispatch_command" => {
+                if let Some(command_id) = effect.get("command").and_then(Value::as_str) {
+                    invoke_plugin_command(
+                        client, command_id, snapshot, style, theme, view, catalogs,
+                    );
+                }
+            }
+            "palette_command" => {
+                if let Some(id) = effect.get("id").and_then(Value::as_str) {
+                    execute_palette(client, id, snapshot, style, theme, view, catalogs);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -5415,6 +5591,14 @@ fn execute_palette(
     }
     if let Some(action_id) = id.strip_prefix("plugin_action:") {
         invoke_plugin_action(client, action_id, snapshot, style, theme, view, catalogs);
+        return;
+    }
+    if let Some(command_id) = id.strip_prefix("plugin_command:") {
+        invoke_plugin_command(client, command_id, snapshot, style, theme, view, catalogs);
+        if view.error.is_none() {
+            view.draft.clear();
+            view.cursor = 0;
+        }
         return;
     }
     if let Some(name) = id.strip_prefix("plugin_style:") {

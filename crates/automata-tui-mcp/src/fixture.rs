@@ -1137,6 +1137,20 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 object.insert(String::from("plugin_effects"), json!(effects));
             }
         }
+        "plugin_command" => {
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            let effects: Vec<Value> = match id {
+                "ui-panels.status" => vec![json!({
+                    "type": "notify",
+                    "text": "Go ui-panels command active: 14 skins, theme ".to_owned()
+                        + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
+                })],
+                other => return Err(format!("unknown plugin command `{other}`")),
+            };
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("plugin_effects"), json!(effects));
+            }
+        }
         "rerun" | "rerun_cell" | "annotate_symbol" => {}
         "stop_subagent" => {
             let id = action.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1743,6 +1757,19 @@ fn base_snapshot() -> Value {
         ],
         "provider": {"name": "refuseless", "auth": "present", "status": "ready"},
         "plugins": [],
+        "plugin_commands": [
+            {
+                "plugin": "ui-panels",
+                "id": "ui-panels.status",
+                "title": "Show Go plugin status",
+                "description": "Notify with the active plugin skin and theme",
+                "contexts": ["global", "palette", "slash"],
+                "surfaces": ["tui"],
+                "palette": true,
+                "slash": "/status",
+                "keys": ["alt+y"]
+            }
+        ],
         "plugin_pane": {"scene": {"nodes": [{"name": "go-ui-panels"}]}},
         "error": null
     })

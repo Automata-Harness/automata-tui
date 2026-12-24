@@ -1837,6 +1837,50 @@ def _():
         shutil.rmtree(directory, ignore_errors=True)
 
 
+@test("plugin commands run from slash, palette and keybinding with validated effects")
+def _():
+    with TuiMcp() as client:
+        session = client.open("showcase", cols=140, rows=36)
+        try:
+            client.keys(session, text="/status")
+            client.keys(session, keys=["enter"])
+            action = wait_action(client, session, "plugin_command")
+            assert_true(action.get("id") == "ui-panels.status", str(action))
+            client.wait(session, text="Go ui-panels command active")
+            client.keys(session, keys=["ctrl+p"])
+            client.wait(session, text="Command palette")
+            client.keys(session, text="Show Go plugin status")
+            client.wait(session, text="Plugin command: Show Go plugin status")
+            client.keys(session, keys=["enter"])
+            wait_until(
+                lambda: len(
+                    [
+                        a
+                        for a in client.actions(session)
+                        if a.get("type") == "plugin_command"
+                    ]
+                )
+                >= 2,
+                4,
+                "palette plugin command",
+            )
+            client.keys(session, keys=["alt+y"])
+            wait_until(
+                lambda: len(
+                    [
+                        a
+                        for a in client.actions(session)
+                        if a.get("type") == "plugin_command"
+                    ]
+                )
+                >= 3,
+                4,
+                "keybinding plugin command",
+            )
+        finally:
+            client.close(session)
+
+
 @test("plugin keybindings, user overrides and reduced motion")
 def _():
     with TuiMcp() as client:

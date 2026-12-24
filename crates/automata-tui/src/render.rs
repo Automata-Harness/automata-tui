@@ -1272,6 +1272,54 @@ fn palette_items_with_transparency(
             }
         }
     }
+    if let Some(commands) = snapshot.get("plugin_commands").and_then(Value::as_array) {
+        for command in commands {
+            if command.get("palette").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let palette_context = command
+                .get("contexts")
+                .and_then(Value::as_array)
+                .is_none_or(|contexts| {
+                    contexts
+                        .iter()
+                        .any(|context| context.as_str() == Some("palette"))
+                });
+            if !palette_context {
+                continue;
+            }
+            let Some(id) = command.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let title = command.get("title").and_then(Value::as_str).unwrap_or(id);
+            let slash = command
+                .get("slash")
+                .and_then(Value::as_str)
+                .filter(|slash| !slash.is_empty())
+                .map(|slash| format!(" ({slash})"))
+                .unwrap_or_default();
+            let keys = command
+                .get("keys")
+                .and_then(Value::as_array)
+                .map(|keys| {
+                    let joined = keys
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if joined.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{joined}]")
+                    }
+                })
+                .unwrap_or_default();
+            items.push(PaletteItem {
+                id: format!("plugin_command:{id}"),
+                label: format!("Plugin command: {title}{slash}{keys}"),
+            });
+        }
+    }
     // Built-in presets stay selectable even without a plugin control document
     // or when a plugin only contributes extra definitions.
     for (name, label) in BUILTIN_PRESET_STYLES {
