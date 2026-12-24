@@ -2959,6 +2959,167 @@ fn sidebar_state_glyph(state: &str) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_range_loop)]
+fn render_custom_pane_sidebar(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    x: usize,
+    mut y: usize,
+    inner_w: usize,
+    bottom: usize,
+) -> usize {
+    let Some(raw) = snapshot
+        .get("plugin_pane")
+        .and_then(|pane| pane.get("custom_pane"))
+    else {
+        return y;
+    };
+    if inner_w == 0 || y >= bottom {
+        return y;
+    }
+    let Ok(spec) = automata_ui::custom_pane::parse_custom_pane(raw) else {
+        write(
+            buffer,
+            x,
+            y,
+            "Custom pane unavailable",
+            inner_w,
+            fg(theme, "muted"),
+        );
+        return y.saturating_add(1);
+    };
+    let title = spec.title.as_str();
+    write(
+        buffer,
+        x,
+        y,
+        &clip_ellipsis(title, inner_w),
+        inner_w,
+        fg(theme, "accent").bold(),
+    );
+    y = y.saturating_add(1);
+    if !spec.supports(UiSurface::Tui) {
+        if y < bottom {
+            write(
+                buffer,
+                x,
+                y,
+                &clip_ellipsis(spec.fallback_text(), inner_w),
+                inner_w,
+                fg(theme, "muted"),
+            );
+            y = y.saturating_add(1);
+        }
+        return y;
+    }
+    match &spec.render {
+        automata_ui::custom_pane::PaneRender::Canvas(canvas) => {
+            for row in &canvas.rows {
+                if y >= bottom {
+                    break;
+                }
+                write(
+                    buffer,
+                    x,
+                    y,
+                    &clip_ellipsis(row, inner_w),
+                    inner_w,
+                    fg(theme, "text"),
+                );
+                y = y.saturating_add(1);
+            }
+        }
+        automata_ui::custom_pane::PaneRender::Scene(scene) => {
+            let width = usize::from(spec.max_width).min(inner_w).max(1);
+            let height = usize::from(spec.max_height)
+                .min(bottom.saturating_sub(y))
+                .max(1);
+            let mut grid = vec![vec![' '; width]; height];
+            for primitive in &scene.primitives {
+                match primitive {
+                    automata_ui::custom_pane::PanePrimitive::Text { x: tx, y: ty, text } => {
+                        let ty = usize::from(*ty);
+                        let mut tx = usize::from(*tx);
+                        if ty < height {
+                            for ch in text.chars() {
+                                if tx >= width {
+                                    break;
+                                }
+                                grid[ty][tx] = ch;
+                                tx += 1;
+                            }
+                        }
+                    }
+                    automata_ui::custom_pane::PanePrimitive::Rect {
+                        x: rx,
+                        y: ry,
+                        width: rw,
+                        height: rh,
+                    } => {
+                        let rx = usize::from(*rx);
+                        let ry = usize::from(*ry);
+                        let rw = usize::from(*rw);
+                        let rh = usize::from(*rh);
+                        for row in ry..ry.saturating_add(rh).min(height) {
+                            for col in rx..rx.saturating_add(rw).min(width) {
+                                let edge_x = col == rx || col + 1 == rx + rw;
+                                let edge_y = row == ry || row + 1 == ry + rh;
+                                grid[row][col] = if edge_x && edge_y {
+                                    '+'
+                                } else if edge_y {
+                                    '-'
+                                } else if edge_x {
+                                    '|'
+                                } else {
+                                    '#'
+                                };
+                            }
+                        }
+                    }
+                    automata_ui::custom_pane::PanePrimitive::Line { x1, y1, x2, y2 } => {
+                        let x1 = usize::from(*x1);
+                        let y1 = usize::from(*y1);
+                        let x2 = usize::from(*x2);
+                        let y2 = usize::from(*y2);
+                        if y1 == y2 && y1 < height {
+                            for col in x1.min(x2)..=x1.max(x2).min(width.saturating_sub(1)) {
+                                grid[y1][col] = '-';
+                            }
+                        } else if x1 == x2 && x1 < width {
+                            for row in y1.min(y2)..=y1.max(y2).min(height.saturating_sub(1)) {
+                                grid[row][x1] = '|';
+                            }
+                        }
+                    }
+                }
+            }
+            for row in grid {
+                if y >= bottom {
+                    break;
+                }
+                let line: String = row.into_iter().collect();
+                write(buffer, x, y, line.trim_end(), inner_w, fg(theme, "text"));
+                y = y.saturating_add(1);
+            }
+        }
+        automata_ui::custom_pane::PaneRender::Html(_) => {
+            if y < bottom {
+                write(
+                    buffer,
+                    x,
+                    y,
+                    &clip_ellipsis(spec.fallback_text(), inner_w),
+                    inner_w,
+                    fg(theme, "muted"),
+                );
+                y = y.saturating_add(1);
+            }
+        }
+    }
+    y.saturating_add(1)
+}
+
 fn render_sidebar(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -3016,6 +3177,15 @@ fn render_sidebar(
     );
     write(buffer, x, y, &branch, inner_w, muted);
     y += 2;
+    y = render_custom_pane_sidebar(
+        buffer,
+        snapshot,
+        theme,
+        x,
+        y,
+        inner_w,
+        height.saturating_sub(6),
+    );
     // Subagents and plugin-contributed sidebar panels, space permitting.
     let bottom_reserved = height.saturating_sub(8);
     if y + 2 < bottom_reserved {
@@ -8717,5 +8887,92 @@ mod session_tab_tests {
             .expect("valid region control");
         assert!(catalogs.region_overlay.is_some());
         assert!(catalogs.session_tabs == super::SessionTabsSpec::default());
+    }
+    #[test]
+    fn custom_pane_canvas_and_scene_render_and_unsupported_falls_back() {
+        let mut view = ViewState::default();
+        view.style_spec = crate::style::StyleCatalog::bundled()
+            .get("loom")
+            .cloned()
+            .unwrap_or_default();
+        let base = json!({
+            "status": "idle",
+            "session": {"id": "s1", "title": "Pane session", "status": "idle", "model": "m", "agent": "build", "branch": "main"},
+            "sessions": [{"id": "s1", "title": "Pane session", "active": true}],
+            "open_sessions": [{"id": "s1", "title": "Pane session", "status": "idle", "active": true}],
+            "transcript": [{"type": "say", "id": "m1", "say_kind": "text", "title": "", "text": "hello"}],
+            "context": {"rounds": []},
+            "workspace": {"name": "automata", "path": "/workspace/automata"}
+        });
+        let mut canvas = base.clone();
+        canvas["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.chart",
+                "title": "Activity chart",
+                "targets": ["tui", "web", "gui"],
+                "actions": ["focus", "toggle"],
+                "update_rate_hz": 5,
+                "max_width": 24,
+                "max_height": 10,
+                "fallback": "Chart fallback",
+                "render": {"kind": "canvas", "width": 8, "height": 3, "rows": ["  ▃  ▅  ", "  █  █  ", "▁██▁██▁"]}
+            }
+        });
+        let rendered = render_snapshot_view(&canvas, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Activity chart"), "{rendered}");
+        assert!(rendered.contains("▁██▁██▁"), "{rendered}");
+
+        let mut scene = base.clone();
+        scene["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.scene",
+                "title": "Scene pane",
+                "targets": ["tui"],
+                "fallback": "Scene fallback",
+                "max_width": 16,
+                "max_height": 6,
+                "render": {"kind": "scene", "primitives": [
+                    {"kind": "rect", "x": 0, "y": 0, "width": 6, "height": 3},
+                    {"kind": "text", "x": 1, "y": 1, "text": "75%"}
+                ]}
+            }
+        });
+        let rendered = render_snapshot_view(&scene, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Scene pane"), "{rendered}");
+        assert!(rendered.contains("75%"), "{rendered}");
+
+        let mut fallback = base.clone();
+        fallback["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.web",
+                "title": "Web pane",
+                "targets": ["web"],
+                "fallback": "Web fallback",
+                "render": {"kind": "html", "html": "<div>web</div>"}
+            }
+        });
+        let rendered =
+            render_snapshot_view(&fallback, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Web pane"), "{rendered}");
+        assert!(rendered.contains("Web fallback"), "{rendered}");
+
+        let mut hostile = base;
+        hostile["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.bad",
+                "title": "Bad pane",
+                "targets": ["web"],
+                "fallback": "Bad fallback",
+                "render": {"kind": "html", "html": "<script>alert(1)</script>"}
+            }
+        });
+        let rendered =
+            render_snapshot_view(&hostile, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Custom pane unavailable"), "{rendered}");
+        assert!(!rendered.contains("alert(1)"), "{rendered}");
     }
 }
