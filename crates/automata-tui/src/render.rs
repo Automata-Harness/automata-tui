@@ -526,6 +526,9 @@ pub struct ViewState {
     /// First visible session-tab slot, retained across frames for minimal
     /// overflow scrolling.
     pub session_tab_start: std::cell::Cell<usize>,
+    /// Suppress the session-tab hover card after a click or key press until
+    /// the pointer moves again.
+    pub hover_suppressed: bool,
 }
 
 impl Default for ViewState {
@@ -631,6 +634,7 @@ impl Default for ViewState {
             ask_selected: 0,
             session_tabs: SessionTabsSpec::default(),
             session_tab_start: std::cell::Cell::new(0),
+            hover_suppressed: false,
         }
     }
 }

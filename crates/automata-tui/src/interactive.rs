@@ -175,7 +175,9 @@ pub fn run_interactive(
             // click (closing a tab, opening a modal), not just pointer motion.
             // Re-hit-test the freshly rendered frame so the hovered region is
             // never left stuck on the old frame.
-            if let Some((x, y)) = pointer {
+            if !view.hover_suppressed
+                && let Some((x, y)) = pointer
+            {
                 let hovered = frame
                     .as_ref()
                     .and_then(|(_, regions)| regions.hit(x, y).map(str::to_owned));
@@ -229,6 +231,8 @@ pub fn run_interactive(
             match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     reset_caret = true;
+                    view.hover_suppressed = true;
+                    view.hovered = None;
                     let dropped = fault::active("drop-key") && !fault_dropped;
                     fault_dropped = true;
                     if !dropped {
@@ -292,6 +296,7 @@ pub fn run_interactive(
                     pointer = Some((usize::from(mouse.column), usize::from(mouse.row)));
                     match mouse.kind {
                         MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+                            view.hover_suppressed = false;
                             if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
                                 && let Some(selection) = view.selection.as_mut()
                             {
@@ -346,6 +351,8 @@ pub fn run_interactive(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Middle) => {
+                            view.hover_suppressed = true;
+                            view.hovered = None;
                             if view.modal.is_none()
                                 && view.picker.is_none()
                                 && view.theme_editor.is_none()
@@ -372,6 +379,8 @@ pub fn run_interactive(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            view.hover_suppressed = true;
+                            view.hovered = None;
                             let hit_id = regions
                                 .hit(usize::from(mouse.column), usize::from(mouse.row))
                                 .map(str::to_owned);
@@ -448,6 +457,8 @@ pub fn run_interactive(
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
+                            view.hover_suppressed = true;
+                            view.hovered = None;
                             let pressed = view.pressed.take();
                             if let Some(selection) = view.selection {
                                 if selection.anchor == selection.focus {
@@ -497,7 +508,8 @@ pub fn run_interactive(
         // not move: closing a tab or opening a modal moves the regions under a
         // stationary cursor, and a stale hover id would keep the tab close
         // button (and its highlight) stuck until the next mouse move.
-        if let Some((x, y)) = pointer
+        if !view.hover_suppressed
+            && let Some((x, y)) = pointer
             && let Some((_, regions)) = frame.as_ref()
         {
             let hovered = regions.hit(x, y).map(str::to_owned);
