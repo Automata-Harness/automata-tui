@@ -96,6 +96,17 @@ def assert_absent(text, needle, message=None):
         raise AssertionError(message or f"unexpected {needle!r} in screen:\n{text}")
 
 
+def hide_tab_hover(client, session, card_marker):
+    for _ in range(3):
+        client.mouse(session, "move", 1, 30)
+        try:
+            client.wait(session, absent=card_marker, timeout_ms=600)
+            return
+        except McpError:
+            continue
+    raise AssertionError(f"hover card {card_marker!r} did not hide")
+
+
 def token_position(text, token):
     for row, line in enumerate(text.splitlines()):
         col = line.find(token)
@@ -648,7 +659,7 @@ def _():
                 except AssertionError:
                     if attempt:
                         raise
-            client.mouse(session, "move", 1, 30)
+            hide_tab_hover(client, session, "id: sess_flaky")
             client.wait(session, text="Selected session: Investigate flaky test")
             assert_true(client.actions(session)[-1]["session"] == "sess_flaky")
 
@@ -2224,7 +2235,7 @@ def _():
                 except AssertionError:
                     if attempt:
                         raise
-            client.mouse(session, "move", 1, 30)
+            hide_tab_hover(client, session, "id: sess_review")
             client.wait(session, text="Selected session: Review parser patch")
             assert_true(
                 client.actions(session)[-1]
