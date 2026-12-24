@@ -1853,27 +1853,31 @@ def _():
             client.wait(session, text="Plugin command: Show Go plugin status")
             client.keys(session, keys=["enter"])
             wait_until(
-                lambda: len(
-                    [
-                        a
-                        for a in client.actions(session)
-                        if a.get("type") == "plugin_command"
-                    ]
-                )
-                >= 2,
+                lambda: (
+                    len(
+                        [
+                            a
+                            for a in client.actions(session)
+                            if a.get("type") == "plugin_command"
+                        ]
+                    )
+                    >= 2
+                ),
                 4,
                 "palette plugin command",
             )
             client.keys(session, keys=["alt+y"])
             wait_until(
-                lambda: len(
-                    [
-                        a
-                        for a in client.actions(session)
-                        if a.get("type") == "plugin_command"
-                    ]
-                )
-                >= 3,
+                lambda: (
+                    len(
+                        [
+                            a
+                            for a in client.actions(session)
+                            if a.get("type") == "plugin_command"
+                        ]
+                    )
+                    >= 3
+                ),
                 4,
                 "keybinding plugin command",
             )
