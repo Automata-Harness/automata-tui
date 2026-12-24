@@ -2928,6 +2928,72 @@ fn render_orchid_header(
     let _ = rule_y;
 }
 
+fn plugin_security_labels(snapshot: &Value) -> Vec<String> {
+    let Some(plugins) = snapshot
+        .get("plugin_projections")
+        .and_then(|projections| projections.get("plugins"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for plugin in plugins {
+        let name = plugin.get("name").and_then(Value::as_str).unwrap_or("");
+        let trust = plugin
+            .get("trust_label")
+            .and_then(Value::as_str)
+            .unwrap_or("unsigned");
+        let signature = plugin
+            .get("signature")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let isolation = plugin
+            .get("isolation")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let capabilities = plugin
+            .get("declared_capabilities")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        let mut line = format!("plugin {name}: trust {trust} ({signature}) isolation {isolation}");
+        if !capabilities.is_empty() {
+            line.push_str(&format!(" capabilities {capabilities}"));
+        }
+        if let Some(warning) = plugin
+            .get("isolation_warning")
+            .and_then(Value::as_str)
+            .or_else(|| plugin.get("trust_warning").and_then(Value::as_str))
+        {
+            line.push_str(&format!(" | {warning}"));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+fn plugin_security_summary(snapshot: &Value) -> Option<String> {
+    let first = plugin_security_labels(snapshot).into_iter().next()?;
+    Some(
+        first
+            .split_once(": ")
+            .map_or(first.clone(), |(_, rest)| rest.to_owned()),
+    )
+}
+
+fn plugin_footer_label(snapshot: &Value, name: &str) -> String {
+    match plugin_security_summary(snapshot) {
+        Some(summary) => format!("plugin {name} [{summary}]"),
+        None => format!("plugin {name}"),
+    }
+}
+
 fn plugin_display_name(snapshot: &Value) -> Option<String> {
     snapshot
         .get("plugin_pane")
@@ -3358,7 +3424,7 @@ fn render_sidebar(
                     buffer,
                     x,
                     bottom + 4,
-                    &format!("plugin {name}"),
+                    &plugin_footer_label(snapshot, &name),
                     inner_w,
                     fg(theme, "warning"),
                 );
@@ -3495,7 +3561,7 @@ fn render_orchid_rail(
                     buffer,
                     inner_x,
                     box_bottom + 1,
-                    &format!("plugin {name}"),
+                    &plugin_footer_label(snapshot, &name),
                     inner_w,
                     fg(theme, "warning"),
                 );
@@ -3667,7 +3733,7 @@ fn render_inspector(
                 buffer,
                 x,
                 py,
-                &format!("plugin {name}"),
+                &plugin_footer_label(snapshot, &name),
                 inner_w,
                 fg(theme, "warning").bold(),
             );
@@ -7696,6 +7762,7 @@ fn draw_modal(
                     "plugin: built-in presets (no UI plugin connected)",
                 ));
             }
+            lines.extend(plugin_security_labels(snapshot));
             let mut style_names: Vec<String> = snapshot
                 .get("plugin_control")
                 .and_then(|control| control.get("styles"))
@@ -8974,5 +9041,39 @@ mod session_tab_tests {
             render_snapshot_view(&hostile, 120, 36, "loom", "ayu-slate", &view).as_text();
         assert!(rendered.contains("Custom pane unavailable"), "{rendered}");
         assert!(!rendered.contains("alert(1)"), "{rendered}");
+    }
+    #[test]
+    fn plugin_security_labels_show_trust_isolation_and_capabilities() {
+        let snapshot = json!({
+            "plugin_projections": {
+                "plugins": [
+                    {
+                        "name": "signed",
+                        "trust_label": "signed:acme",
+                        "signature": "verified",
+                        "isolation": "sandbox:landlock",
+                        "declared_capabilities": ["tool:register", "interceptor:register"]
+                    },
+                    {
+                        "name": "loose",
+                        "trust_label": "unsigned",
+                        "signature": "unsigned",
+                        "isolation": "unsandboxed",
+                        "isolation_warning": "runs UNSANDBOXED"
+                    }
+                ]
+            }
+        });
+        let labels = plugin_security_labels(&snapshot);
+        assert_eq!(labels.len(), 2);
+        assert!(labels[0].contains("trust signed:acme"), "{labels:?}");
+        assert!(
+            labels[0].contains("isolation sandbox:landlock"),
+            "{labels:?}"
+        );
+        assert!(labels[0].contains("tool:register"), "{labels:?}");
+        assert!(labels[1].contains("unsigned"), "{labels:?}");
+        assert!(labels[1].contains("runs UNSANDBOXED"), "{labels:?}");
+        assert!(plugin_footer_label(&snapshot, "signed").contains("signed:acme"));
     }
 }

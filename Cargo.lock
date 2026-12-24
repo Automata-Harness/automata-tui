@@ -44,11 +44,11 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "automata-config"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-permissions 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
+ "automata-core",
+ "automata-errors",
+ "automata-permissions",
  "blake3",
  "notify",
  "notify-debouncer-full",
@@ -61,15 +61,7 @@ dependencies = [
 [[package]]
 name = "automata-core"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "automata-core"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
  "serde",
 ]
@@ -77,20 +69,9 @@ dependencies = [
 [[package]]
 name = "automata-errors"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "automata-errors"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
-dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -99,14 +80,14 @@ dependencies = [
 [[package]]
 name = "automata-mcp"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-net 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-permissions 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-core",
+ "automata-errors",
+ "automata-net",
+ "automata-permissions",
  "automata-sandbox",
- "automata-secrets 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-secrets",
  "nix 0.31.4",
  "serde",
  "serde_json",
@@ -116,26 +97,12 @@ dependencies = [
 [[package]]
 name = "automata-net"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-permissions 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-secrets 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "nix 0.31.4",
- "reqwest",
- "url",
-]
-
-[[package]]
-name = "automata-net"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
-dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-permissions 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-secrets 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-core",
+ "automata-errors",
+ "automata-permissions",
+ "automata-secrets",
  "nix 0.31.4",
  "reqwest",
  "url",
@@ -144,31 +111,23 @@ dependencies = [
 [[package]]
 name = "automata-permissions"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "serde",
-]
-
-[[package]]
-name = "automata-permissions"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
-dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-core",
+ "automata-errors",
  "serde",
 ]
 
 [[package]]
 name = "automata-plugins"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
  "automata-config",
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
+ "automata-core",
+ "automata-sandbox",
  "blake3",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -178,10 +137,10 @@ dependencies = [
 [[package]]
 name = "automata-proto"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
+ "automata-core",
+ "automata-errors",
  "serde",
  "serde_json",
 ]
@@ -189,11 +148,11 @@ dependencies = [
 [[package]]
 name = "automata-provider"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-net 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
+ "automata-core",
+ "automata-errors",
+ "automata-net",
  "serde",
  "serde_json",
 ]
@@ -201,35 +160,20 @@ dependencies = [
 [[package]]
 name = "automata-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-core",
+ "automata-errors",
  "serde",
 ]
 
 [[package]]
 name = "automata-secrets"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "secrecy",
- "serde_json",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "automata-secrets"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
-dependencies = [
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
- "automata-errors 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-core",
+ "automata-errors",
  "base64 0.22.1",
  "getrandom 0.3.4",
  "secrecy",
@@ -242,7 +186,7 @@ dependencies = [
 name = "automata-tui"
 version = "0.1.0"
 dependencies = [
- "automata-ui 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0)",
+ "automata-ui",
  "automata-web",
  "crossterm",
  "image",
@@ -281,19 +225,7 @@ dependencies = [
 [[package]]
 name = "automata-ui"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6#149c70ec42c2e466e21841e16b096ba695b0afe6"
-dependencies = [
- "pulldown-cmark",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "automata-ui"
-version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-base.git?rev=7725baa9fa1ce04fcc68e39992f76901c253fdc0#7725baa9fa1ce04fcc68e39992f76901c253fdc0"
+source = "git+https://github.com/Automata-Harness/automata-base.git?rev=9e3be1cf10e190fa2c8e25d00187ee40df733076#9e3be1cf10e190fa2c8e25d00187ee40df733076"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -305,15 +237,15 @@ dependencies = [
 [[package]]
 name = "automata-web"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=d04a2549a2ea335ddf8a689c702029102239a152#d04a2549a2ea335ddf8a689c702029102239a152"
+source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=becdb229f62e408836ab6d0ed55469ef17d1a709#becdb229f62e408836ab6d0ed55469ef17d1a709"
 dependencies = [
  "automata-config",
- "automata-core 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
+ "automata-core",
  "automata-plugins",
  "automata-proto",
  "automata-provider",
- "automata-secrets 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
- "automata-ui 0.1.0 (git+https://github.com/Automata-Harness/automata-base.git?rev=149c70ec42c2e466e21841e16b096ba695b0afe6)",
+ "automata-secrets",
+ "automata-ui",
  "axum",
  "futures-util",
  "serde",
