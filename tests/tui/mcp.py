@@ -634,6 +634,7 @@ def _():
             )
             col = lines[row].index("Investigate flaky")
             client.mouse(session, "click", col + 2, row + 1)
+            client.mouse(session, "move", 1, 30)
             client.wait(session, text="Selected session: Investigate flaky test")
             assert_true(client.actions(session)[-1]["session"] == "sess_flaky")
 
