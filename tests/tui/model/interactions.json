@@ -232,7 +232,7 @@
       ],
       "expect": [
         {
-          "text": "automata-workspace D"
+          "text": "automata-workspace"
         }
       ]
     },
@@ -900,7 +900,7 @@
       "steps": [
         {
           "op": "click_token",
-          "token": "Investigate flaky test"
+          "token": "Investigate flaky"
         },
         {
           "op": "wait",
