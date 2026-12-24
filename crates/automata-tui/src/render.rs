@@ -1390,6 +1390,33 @@ fn palette_items_with_transparency(
             }
         }
     }
+    if let Some(data) = snapshot.get("notifications") {
+        let enabled = data
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        items.push(PaletteItem {
+            id: String::from("notification_toggle"),
+            label: String::from(if enabled {
+                "Notifications: disable"
+            } else {
+                "Notifications: enable"
+            }),
+        });
+        items.push(PaletteItem {
+            id: String::from("notification_test"),
+            label: String::from("Notifications: send test"),
+        });
+        if data
+            .get("quiet_hours")
+            .is_some_and(|value| !value.is_null())
+        {
+            items.push(PaletteItem {
+                id: String::from("notification_clear_quiet"),
+                label: String::from("Notifications: clear quiet hours"),
+            });
+        }
+    }
     // Built-in presets stay selectable even without a plugin control document
     // or when a plugin only contributes extra definitions.
     for (name, label) in BUILTIN_PRESET_STYLES {

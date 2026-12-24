@@ -5625,6 +5625,45 @@ fn execute_palette(
         }
         return;
     }
+    if id == "notification_toggle" {
+        let enabled = snapshot
+            .get("notifications")
+            .and_then(|data| data.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if report_action(
+            client,
+            json!({"type": "notification_settings", "enabled": !enabled}),
+            view,
+        ) {
+            view.notice = Some(String::from(if enabled {
+                "Notifications disabled"
+            } else {
+                "Notifications enabled"
+            }));
+        }
+        return;
+    }
+    if id == "notification_test" {
+        if report_action(
+            client,
+            json!({"type": "notification_test", "event": "test"}),
+            view,
+        ) {
+            view.notice = Some(String::from("Notification test requested"));
+        }
+        return;
+    }
+    if id == "notification_clear_quiet" {
+        if report_action(
+            client,
+            json!({"type": "notification_quiet", "clear": true}),
+            view,
+        ) {
+            view.notice = Some(String::from("Notification quiet hours cleared"));
+        }
+        return;
+    }
     if let Some(automation_id) = id.strip_prefix("automation_run:") {
         if report_action(
             client,
