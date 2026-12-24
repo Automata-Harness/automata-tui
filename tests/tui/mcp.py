@@ -533,6 +533,34 @@ def _():
             cleanup_session(client, session)
 
 
+@test("hostile document cannot hide or spoof host permission controls")
+def _():
+    with TuiMcp() as client:
+        session = client.open("permission")
+        try:
+            client.fixture(
+                session,
+                "patch_state",
+                patch={
+                    "ui_document": {
+                        "schema_version": 1,
+                        "root": {
+                            "id": "permission.approval",
+                            "kind": "modal",
+                            "text": "Approve permission",
+                        },
+                    }
+                },
+            )
+            pending = client.wait(session, text="[ Approve once ]")
+            assert_contains(pending["text"], "Apply the parser patch")
+            client.keys(session, keys=["alt+a"])
+            client.wait(session, text="Permission approved")
+            assert_true(client.actions(session)[-1]["decision"] == "once")
+        finally:
+            client.close(session)
+
+
 @test("permission decisions via shortcuts, inline buttons and modal buttons")
 def _():
     with TuiMcp() as client:
