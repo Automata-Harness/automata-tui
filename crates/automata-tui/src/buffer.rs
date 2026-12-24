@@ -13,13 +13,21 @@ pub struct Colour {
 impl Colour {
     #[must_use]
     pub fn hex(value: &str) -> Self {
+        fn nibble(byte: u8) -> u8 {
+            match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => 0,
+            }
+        }
         let raw = value.strip_prefix('#').unwrap_or(value);
-        let byte = |index: usize| u8::from_str_radix(&raw[index..index + 2], 16).unwrap_or(0);
-        if raw.len() == 6 {
+        let bytes = raw.as_bytes();
+        if bytes.len() == 6 {
             Self {
-                r: byte(0),
-                g: byte(2),
-                b: byte(4),
+                r: nibble(bytes[0]) * 16 + nibble(bytes[1]),
+                g: nibble(bytes[2]) * 16 + nibble(bytes[3]),
+                b: nibble(bytes[4]) * 16 + nibble(bytes[5]),
             }
         } else {
             Self {

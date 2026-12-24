@@ -4850,11 +4850,60 @@ fn show_table_row(cells: &[String], widths: &[usize]) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct ConversationKey {
     generation: u64,
+    fingerprint: u64,
     width: usize,
     style: String,
     theme: String,
     expanded: Vec<String>,
     transparent: bool,
+}
+
+fn hash_conversation_value<H: std::hash::Hasher>(value: Option<&Value>, state: &mut H) {
+    use std::hash::Hash as _;
+    match value {
+        None | Some(Value::Null) => 0u8.hash(state),
+        Some(Value::Bool(flag)) => {
+            1u8.hash(state);
+            flag.hash(state);
+        }
+        Some(Value::Number(number)) => {
+            2u8.hash(state);
+            if let Some(value) = number.as_i64() {
+                value.hash(state);
+            } else if let Some(value) = number.as_u64() {
+                value.hash(state);
+            } else {
+                number.to_string().hash(state);
+            }
+        }
+        Some(Value::String(text)) => {
+            3u8.hash(state);
+            text.hash(state);
+        }
+        Some(Value::Array(items)) => {
+            4u8.hash(state);
+            items.len().hash(state);
+            for item in items {
+                hash_conversation_value(Some(item), state);
+            }
+        }
+        Some(Value::Object(object)) => {
+            5u8.hash(state);
+            for (key, value) in object {
+                key.hash(state);
+                hash_conversation_value(Some(value), state);
+            }
+        }
+    }
+}
+
+fn conversation_fingerprint(snapshot: &Value) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_conversation_value(snapshot.get("transcript"), &mut hasher);
+    hash_conversation_value(snapshot.get("queue"), &mut hasher);
+    hash_conversation_value(snapshot.get("queue_paused"), &mut hasher);
+    hasher.finish()
 }
 
 /// One clickable region anchored to a rendered conversation line.
@@ -4922,19 +4971,19 @@ fn conversation_document(
     area: Rect,
     style: &str,
 ) -> std::rc::Rc<ConversationDocument> {
-    let key = view.render_generation.and_then(|generation| {
-        if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
-            return None;
-        }
+    let key = if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
+        None
+    } else {
         Some(ConversationKey {
-            generation,
+            generation: view.render_generation.unwrap_or(0),
+            fingerprint: conversation_fingerprint(snapshot),
             width: area.w,
             style: style.to_owned(),
             theme: theme.name.clone(),
             expanded: view.expanded_shows.iter().cloned().collect(),
             transparent: view.transparent_background,
         })
-    });
+    };
     let build = || {
         let glyphs = spec.glyphs();
         let fg_style = fg(theme, "text");
