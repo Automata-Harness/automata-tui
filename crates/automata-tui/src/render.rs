@@ -1479,6 +1479,16 @@ pub fn render_snapshot(snapshot: &Value, width: usize, height: usize, style: &st
 
 /// Render a snapshot with an explicit theme and optional modal overlay.
 #[must_use]
+fn bundled_style_catalog() -> &'static crate::style::StyleCatalog {
+    static CATALOG: std::sync::OnceLock<crate::style::StyleCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(crate::style::StyleCatalog::bundled)
+}
+
+fn bundled_theme_catalog() -> &'static ThemeCatalog {
+    static CATALOG: std::sync::OnceLock<ThemeCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(ThemeCatalog::bundled)
+}
+
 pub fn render_snapshot_themed(
     snapshot: &Value,
     width: usize,
@@ -1488,7 +1498,7 @@ pub fn render_snapshot_themed(
     modal: Option<&str>,
 ) -> CellBuffer {
     let mut view = ViewState::with_modal(modal);
-    view.style_spec = crate::style::StyleCatalog::bundled()
+    view.style_spec = bundled_style_catalog()
         .get(style)
         .cloned()
         .unwrap_or_default();
@@ -1509,7 +1519,7 @@ pub fn render_snapshot_view(
     let resolved = if let Some(theme) = &view.theme_override {
         theme
     } else {
-        let catalog = ThemeCatalog::bundled();
+        let catalog = bundled_theme_catalog();
         owned = catalog.get(theme).cloned().unwrap_or_else(|_| {
             catalog.get("ayu-dark").cloned().unwrap_or_else(|_| {
                 catalog
@@ -1560,7 +1570,7 @@ pub fn render_snapshot_view_frame(
     let resolved = if let Some(theme) = &view.theme_override {
         theme
     } else {
-        let catalog = ThemeCatalog::bundled();
+        let catalog = bundled_theme_catalog();
         owned = catalog.get(theme).cloned().unwrap_or_else(|_| {
             catalog.get("ayu-dark").cloned().unwrap_or_else(|_| {
                 catalog
