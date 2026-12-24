@@ -98,3 +98,26 @@ pub use render::{
     render_snapshot_themed, render_snapshot_view, render_snapshot_view_frame,
     render_snapshot_with_modal, selected_text, style_theme,
 };
+
+/// Advertise the shared UI document intrinsics supported by the TUI.
+#[must_use]
+pub fn ui_document_capabilities() -> automata_ui::document::CapabilityReport {
+    automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Tui)
+        .capability_report()
+}
+
+/// Parse and validate one shared UI document and resolve it for the TUI.
+///
+/// # Errors
+///
+/// Returns a named document diagnostic when the document is malformed.
+pub fn resolve_ui_document(
+    input: &str,
+    snapshot: &serde_json::Value,
+) -> Result<automata_ui::document::ResolvedDocument, automata_ui::document::DocumentError> {
+    let document = automata_ui::document::UiDocument::parse_str(input)?;
+    document.resolve(
+        snapshot,
+        &automata_ui::document::SurfaceFeatures::new(automata_ui::document::UiSurface::Tui),
+    )
+}
