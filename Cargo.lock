@@ -237,7 +237,7 @@ dependencies = [
 [[package]]
 name = "automata-web"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=f8c9322572de8aeb4583b4bbaf011c28e99912e5#f8c9322572de8aeb4583b4bbaf011c28e99912e5"
+source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=03a45afc3bf4742d3ec3bc9c66bbbde835f784c9#03a45afc3bf4742d3ec3bc9c66bbbde835f784c9"
 dependencies = [
  "automata-config",
  "automata-core",
