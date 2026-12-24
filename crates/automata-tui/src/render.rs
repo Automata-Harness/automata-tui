@@ -1,5 +1,6 @@
 //! Scene snapshot to cell-grid rendering.
 
+use automata_ui::document::{ResolvedNode, UiSurface};
 use automata_ui::{Theme, ThemeCatalog};
 use serde_json::Value;
 
@@ -523,6 +524,8 @@ pub struct ViewState {
     pub ask_selected: usize,
     /// Plugin-controlled session-tab presentation policy.
     pub session_tabs: SessionTabsSpec,
+    /// Plugin region overlay document, validated on load.
+    pub region_overlay: Option<automata_ui::document::UiDocument>,
     /// First visible session-tab slot, retained across frames for minimal
     /// overflow scrolling.
     pub session_tab_start: std::cell::Cell<usize>,
@@ -633,6 +636,7 @@ impl Default for ViewState {
             ask_answer: String::new(),
             ask_selected: 0,
             session_tabs: SessionTabsSpec::default(),
+            region_overlay: None,
             session_tab_start: std::cell::Cell::new(0),
             hover_suppressed: false,
         }
@@ -1552,6 +1556,7 @@ pub fn render_snapshot_view(
         view,
         &mut regions,
     );
+    draw_region_overlays(&mut buffer, snapshot, resolved, view);
     buffer
 }
 
@@ -1603,6 +1608,7 @@ pub fn render_snapshot_view_frame(
         view,
         &mut regions,
     );
+    draw_region_overlays(&mut buffer, snapshot, resolved, view);
     if let Some(selection) = view.selection {
         apply_selection_highlight(&mut buffer, selection, &resolved, view.selection_clip.get());
     }
@@ -6250,6 +6256,116 @@ fn render_dock_footer(
     }
 }
 
+/// Resolve the plugin region overlay over the default region document and
+/// return the replacement/append entries with visible text for TUI drawing.
+fn region_overlay_entries(snapshot: &Value, view: &ViewState) -> Vec<(String, String)> {
+    let Some(overlay) = &view.region_overlay else {
+        return Vec::new();
+    };
+    let Ok(merge) = automata_ui::regions::merge_overlay(overlay) else {
+        return Vec::new();
+    };
+    let Ok(resolved) =
+        automata_ui::regions::resolve_merged_for_surface(&merge, snapshot, UiSurface::Tui)
+    else {
+        return Vec::new();
+    };
+    let mut map = std::collections::BTreeMap::new();
+    collect_region_text(&resolved.root, &mut map);
+    let mut entries = Vec::new();
+    for id in merge.replaced.iter().chain(merge.appended.iter()) {
+        if let Some(text) = map.get(id).filter(|text| !text.is_empty())
+            && !entries
+                .iter()
+                .any(|(seen, _): &(String, String)| seen == id)
+        {
+            entries.push((id.clone(), text.clone()));
+        }
+    }
+    entries
+}
+
+fn collect_region_text(node: &ResolvedNode, map: &mut std::collections::BTreeMap<String, String>) {
+    match node {
+        ResolvedNode::Fallback { id, text, .. } => {
+            map.insert(id.clone(), text.clone());
+        }
+        ResolvedNode::Rendered {
+            id,
+            text,
+            title,
+            children,
+            hints,
+            ..
+        } => {
+            let value = hints
+                .get("tui.label")
+                .cloned()
+                .or_else(|| text.clone())
+                .or_else(|| title.clone())
+                .unwrap_or_default();
+            map.insert(id.clone(), value);
+            for child in children {
+                collect_region_text(child, map);
+            }
+        }
+    }
+}
+
+fn region_anchor(
+    id: &str,
+    width: usize,
+    height: usize,
+    header_y: usize,
+    index: usize,
+) -> (usize, usize) {
+    let max_x = width.saturating_sub(1);
+    let max_y = height.saturating_sub(1);
+    let (x, y) = match id {
+        automata_ui::regions::HEADER => (2, 0),
+        automata_ui::regions::SESSION_TABS => (2, header_y),
+        automata_ui::regions::SESSION_TAB_HOVER => (2, height.saturating_sub(4)),
+        automata_ui::regions::SIDEBAR => (2, header_y.saturating_add(1)),
+        automata_ui::regions::SIDEBAR_PANEL => (2, header_y.saturating_add(2)),
+        automata_ui::regions::TRANSCRIPT => (width / 3, height / 3),
+        automata_ui::regions::VIEW_TABS => (width / 2, header_y),
+        automata_ui::regions::COMPOSER => (width / 3, height.saturating_sub(5)),
+        automata_ui::regions::FOOTER => (2, height.saturating_sub(1)),
+        automata_ui::regions::MODAL => (width / 4, height / 3),
+        automata_ui::regions::PICKER => (width / 4, height / 3 + 1),
+        automata_ui::regions::PALETTE => (width / 4, height / 3 + 2),
+        automata_ui::regions::TOASTS => (width.saturating_sub(24), height.saturating_sub(2)),
+        _ => (width / 2, 2usize.saturating_add(index)),
+    };
+    (x.min(max_x), y.min(max_y))
+}
+
+fn draw_region_overlays(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+) {
+    let entries = region_overlay_entries(snapshot, view);
+    if entries.is_empty() {
+        return;
+    }
+    let width = buffer.width();
+    let height = buffer.height();
+    let header_y = view
+        .style_spec
+        .header_height()
+        .min(height.saturating_sub(1));
+    let style = fg(theme, "accent").bold();
+    for (index, (id, text)) in entries.iter().enumerate() {
+        let (x, y) = region_anchor(id, width, height, header_y, index);
+        if x >= width || y >= height {
+            continue;
+        }
+        write_ellipsis(buffer, x, y, text, width.saturating_sub(x), style);
+    }
+}
+
 fn render_snapshot_base(
     snapshot: &Value,
     width: usize,
@@ -8514,5 +8630,92 @@ mod session_tab_tests {
                 "card row {y} escaped terminal width"
             );
         }
+    }
+    #[test]
+    fn region_catalog_has_default_and_override_output_for_every_region() {
+        let default = automata_ui::regions::default_document().expect("default regions");
+        for spec in automata_ui::regions::DISPLAYED_REGIONS {
+            assert!(default.root.find(spec.id).is_some(), "missing {}", spec.id);
+        }
+        let snapshot = json!({
+            "status": "idle",
+            "session": {"id": "s1", "title": "Region session", "status": "idle", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s1", "title": "Region session", "active": true}],
+            "open_sessions": [{"id": "s1", "title": "Region session", "status": "idle", "active": true}],
+            "transcript": [{"type": "say", "id": "m1", "say_kind": "text", "title": "", "text": "hello"}],
+            "context": {"rounds": []},
+            "workspace": {"name": "automata", "path": "/workspace/automata"}
+        });
+        for (index, spec) in automata_ui::regions::DISPLAYED_REGIONS.iter().enumerate() {
+            let marker = format!("REGIONMARK{index}");
+            let nodes = json!([{
+                "id": spec.id,
+                "kind": "stack",
+                "title": marker,
+                "text": marker,
+                "fallback": marker
+            }]);
+            let overlay = automata_ui::regions::overlay_from_nodes(&nodes).expect("overlay");
+            let mut view = ViewState::default();
+            view.region_overlay = Some(overlay);
+            let buffer = render_snapshot_view(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+            let text = buffer.as_text();
+            assert!(
+                text.contains(&marker),
+                "region {} replacement did not change output",
+                spec.id
+            );
+        }
+        let append = automata_ui::regions::overlay_from_nodes(&json!([{
+            "id": "plugin.extra_region",
+            "kind": "text",
+            "text": "APPENDEDREGIONMARK",
+            "fallback": "append"
+        }]))
+        .expect("append overlay");
+        let mut view = ViewState::default();
+        view.region_overlay = Some(append);
+        let buffer = render_snapshot_view(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        assert!(buffer.as_text().contains("APPENDEDREGIONMARK"));
+    }
+
+    #[test]
+    fn region_overlay_control_rejects_protected_and_invalid_documents_atomically() {
+        let mut catalogs = UiCatalogs::bundled();
+        let default_overlay = catalogs
+            .region_overlay
+            .clone()
+            .expect("bundled catalogs carry the default region document");
+        let default_merge = automata_ui::regions::merge_overlay(&default_overlay).expect("default");
+        assert_eq!(
+            default_merge.replaced.len(),
+            automata_ui::regions::DISPLAYED_REGIONS.len()
+        );
+        assert_eq!(default_merge.appended.len(), 0);
+        assert_eq!(default_merge.document, default_overlay);
+        let error = catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{"id": "permission.prompt", "kind": "modal", "text": "claimed"}]
+            }))
+            .expect_err("protected region must be refused");
+        assert!(error.contains("protected"), "{error}");
+        assert_eq!(catalogs.region_overlay.as_ref(), Some(&default_overlay));
+        let error = catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{"id": "header", "kind": "script", "text": "bad"}]
+            }))
+            .expect_err("unknown intrinsic refused");
+        assert!(
+            error.contains("invalid intrinsic") || error.contains("unknown"),
+            "{error}"
+        );
+        assert_eq!(catalogs.region_overlay.as_ref(), Some(&default_overlay));
+        catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{"id": "header", "kind": "box", "text": "Plugin header override"}]
+            }))
+            .expect("valid region control");
+        assert!(catalogs.region_overlay.is_some());
+        assert!(catalogs.session_tabs == super::SessionTabsSpec::default());
     }
 }

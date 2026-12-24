@@ -327,6 +327,7 @@ fn main() -> std::process::ExitCode {
         view.control_styles = catalogs.control_styles.clone();
         view.control_themes = catalogs.control_themes.clone();
         view.session_tabs = catalogs.session_tabs.clone();
+        view.region_overlay = catalogs.region_overlay.clone();
         view.transparent_background = preferences.transparent_background;
         view.copy_on_select = preferences.copy_on_select;
         let buffer = render_snapshot_view(&snapshot, width, height, &style, &resolved_theme, &view);

@@ -88,6 +88,7 @@ pub fn run_interactive(
     view.control_styles = catalogs.control_styles.clone();
     view.control_themes = catalogs.control_themes.clone();
     view.session_tabs = catalogs.session_tabs.clone();
+    view.region_overlay = catalogs.region_overlay.clone();
     let mut frame: Option<(CellBuffer, HitMap)> = None;
     let mut dirty = true;
     let mut marquee_anim: Option<(String, usize, Instant)> = None;
@@ -637,6 +638,7 @@ pub fn run_interactive(
                         view.control_styles = catalogs.control_styles.clone();
                         view.control_themes = catalogs.control_themes.clone();
                         view.session_tabs = catalogs.session_tabs.clone();
+                        view.region_overlay = catalogs.region_overlay.clone();
                         frame_changed = true;
                     }
                     if frame_changed {
@@ -6046,6 +6048,7 @@ fn sync_plugin_control(
     };
     if last_control.as_ref() == Some(control) {
         view.session_tabs = catalogs.session_tabs.clone();
+        view.region_overlay = catalogs.region_overlay.clone();
         return;
     }
     let first_control = last_control.is_none();
@@ -6075,6 +6078,7 @@ fn sync_plugin_control(
         }
     }
     view.session_tabs = catalogs.session_tabs.clone();
+    view.region_overlay = catalogs.region_overlay.clone();
 }
 
 /// Open the kernel error/crash popup once per reported generation.

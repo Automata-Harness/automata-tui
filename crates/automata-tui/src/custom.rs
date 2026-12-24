@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use automata_ui::document::UiDocument;
 use automata_ui::{SyntaxStyle, SyntaxTokens, Theme, ThemeCatalog, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -352,6 +353,8 @@ pub struct UiCatalogs {
     pub control_themes: Vec<String>,
     /// Plugin-controlled session-tab presentation policy.
     pub session_tabs: SessionTabsSpec,
+    /// Validated plugin region overlay document, when one was supplied.
+    pub region_overlay: Option<UiDocument>,
     locked_styles: Vec<String>,
     locked_themes: Vec<String>,
     /// Explicit style file source for reloads.
@@ -401,6 +404,7 @@ impl UiCatalogs {
             control_styles: preset_style_names(),
             control_themes: preset_theme_names(),
             session_tabs: SessionTabsSpec::default(),
+            region_overlay: automata_ui::regions::default_document().ok(),
             locked_styles: Vec::new(),
             locked_themes: Vec::new(),
             style_file: None,
@@ -493,6 +497,30 @@ impl UiCatalogs {
         let session_tabs = match object.get("session_tabs") {
             None | Some(Value::Null) => self.session_tabs.clone(),
             Some(value) => parse_session_tabs(value)?,
+        };
+        let region_overlay = match (object.get("regions"), object.get("ui_document")) {
+            (Some(_), Some(_)) => {
+                return Err(String::from(
+                    "plugin control must supply either regions or ui_document, not both",
+                ));
+            }
+            (Some(Value::Null), _) | (_, Some(Value::Null)) | (None, None) => {
+                self.region_overlay.clone()
+            }
+            (Some(nodes), None) => {
+                let overlay = automata_ui::regions::overlay_from_nodes(nodes)
+                    .map_err(|error| format!("plugin regions: {error}"))?;
+                let _ = automata_ui::regions::merge_overlay(&overlay)
+                    .map_err(|error| format!("plugin regions: {error}"))?;
+                Some(overlay)
+            }
+            (None, Some(document)) => {
+                let overlay = UiDocument::parse_value(document)
+                    .map_err(|error| format!("plugin ui_document: {error}"))?;
+                let _ = automata_ui::regions::merge_overlay(&overlay)
+                    .map_err(|error| format!("plugin ui_document: {error}"))?;
+                Some(overlay)
+            }
         };
         let mut styles = self.styles.clone();
         let mut control_styles = self.control_styles.clone();
@@ -597,6 +625,7 @@ impl UiCatalogs {
         self.control_styles = control_styles;
         self.control_themes = control_themes;
         self.session_tabs = session_tabs;
+        self.region_overlay = region_overlay;
         if label.is_some() {
             self.plugin_label = label;
         }
