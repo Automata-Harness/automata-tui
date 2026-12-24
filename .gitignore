@@ -20,3 +20,4 @@ mutants.out.old/
 tests/tui/artifacts/
 tests/gui/artifacts/
 dist/
+/.cargo/
