@@ -2000,21 +2000,28 @@ fn presentation_order(items: &[Value], order: SessionTabOrder) -> Vec<usize> {
     indices
 }
 
+fn placeholder(name: &str) -> String {
+    format!("{{{name}}}")
+}
+
 fn session_tab_label(item: &Value, one_based_index: usize, spec: &SessionTabsSpec) -> String {
     let title = item
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or("Session");
     let status = text(item, "status");
+    let index_token = placeholder("index");
+    let status_token = placeholder("status");
+    let title_token = placeholder("title");
     let mut label = spec
         .title_template
-        .replace("{index}", &one_based_index.to_string())
-        .replace("{status}", session_status_glyph(status))
-        .replace("{title}", title);
-    if spec.show_index && !spec.title_template.contains("{index}") {
+        .replace(&index_token, &one_based_index.to_string())
+        .replace(&status_token, session_status_glyph(status))
+        .replace(&title_token, title);
+    if spec.show_index && !spec.title_template.contains(&index_token) {
         label = format!("{one_based_index} {label}");
     }
-    if spec.show_status && !spec.title_template.contains("{status}") {
+    if spec.show_status && !spec.title_template.contains(&status_token) {
         label = format!("{} {label}", session_status_glyph(status));
     }
     label

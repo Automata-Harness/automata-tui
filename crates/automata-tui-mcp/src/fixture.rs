@@ -449,7 +449,7 @@ fn open_session_ids(state: &Value) -> Vec<String> {
 
 fn context_summary(context: &Value) -> Value {
     let used = context.get("used").cloned().unwrap_or(Value::Null);
-    let window = context.get("window").cloned().unwrap_or(json!(0));
+    let window = context.get("window").cloned().unwrap_or_else(|| json!(0));
     let measured = context
         .get("measured")
         .and_then(Value::as_bool)
