@@ -32,10 +32,10 @@ image = { version = "0.25", default-features = false, features = [
   "jpeg",
   "webp",
 ] }
-automata-ui = { path = "../../../automata-base/crates/automata-ui" }
+automata-ui = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "30072ca77b619db47f8545f6ac3b6e27855bfc04" }
 
 [dev-dependencies]
-automata-web = { path = "../../../automata-daemon/crates/automata-web" }
+automata-web = { git = "https://github.com/Automata-Harness/automata-daemon.git", rev = "166065d577bba49140a2a874d6e0e1450b95bd73" }
 
 [lints]
 workspace = true
