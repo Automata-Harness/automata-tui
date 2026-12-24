@@ -1,7 +1,7 @@
   AUTOMATA  // HARNESS │ sess_parser                                                                        ● COMPLETE
  1 CONVERSATION  2 REPL 5  3 CONTEXT  4 INSTRUCTIONS  5 SYMBOLS  6 SUBAGENTS  7 DEBUG RAW    Alt-1..7 view  Ctrl-P cmd
 ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
-  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
                             │ 069 │DECODER FLOW AFTER THE FIX
  // WORKSPACE               │ 070 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
                             │ 071 │result

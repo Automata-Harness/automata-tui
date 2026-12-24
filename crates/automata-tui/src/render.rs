@@ -4,6 +4,7 @@ use automata_ui::{Theme, ThemeCatalog};
 use serde_json::Value;
 
 use crate::buffer::{CellBuffer, Colour, Style};
+use crate::custom::{HOVER_CARD_FIELDS, SessionTabOrder, SessionTabSelection, SessionTabsSpec};
 use crate::highlighter::Language;
 use crate::paint::{
     Rect, clip, clip_ellipsis, fg, fill, highlighted_code_lines_for, highlighted_diff_lines,
@@ -520,6 +521,11 @@ pub struct ViewState {
     pub ask_answer: String,
     /// Selected option index for a closed-set operator question.
     pub ask_selected: usize,
+    /// Plugin-controlled session-tab presentation policy.
+    pub session_tabs: SessionTabsSpec,
+    /// First visible session-tab slot, retained across frames for minimal
+    /// overflow scrolling.
+    pub session_tab_start: std::cell::Cell<usize>,
 }
 
 impl Default for ViewState {
@@ -623,6 +629,8 @@ impl Default for ViewState {
             connect_key_step: false,
             ask_answer: String::new(),
             ask_selected: 0,
+            session_tabs: SessionTabsSpec::default(),
+            session_tab_start: std::cell::Cell::new(0),
         }
     }
 }
@@ -1398,6 +1406,15 @@ pub fn render_snapshot_view(
     let mut regions = HitMap::default();
     let mut buffer =
         render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
+    render_session_tab_hover_card(
+        &mut buffer,
+        snapshot,
+        resolved,
+        view,
+        &view.style_spec,
+        width,
+        height,
+    );
     draw_modal(
         &mut buffer,
         snapshot,
@@ -1440,6 +1457,15 @@ pub fn render_snapshot_view_frame(
     let mut regions = HitMap::default();
     let mut buffer =
         render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
+    render_session_tab_hover_card(
+        &mut buffer,
+        snapshot,
+        resolved,
+        view,
+        &view.style_spec,
+        width,
+        height,
+    );
     draw_modal(
         &mut buffer,
         snapshot,
@@ -1930,98 +1956,6 @@ fn marquee_text(title: &str, max_width: usize, offset: usize) -> String {
     out
 }
 
-fn session_tab_layout(
-    items: &[Value],
-    active: Option<usize>,
-    width: usize,
-) -> (usize, usize, Vec<(usize, usize)>) {
-    let usable = width.saturating_sub(7);
-    let count = items.len();
-    if count == 0 || usable < 8 {
-        return (0, count, Vec::new());
-    }
-    let active = active.unwrap_or(0).min(count - 1);
-    let active_desired = items
-        .get(active)
-        .and_then(|item| item.get("title"))
-        .and_then(Value::as_str)
-        .map_or(20, |title| (width_of_text(title) + 2).clamp(8, 32));
-    let max_visible = (usable / 8).max(1);
-    let mut visible_count = count.min(max_visible);
-    let mut start = 0usize;
-    let mut before = 0usize;
-    let mut after = count.saturating_sub(visible_count);
-    for _ in 0..8 {
-        start = if count <= visible_count {
-            0
-        } else {
-            active
-                .saturating_sub(visible_count / 2)
-                .min(count - visible_count)
-        };
-        before = start;
-        after = count.saturating_sub(start + visible_count);
-        let markers = if before > 0 {
-            before.to_string().len() + 1
-        } else {
-            0
-        } + if after > 0 {
-            after.to_string().len() + 2
-        } else {
-            0
-        };
-        let gaps = visible_count.saturating_sub(1);
-        let needed = active_desired + (visible_count.saturating_sub(1)) * 8 + gaps + markers;
-        if needed <= usable || visible_count <= 1 {
-            break;
-        }
-        visible_count -= 1;
-    }
-    let markers = if before > 0 {
-        before.to_string().len() + 1
-    } else {
-        0
-    } + if after > 0 {
-        after.to_string().len() + 2
-    } else {
-        0
-    };
-    let gaps = visible_count.saturating_sub(1);
-    let budget = usable.saturating_sub(markers).saturating_sub(gaps);
-    if budget < visible_count * 8 {
-        return (before, after, Vec::new());
-    }
-    let mut widths = vec![8usize; visible_count];
-    let active_position = active
-        .checked_sub(start)
-        .filter(|position| *position < visible_count);
-    if let Some(position) = active_position {
-        let target = active_desired.min(budget.saturating_sub((visible_count - 1) * 8));
-        widths[position] = widths[position].max(target);
-    }
-    let extra = budget.saturating_sub(widths.iter().sum::<usize>());
-    let mut remaining = extra;
-    while remaining > 0 {
-        let mut progressed = false;
-        for offset in 0..visible_count {
-            let position = (offset + active_position.unwrap_or(0)) % visible_count;
-            if remaining == 0 {
-                break;
-            }
-            if widths[position] < 32 {
-                widths[position] += 1;
-                remaining -= 1;
-                progressed = true;
-            }
-        }
-        if !progressed {
-            break;
-        }
-    }
-    let slots = (start..start + visible_count).zip(widths).collect();
-    (before, after, slots)
-}
-
 fn hovered_session_id(view: &ViewState) -> Option<&str> {
     let hovered = view.hovered.as_deref()?;
     hovered
@@ -2030,7 +1964,152 @@ fn hovered_session_id(view: &ViewState) -> Option<&str> {
         .filter(|id| *id != "new")
 }
 
-/// Cycle width for the active/hovered overflowing session tab title, if any.
+fn status_priority(status: &str) -> u8 {
+    match status {
+        "error" | "stopped" => 0,
+        "permission" => 1,
+        "streaming" => 2,
+        "idle" => 3,
+        _ => 4,
+    }
+}
+
+fn session_status_glyph(status: &str) -> &'static str {
+    match status {
+        "error" | "stopped" => "!",
+        "permission" => "?",
+        "streaming" => ">",
+        "idle" => ".",
+        _ => "+",
+    }
+}
+
+fn presentation_order(items: &[Value], order: SessionTabOrder) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..items.len()).collect();
+    match order {
+        SessionTabOrder::Canonical => {}
+        SessionTabOrder::Reverse => indices.reverse(),
+        SessionTabOrder::StatusFirst => {
+            indices.sort_by_key(|&index| (status_priority(text(&items[index], "status")), index))
+        }
+    }
+    indices
+}
+
+fn session_tab_label(item: &Value, one_based_index: usize, spec: &SessionTabsSpec) -> String {
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Session");
+    let status = text(item, "status");
+    let mut label = spec
+        .title_template
+        .replace("{index}", &one_based_index.to_string())
+        .replace("{status}", session_status_glyph(status))
+        .replace("{title}", title);
+    if spec.show_index && !spec.title_template.contains("{index}") {
+        label = format!("{one_based_index} {label}");
+    }
+    if spec.show_status && !spec.title_template.contains("{status}") {
+        label = format!("{} {label}", session_status_glyph(status));
+    }
+    label
+}
+
+fn session_tab_layout(
+    items: &[Value],
+    active: Option<usize>,
+    width: usize,
+    spec: &SessionTabsSpec,
+    window_start: usize,
+) -> (usize, usize, usize, Vec<(usize, usize)>) {
+    let cell_w = spec.width.clamp(12, 32);
+    let gap = spec.gap.min(2);
+    let usable = width.saturating_sub(7);
+    let count = items.len();
+    if count == 0 || usable < cell_w + 6 {
+        return (0, count, 0, Vec::new());
+    }
+    let order = presentation_order(items, spec.order);
+    let active_position = active
+        .and_then(|index| order.iter().position(|&item| item == index))
+        .unwrap_or(0);
+    let mut capacity = ((usable + gap) / (cell_w + gap)).max(1).min(count);
+    let mut start = window_start.min(count.saturating_sub(capacity));
+    for _ in 0..4 {
+        let after = count.saturating_sub(start + capacity.min(count - start));
+        let marker_w = if start > 0 {
+            width_of_text(&format!("\u{2039}{start}")) + 1
+        } else {
+            0
+        } + if after > 0 {
+            width_of_text(&format!(" {after}\u{203a}")) + 1
+        } else {
+            0
+        };
+        let budget = usable.saturating_sub(marker_w);
+        let next_capacity = ((budget + gap) / (cell_w + gap)).max(1).min(count);
+        if next_capacity >= capacity {
+            capacity = next_capacity;
+            break;
+        }
+        capacity = next_capacity;
+        if active_position < start {
+            start = active_position;
+        } else if active_position >= start + capacity {
+            start = active_position + 1 - capacity;
+        }
+        start = start.min(count.saturating_sub(capacity));
+    }
+    if active_position < start {
+        start = active_position;
+    } else if active_position >= start + capacity {
+        start = active_position + 1 - capacity;
+    }
+    start = start.min(count.saturating_sub(capacity));
+    if spec.selection == SessionTabSelection::Center {
+        start = active_position
+            .saturating_sub(capacity / 2)
+            .min(count.saturating_sub(capacity));
+    }
+    let visible = capacity.min(count - start).max(1);
+    let before = start;
+    let after = count.saturating_sub(start + visible);
+    let slots = order
+        .into_iter()
+        .skip(start)
+        .take(visible)
+        .map(|index| (index, cell_w))
+        .collect();
+    (before, after, start, slots)
+}
+
+fn session_tab_slot_x(
+    items: &[Value],
+    active: Option<usize>,
+    width: usize,
+    spec: &SessionTabsSpec,
+    start: usize,
+    target_id: &str,
+) -> Option<(usize, usize)> {
+    let (before, _, _, slots) = session_tab_layout(items, active, width, spec, start);
+    let mut x = 1usize;
+    if before > 0 {
+        x += width_of_text(&format!("\u{2039}{before}")) + 1;
+    }
+    for (index, slot_w) in slots {
+        let item = items.get(index)?;
+        if item.get("id").and_then(Value::as_str) == Some(target_id) {
+            return Some((x, slot_w));
+        }
+        x += slot_w + spec.gap.min(2);
+    }
+    None
+}
+
+/// Cycle width for the active overflowing session tab title, if any.
+///
+/// Hovering no longer drives a marquee: a hovered tab opens the rich card.
 #[must_use]
 pub fn session_tab_marquee_target(
     snapshot: &Value,
@@ -2043,33 +2122,33 @@ pub fn session_tab_marquee_target(
     }
     let active = items
         .iter()
-        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true));
-    let hovered_id = hovered_session_id(view);
-    let target_id = hovered_id.or_else(|| {
-        active
-            .and_then(|index| items.get(index))
-            .and_then(|item| item.get("id").and_then(Value::as_str))
-    })?;
-    let (_, _, slots) = session_tab_layout(items, active, width);
+        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true))?;
+    let target_id = items
+        .get(active)
+        .and_then(|item| item.get("id").and_then(Value::as_str))?;
+    let (_, _, start, slots) = session_tab_layout(
+        items,
+        Some(active),
+        width,
+        &view.session_tabs,
+        view.session_tab_start.get(),
+    );
     for (index, slot) in slots {
-        let item = &items[index];
-        if item.get("id").and_then(Value::as_str) != Some(target_id) {
+        if index != active {
             continue;
         }
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Session");
-        let hovered = hovered_id == Some(target_id);
-        let available = slot.saturating_sub(if hovered { 3 } else { 2 });
-        if width_of_text(title) > available {
-            return Some((target_id.to_owned(), width_of_text(title) + 3));
+        let item = &items[index];
+        let label = session_tab_label(item, index + 1, &view.session_tabs);
+        let available = slot.saturating_sub(2);
+        if width_of_text(&label) > available {
+            return Some((target_id.to_owned(), width_of_text(&label) + 3));
         }
     }
+    let _ = start;
     None
 }
 
-/// Cycle width for the active/hovered overflowing session tab title, if any.
+/// Cycle width for the active overflowing session tab title, if any.
 #[must_use]
 pub fn session_tab_marquee_cycle(
     snapshot: &Value,
@@ -2103,10 +2182,13 @@ fn render_workspace_session_tabs(
         .iter()
         .position(|item| item.get("active").and_then(Value::as_bool) == Some(true));
     let hovered_id = hovered_session_id(view).map(str::to_owned);
-    let (before, after, slots) = session_tab_layout(items, active, width);
+    let tab_spec = &view.session_tabs;
+    let (before, after, start, slots) =
+        session_tab_layout(items, active, width, tab_spec, view.session_tab_start.get());
+    view.session_tab_start.set(start);
     let mut x = 1usize;
     if before > 0 {
-        let marker = format!("‹{before}");
+        let marker = format!("\u{2039}{before}");
         let marker_w = text_width(&marker);
         if x + marker_w < width {
             write_strip(
@@ -2131,10 +2213,6 @@ fn render_workspace_session_tabs(
         if x + slot_w > width.saturating_sub(1) {
             break;
         }
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Session");
         let is_active = active == Some(index);
         let hovered = hovered_id.as_deref() == Some(id);
         let style = if is_active {
@@ -2146,23 +2224,23 @@ fn render_workspace_session_tabs(
         };
         fill(buffer, Rect::new(x, y, slot_w, 1), style);
         let title_w = slot_w.saturating_sub(if hovered { 3 } else { 2 }).max(1);
-        let label =
-            if width_of_text(title) > title_w && (is_active || hovered) && view.marquee_tick > 0 {
-                marquee_text(title, title_w, view.marquee_tick)
-            } else {
-                clip_ellipsis(title, title_w)
-            };
-        write(buffer, x + 1, y, &label, title_w, style);
+        let label = session_tab_label(item, index + 1, tab_spec);
+        let rendered = if width_of_text(&label) > title_w && is_active && view.marquee_tick > 0 {
+            marquee_text(&label, title_w, view.marquee_tick)
+        } else {
+            clip_ellipsis(&label, title_w)
+        };
+        write(buffer, x + 1, y, &rendered, title_w, style);
         regions.push(format!("session:{id}"), Rect::new(x, y, slot_w, 1));
         if hovered && slot_w >= 3 {
             let close_x = x + slot_w.saturating_sub(2);
-            write(buffer, close_x, y, "✕", 1, fg(theme, "text").bold());
+            write(buffer, close_x, y, "\u{2715}", 1, fg(theme, "text").bold());
             regions.push(format!("session-close:{id}"), Rect::new(close_x, y, 1, 1));
         }
-        x += slot_w + 1;
+        x += slot_w + tab_spec.gap.min(2);
     }
     if after > 0 {
-        let marker = format!(" {after}›");
+        let marker = format!(" {after}\u{203a}");
         let marker_w = text_width(&marker);
         if x + marker_w + 6 < width {
             write_strip(
@@ -2191,6 +2269,224 @@ fn render_workspace_session_tabs(
         regions.push("session:new", Rect::new(x, y, label_w, 1));
     }
     let _ = spec;
+}
+
+fn session_tab_row(spec: &StyleSpec) -> usize {
+    if spec.navigation == Navigation::LeftRail && spec.header == HeaderStyle::Fields {
+        3
+    } else {
+        spec.header_height()
+    }
+}
+
+fn hover_card_value(item: &Value, field: &str, workspace: &str) -> String {
+    match field {
+        "id" => text(item, "id").to_owned(),
+        "status" => {
+            let status = text(item, "status");
+            if status.is_empty() {
+                String::from("unknown")
+            } else {
+                status.to_owned()
+            }
+        }
+        "workspace" => item
+            .get("workspace")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(workspace)
+            .to_owned(),
+        "branch" => text(item, "branch").to_owned(),
+        "model" => text(item, "model").to_owned(),
+        "agent" => text(item, "agent").to_owned(),
+        "cells" => item
+            .get("cells")
+            .and_then(Value::as_u64)
+            .map_or_else(String::new, |cells| cells.to_string()),
+        "context" => {
+            let context = item.get("context").unwrap_or(&Value::Null);
+            let percent = context.get("percent").and_then(Value::as_u64);
+            let used = context.get("used").and_then(Value::as_u64);
+            let window = context.get("window").and_then(Value::as_u64);
+            match (used, window, percent) {
+                (Some(used), Some(window), Some(percent)) if window > 0 => {
+                    format!("{used} / {window} tokens ({percent}%)")
+                }
+                (Some(used), Some(window), None) if window > 0 => {
+                    format!("{used} / {window} tokens")
+                }
+                _ => String::from("not measured"),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// Draw the rich full-title hover card beneath a hovered session tab.
+///
+/// The card is an overlay with no hit region, so it can never steal clicks
+/// from tabs, the close button or content underneath.
+fn render_session_tab_hover_card(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    height: usize,
+) {
+    if view.modal.is_some()
+        || view.kernel_popup.is_some()
+        || view.picker.is_some()
+        || view.theme_editor.is_some()
+    {
+        return;
+    }
+    let hover_spec = &view.session_tabs.hover_card;
+    if !hover_spec.enabled {
+        return;
+    }
+    let Some(hovered_id) = hovered_session_id(view) else {
+        return;
+    };
+    let items = open_session_items(snapshot);
+    let Some(item) = items
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(hovered_id))
+    else {
+        return;
+    };
+    let active = items
+        .iter()
+        .position(|entry| entry.get("active").and_then(Value::as_bool) == Some(true));
+    let tab_spec = &view.session_tabs;
+    let Some((slot_x, _slot_w)) = session_tab_slot_x(
+        items,
+        active,
+        width,
+        tab_spec,
+        view.session_tab_start.get(),
+        hovered_id,
+    ) else {
+        return;
+    };
+    let y = session_tab_row(spec).saturating_add(1);
+    if y + 3 >= height || width < 24 {
+        return;
+    }
+    let card_w = hover_spec
+        .max_width
+        .clamp(24, 80)
+        .min(width.saturating_sub(2))
+        .max(24);
+    if card_w > width {
+        return;
+    }
+    let inner_w = card_w.saturating_sub(4).max(8);
+    let card_x = slot_x.min(width.saturating_sub(card_w));
+    let workspace = snapshot
+        .get("workspace")
+        .and_then(|value| value.get("path").or(Some(value)))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Session");
+    let title_lines: Vec<String> = wrap(title, inner_w)
+        .into_iter()
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut field_rows: Vec<String> = Vec::new();
+    for field in &hover_spec.fields {
+        if !HOVER_CARD_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        let value = hover_card_value(item, field, workspace);
+        if value.is_empty() {
+            continue;
+        }
+        let label = if field == "id" {
+            String::from("id")
+        } else {
+            field.clone()
+        };
+        let prefix = format!("{label}: ");
+        let avail = inner_w.saturating_sub(text_width(&prefix));
+        let mut lines = wrap(&value, avail.max(1)).into_iter();
+        if let Some(first) = lines.next() {
+            field_rows.push(format!("{prefix}{first}"));
+            for continuation in lines {
+                field_rows.push(format!("{}{continuation}", " ".repeat(text_width(&prefix))));
+            }
+        }
+    }
+    let available_rows = height.saturating_sub(y + 2);
+    let total = title_lines.len() + field_rows.len();
+    if total == 0 || available_rows == 0 {
+        return;
+    }
+    let mut rows: Vec<(String, Style)> = Vec::new();
+    let title_style = solid(theme, "surface-raised", "text").bold();
+    let field_style = solid(theme, "surface-raised", "muted");
+    for line in title_lines.into_iter().take(available_rows) {
+        rows.push((line, title_style));
+    }
+    for line in field_rows {
+        if rows.len() >= available_rows {
+            break;
+        }
+        rows.push((line, field_style));
+    }
+    let card_h = rows.len() + 2;
+    let border = solid(theme, "surface-raised", "border");
+    let surface = solid(theme, "surface-raised", "text");
+    fill(
+        buffer,
+        Rect::new(card_x, y, card_w, card_h),
+        solid(theme, "surface-raised", "text"),
+    );
+    let horizontal = "-".repeat(card_w.saturating_sub(2));
+    write(
+        buffer,
+        card_x,
+        y,
+        &format!("+{horizontal}+"),
+        card_w,
+        border,
+    );
+    for (offset, (line, style)) in rows.iter().enumerate() {
+        let row = y + 1 + offset;
+        write(buffer, card_x, row, "|", 1, border);
+        write(buffer, card_x + 1, row, " ", 1, surface);
+        write(buffer, card_x + 2, row, line, inner_w, *style);
+        let used = text_width(line).min(inner_w);
+        let pad = inner_w.saturating_sub(used) + 1;
+        fill(
+            buffer,
+            Rect::new(card_x + 2 + used, row, pad, 1),
+            solid(theme, "surface-raised", "muted"),
+        );
+        write(
+            buffer,
+            card_x + card_w.saturating_sub(1),
+            row,
+            "|",
+            1,
+            border,
+        );
+    }
+    let bottom = y + card_h.saturating_sub(1);
+    write(
+        buffer,
+        card_x,
+        bottom,
+        &format!("+{horizontal}+"),
+        card_w,
+        border,
+    );
 }
 
 fn render_ayu_header(
@@ -7786,5 +8082,252 @@ mod selection_tests {
             },
         };
         assert_eq!(selected_text(&resized, selection), "alpha");
+    }
+}
+
+#[cfg(test)]
+mod session_tab_tests {
+    use super::*;
+    use crate::custom::UiCatalogs;
+    use serde_json::json;
+
+    fn tab_session(id: &str, title: &str, active: bool) -> Value {
+        json!({
+            "id": id,
+            "title": title,
+            "status": if active { "permission" } else { "complete" },
+            "cells": 4,
+            "active": active,
+            "updated_at": 7,
+            "branch": "review/stream",
+            "model": "deepseek-flash",
+            "agent": "implementer",
+            "workspace": "/workspace/automata",
+            "context": {
+                "used": 53760,
+                "window": 1048576,
+                "percent": 5,
+                "measured": true
+            }
+        })
+    }
+
+    fn rich_snapshot() -> Value {
+        let long_title = "Review parser patch across every streaming boundary and report stale annotations safely";
+        json!({
+            "status": "permission",
+            "session": {"id": "sess_review", "title": long_title, "status": "permission"},
+            "open_sessions": [
+                tab_session("sess_parser", "Fix streamed parser", false),
+                tab_session("sess_review", long_title, true),
+                tab_session("sess_flaky", "Investigate flaky test", false),
+                tab_session("sess_audit", "Audit symbols", false)
+            ],
+            "sessions": [
+                tab_session("sess_parser", "Fix streamed parser", false),
+                tab_session("sess_review", long_title, true),
+                tab_session("sess_flaky", "Investigate flaky test", false),
+                tab_session("sess_audit", "Audit symbols", false)
+            ],
+            "transcript": [],
+            "context": {"used": 53760, "window": 1048576, "percent": 5, "measured": true, "rounds": []},
+            "workspace": {"name": "automata", "path": "/workspace/automata"}
+        })
+    }
+
+    #[test]
+    fn fixed_width_tab_layout_keeps_positions_until_overflow() {
+        let spec = SessionTabsSpec::default();
+        let items: Vec<Value> = (0..10)
+            .map(|index| {
+                tab_session(
+                    &format!("s{index}"),
+                    &format!("Session {index}"),
+                    index == 0,
+                )
+            })
+            .collect();
+        let (before, after, start, slots) = session_tab_layout(&items, Some(0), 160, &spec, 0);
+        assert_eq!(before, 0);
+        assert_eq!(after, 10 - slots.len());
+        assert_eq!(start, 0);
+        assert!(
+            slots.len() >= 6,
+            "wide terminal must show most tabs: {slots:?}"
+        );
+        let first: Vec<usize> = slots.iter().map(|(index, _)| *index).collect();
+        assert!(slots.iter().all(|(_, width)| *width == spec.width));
+        let (_, _, next_start, next_slots) = session_tab_layout(&items, Some(1), 160, &spec, start);
+        assert_eq!(next_start, 0, "selection inside the window must not scroll");
+        assert_eq!(
+            next_slots
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            first,
+            "selection must not reorder or resize fixed tabs"
+        );
+
+        let (_, _, overflow_start, overflow_slots) =
+            session_tab_layout(&items, Some(9), 100, &spec, 0);
+        assert!(overflow_start > 0, "last tab must scroll into view");
+        assert!(overflow_slots.iter().any(|(index, _)| *index == 9));
+        assert!(
+            overflow_slots.iter().all(|(_, width)| *width == spec.width),
+            "every cell keeps the configured fixed width"
+        );
+        let mut present: Vec<usize> = overflow_slots.iter().map(|(index, _)| *index).collect();
+        let sorted = {
+            let mut copy = present.clone();
+            copy.sort_unstable();
+            copy
+        };
+        assert_eq!(present, sorted, "canonical presentation order preserved");
+        assert_eq!(
+            overflow_slots
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            present
+        );
+        present.sort_unstable();
+        assert_eq!(
+            present,
+            (overflow_start..overflow_start + overflow_slots.len()).collect::<Vec<_>>()
+        );
+
+        let centered = SessionTabsSpec {
+            selection: crate::custom::SessionTabSelection::Center,
+            ..spec
+        };
+        let (_, _, center_start, center_slots) =
+            session_tab_layout(&items, Some(6), 100, &centered, 0);
+        assert!(
+            center_start > 0,
+            "center selection scrolls toward the active tab"
+        );
+        assert!(
+            center_slots.iter().any(|(index, _)| *index == 6),
+            "active tab stays visible with centered selection"
+        );
+    }
+
+    #[test]
+    fn hover_card_shows_full_wrapped_title_and_rich_fields() {
+        let snapshot = rich_snapshot();
+        let mut view = ViewState::default();
+        view.hovered = Some(String::from("session:sess_review"));
+        let (buffer, _regions) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        let title = snapshot["open_sessions"][1]["title"]
+            .as_str()
+            .expect("title");
+        let inner_w = view.session_tabs.hover_card.max_width.clamp(24, 80) - 4;
+        for line in crate::paint::wrap(title, inner_w) {
+            let line = line.trim_end();
+            assert!(!line.is_empty(), "wrapped title line must be non-empty");
+            assert!(
+                text.contains(line),
+                "full wrapped title line missing: {line:?}\n{text}"
+            );
+        }
+        for needle in [
+            "id: sess_review",
+            "status: permission",
+            "workspace: /workspace/automata",
+            "branch: review/stream",
+            "model: deepseek-flash",
+            "agent: implementer",
+            "cells: 4",
+            "context: 53760 / 1048576 tokens (5%)",
+        ] {
+            assert!(
+                text.contains(needle),
+                "rich hover field missing: {needle}\n{text}"
+            );
+        }
+        for y in 0..buffer.height() {
+            assert!(
+                width_of_text(&buffer.row_text(y)) <= buffer.width(),
+                "row {y} overflowed the terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_document_override_changes_tabs_and_hides_or_resizes_hover_card() {
+        let snapshot = rich_snapshot();
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs
+            .apply_plugin_control(&json!({
+                "session_tabs": {
+                    "width": 18,
+                    "title_template": "{index} {title}",
+                    "order": "reverse",
+                    "hover_card": false
+                }
+            }))
+            .expect("override");
+        let mut view = ViewState::default();
+        view.session_tabs = catalogs.session_tabs.clone();
+        view.hovered = Some(String::from("session:sess_review"));
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 140, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(
+            text.contains("4 Audit symbols"),
+            "reverse order and template: {text}"
+        );
+        let row = buffer.row_text(view.style_spec.header_height());
+        let first = row.find("4 Audit symbols").expect("reverse first tab");
+        let last = row.find("1 Fix streamed").expect("reverse last tab");
+        assert!(
+            first < last,
+            "reverse presentation order must show last first: {row}"
+        );
+        assert!(
+            !text.contains("branch:"),
+            "hidden hover card must not render fields: {text}"
+        );
+
+        catalogs
+            .apply_plugin_control(&json!({
+                "session_tabs": {
+                    "hover_card": {"max_width": 32, "fields": ["id"]}
+                }
+            }))
+            .expect("card override");
+        view.session_tabs = catalogs.session_tabs;
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(text.contains("id: sess_review"), "{text}");
+        assert!(
+            !text.contains("branch:"),
+            "unlisted field must be hidden: {text}"
+        );
+        let top = format!("+{}+", "-".repeat(30));
+        assert!(
+            text.contains(&top),
+            "max_width 32 must draw a 30-column rule: {text}"
+        );
+    }
+
+    #[test]
+    fn hover_card_clamps_inside_narrow_terminal_bounds() {
+        let snapshot = rich_snapshot();
+        let mut view = ViewState::default();
+        view.hovered = Some(String::from("session:sess_parser"));
+        let (buffer, _) = render_snapshot_view_frame(&snapshot, 64, 20, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(text.contains("id: sess_parser"), "{text}");
+        for y in 0..buffer.height() {
+            let row = buffer.row_text(y);
+            assert!(
+                width_of_text(&row) <= buffer.width(),
+                "card row {y} escaped terminal width"
+            );
+        }
     }
 }

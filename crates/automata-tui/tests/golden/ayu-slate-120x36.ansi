@@ -1,7 +1,7 @@
  ◆ automata / harness                                                                                       ● Complete
  Conversation REPL 5 Context Instructions Symbols Subagents Debug raw             Alt-1..7 switch tab  Ctrl-P commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
                             │  DECODER FLOW AFTER THE FIX
  automata                   │  [diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
  ⑂ fix/streamed-cells       │  result

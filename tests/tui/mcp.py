@@ -630,9 +630,9 @@ def _():
                 for i, line in enumerate(lines)
                 if "Fix streamed parser" in line
                 and "Review parser patch" in line
-                and "Investigate flaky test" in line
+                and "Investigate flaky" in line
             )
-            col = lines[row].index("Investigate flaky test")
+            col = lines[row].index("Investigate flaky")
             client.mouse(session, "click", col + 2, row + 1)
             client.wait(session, text="Selected session: Investigate flaky test")
             assert_true(client.actions(session)[-1]["session"] == "sess_flaky")
@@ -684,10 +684,17 @@ def _():
             client.keys(session, keys=["enter"])
             reopened = wait_action(client, session, "select_session")
             assert_true(reopened["type"] == "select_session", str(reopened))
-            restored = client.fixture(session, "snapshot")["snapshot"]
+            before_ids = [item["id"] for item in before_close["open_sessions"]]
+            closed_position = before_ids.index(closed["session"])
             assert_true(
-                len(restored["open_sessions"]) == len(before_close["open_sessions"]),
-                str(restored.get("open_sessions")),
+                reopened.get("position") == closed_position,
+                f"reopen position {reopened} != {closed_position}",
+            )
+            restored = client.fixture(session, "snapshot")["snapshot"]
+            restored_ids = [item["id"] for item in restored["open_sessions"]]
+            assert_true(
+                restored_ids == before_ids,
+                f"reopen must restore previous index: {restored_ids} vs {before_ids}",
             )
 
             text = client.screen(session)["text"]
@@ -2175,16 +2182,42 @@ def _():
                 for i, line in enumerate(lines)
                 if "Fix streamed parser" in line
                 and "Review parser patch" in line
-                and "Investigate flaky test" in line
+                and "Investigate flaky" in line
             )
             col = lines[tab_row].index("Review parser patch")
+            client.mouse(session, "move", col + 2, tab_row + 1)
+            card = client.wait(session, text="id: sess_review")
+            assert_contains(card["text"], "Review parser patch")
+            assert_contains(card["text"], "branch: main")
+            assert_contains(card["text"], "agent: implementer")
+            assert_contains(card["text"], "workspace: /workspace/automata")
+            client.screenshot(session, "session-tab-hover-card")
+            client.mouse(session, "move", 1, 30)
+            client.wait(session, absent="id: sess_review")
             client.mouse(session, "click", col + 2, tab_row + 1)
+            client.mouse(session, "move", 1, 30)
             client.wait(session, text="Selected session: Review parser patch")
             assert_true(
                 client.actions(session)[-1]
                 == {"type": "select_session", "session": "sess_review"},
                 str(client.actions(session)[-1]),
             )
+
+            before_new = client.fixture(session, "snapshot")["snapshot"]
+            before_new_ids = [item["id"] for item in before_new["open_sessions"]]
+            client.keys(session, keys=["ctrl+n"])
+            wait_action(client, session, "new_session")
+            created = client.fixture(session, "snapshot")["snapshot"]
+            created_ids = [item["id"] for item in created["open_sessions"]]
+            assert_true(
+                created_ids[: len(before_new_ids)] == before_new_ids,
+                f"new session must append right: {created_ids}",
+            )
+            assert_true(len(created_ids) == len(before_new_ids) + 1, str(created_ids))
+            created_tab = created["open_sessions"][-1]
+            assert_true(created_tab["id"] == created["session"]["id"], str(created_tab))
+            for field in ("branch", "model", "agent", "workspace", "context"):
+                assert_true(field in created_tab, f"new tab lacks {field}: {created_tab}")
 
             # The bottom row shows the absolute workspace path; clicking it
             # opens the new-session-elsewhere dialog.
@@ -2820,20 +2853,36 @@ def _():
                     )
                     assert_clean()
 
-                # Session create, rename and delete through TUI keys.
-                wait_state(lambda d: len(d.get("sessions", [])) == 1, "initial session")
+                # Session create, rename and delete through TUI keys. New
+                # sessions append their tab on the right and become active.
+                initial = wait_state(
+                    lambda d: len(d.get("sessions", [])) == 1, "initial session"
+                )
+                initial_ids = [item["id"] for item in initial["open_sessions"]]
                 client.keys(sid, keys=["ctrl+n"])
-                wait_state(
+                first_new = wait_state(
                     lambda d: len(d.get("sessions", [])) == 2, "Ctrl-N new session"
+                )
+                first_ids = [item["id"] for item in first_new["open_sessions"]]
+                assert_true(
+                    first_ids[:-1] == initial_ids
+                    and first_ids[-1] == first_new["session"]["id"],
+                    f"first new tab must append right: {first_ids}",
                 )
                 assert_clean()
                 rename_active("Alpha")
                 client.wait(sid, text="Alpha")
 
                 client.keys(sid, keys=["ctrl+n"])
-                wait_state(
+                second_new = wait_state(
                     lambda d: len(d.get("sessions", [])) == 3,
                     "second Ctrl-N new session",
+                )
+                second_ids = [item["id"] for item in second_new["open_sessions"]]
+                assert_true(
+                    second_ids[:-1] == first_ids
+                    and second_ids[-1] == second_new["session"]["id"],
+                    f"second new tab must append right: {second_ids}",
                 )
                 rename_active("Beta")
 
@@ -2895,7 +2944,11 @@ def _():
                     assert_clean()
 
                 # Closing a tab keeps the living session; reopening from the
-                # palette restores the tab through the real daemon action.
+                # palette restores the tab at its previous index through the
+                # real daemon action.
+                before_close = snapshot()
+                before_close_ids = [item["id"] for item in before_close["open_sessions"]]
+                closing_id = before_close["session"]["id"]
                 client.keys(sid, keys=["alt+w"])
                 closed = wait_state(
                     lambda d: len(d.get("open_sessions", [])) == 2,
@@ -2910,9 +2963,14 @@ def _():
                 client.wait(sid, text="Command palette")
                 client.keys(sid, text="reopen closed session tab")
                 client.keys(sid, keys=["enter"])
-                wait_state(
+                restored = wait_state(
                     lambda d: len(d.get("open_sessions", [])) == 3,
                     "palette reopen closed session tab",
+                )
+                restored_ids = [item["id"] for item in restored["open_sessions"]]
+                assert_true(
+                    restored_ids == before_close_ids,
+                    f"reopen must restore previous index: {restored_ids} vs {before_close_ids}",
                 )
                 assert_clean()
 

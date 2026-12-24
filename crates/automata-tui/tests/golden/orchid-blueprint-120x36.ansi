@@ -1,6 +1,6 @@
   A   automata / harness  /  automata  /  fix/streamed-cells                                                ● Complete
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
                            │  [diagram] stream chunks → block assembler → closed    │
  VIEWS                     │  ∧ valid → kernel queue → cell result                  │ INSPECTOR
                            │  Decoder flow after the fix                            │ ▸ Conversation

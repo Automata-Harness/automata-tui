@@ -447,6 +447,21 @@ fn open_session_ids(state: &Value) -> Vec<String> {
         })
 }
 
+fn context_summary(context: &Value) -> Value {
+    let used = context.get("used").cloned().unwrap_or(Value::Null);
+    let window = context.get("window").cloned().unwrap_or(json!(0));
+    let measured = context
+        .get("measured")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| used.is_number() && window.as_u64().is_some_and(|value| value > 0));
+    json!({
+        "used": used,
+        "window": window,
+        "percent": context.get("percent").cloned().unwrap_or(Value::Null),
+        "measured": measured,
+    })
+}
+
 fn sync_open_sessions(state: &mut Value) {
     let ids = open_session_ids(state);
     let sessions = state
@@ -454,6 +469,25 @@ fn sync_open_sessions(state: &mut Value) {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let default_workspace = state
+        .get("workspace")
+        .and_then(|workspace| workspace.get("path").or(Some(workspace)))
+        .and_then(Value::as_str)
+        .unwrap_or("/workspace/automata")
+        .to_owned();
+    let default_model = state
+        .get("session")
+        .and_then(|session| session.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or("deepseek-flash")
+        .to_owned();
+    let default_agent = state
+        .get("session")
+        .and_then(|session| session.get("agent"))
+        .and_then(Value::as_str)
+        .unwrap_or("implementer")
+        .to_owned();
+    let default_context = context_summary(state.get("context").unwrap_or(&Value::Null));
     let active_id = state
         .get("session")
         .and_then(|session| session.get("id"))
@@ -467,6 +501,27 @@ fn sync_open_sessions(state: &mut Value) {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
+    if let Some(list) = state.get_mut("sessions").and_then(Value::as_array_mut) {
+        for item in list {
+            if let Some(object) = item.as_object_mut() {
+                if !object.get("branch").is_some_and(Value::is_string) {
+                    object.insert(String::from("branch"), json!("main"));
+                }
+                if !object.get("model").is_some_and(Value::is_string) {
+                    object.insert(String::from("model"), json!(default_model));
+                }
+                if !object.get("agent").is_some_and(Value::is_string) {
+                    object.insert(String::from("agent"), json!(default_agent));
+                }
+                if !object.get("workspace").is_some_and(Value::is_string) {
+                    object.insert(String::from("workspace"), json!(default_workspace));
+                }
+                if !object.get("context").is_some_and(Value::is_object) {
+                    object.insert(String::from("context"), default_context.clone());
+                }
+            }
+        }
+    }
     let mut open = Vec::new();
     for id in ids {
         if let Some(source) = sessions
@@ -479,6 +534,21 @@ fn sync_open_sessions(state: &mut Value) {
                     String::from("active"),
                     json!(active_id.as_deref() == Some(id.as_str())),
                 );
+                if !object.get("branch").is_some_and(Value::is_string) {
+                    object.insert(String::from("branch"), json!("main"));
+                }
+                if !object.get("model").is_some_and(Value::is_string) {
+                    object.insert(String::from("model"), json!(default_model));
+                }
+                if !object.get("agent").is_some_and(Value::is_string) {
+                    object.insert(String::from("agent"), json!(default_agent));
+                }
+                if !object.get("workspace").is_some_and(Value::is_string) {
+                    object.insert(String::from("workspace"), json!(default_workspace));
+                }
+                if !object.get("context").is_some_and(Value::is_object) {
+                    object.insert(String::from("context"), default_context.clone());
+                }
             }
             open.push(item);
         }
@@ -699,9 +769,15 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 })
                 .unwrap_or_else(|| String::from("/workspace/automata"));
             let updated = now_ms();
+            let created_context = context_summary(state.get("context").unwrap_or(&Value::Null));
             if let Some(object) = state.as_object_mut() {
                 object.insert(String::from("revision"), json!(revision));
-                let created = json!({"id": id, "title": title, "status": "idle", "cells": 0, "active": true, "updated_at": updated, "workspace": workspace_path});
+                let created = json!({
+                    "id": id, "title": title, "status": "idle", "cells": 0,
+                    "active": true, "updated_at": updated, "branch": "main",
+                    "model": "deepseek-flash", "agent": "implementer",
+                    "workspace": workspace_path, "context": created_context,
+                });
                 if let Some(sessions) = object.get_mut("sessions").and_then(Value::as_array_mut) {
                     for item in sessions.iter_mut() {
                         item["active"] = json!(false);
@@ -716,7 +792,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                     for item in open.iter_mut() {
                         item["active"] = json!(false);
                     }
-                    open.insert(0, created);
+                    open.push(created);
                 }
                 object.insert(
                     String::from("session"),
@@ -743,7 +819,14 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
             let Some(session_id) = action.get("session").and_then(Value::as_str) else {
                 return Err(String::from("`session` is required"));
             };
-            if !select_session(state, session_id) {
+            let position =
+                match action.get("position") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_u64().ok_or_else(|| {
+                        String::from("tab position must be a non-negative integer")
+                    })? as usize),
+                };
+            if !select_session_at(state, session_id, position) {
                 return Err(format!("unknown session `{session_id}`"));
             }
         }
@@ -1549,6 +1632,10 @@ fn set_status(state: &mut Value, status: &str) {
 }
 
 fn select_session(state: &mut Value, session_id: &str) -> bool {
+    select_session_at(state, session_id, None)
+}
+
+fn select_session_at(state: &mut Value, session_id: &str, position: Option<usize>) -> bool {
     let Some(sessions) = state.get("sessions").and_then(Value::as_array).cloned() else {
         return false;
     };
@@ -1569,7 +1656,8 @@ fn select_session(state: &mut Value, session_id: &str) -> bool {
             .iter()
             .any(|item| item.get("id").and_then(Value::as_str) == Some(session_id))
         {
-            open.push(selected_item);
+            let index = position.unwrap_or(open.len()).min(open.len());
+            open.insert(index, selected_item);
         }
     }
     let title = sessions[index]
@@ -2069,7 +2157,84 @@ fn error_state() -> Value {
 }
 #[cfg(test)]
 mod tests {
-    use super::scenario_value;
+    use super::{apply_action, scenario_value};
+    use serde_json::{Value, json};
+
+    fn tab_ids(state: &Value) -> Vec<String> {
+        state["open_sessions"]
+            .as_array()
+            .expect("open_sessions")
+            .iter()
+            .map(|item| item["id"].as_str().expect("tab id").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn session_tab_actions_append_right_and_restore_reopen_position() {
+        let mut state = scenario_value("showcase").expect("showcase");
+        let initial = tab_ids(&state);
+        let first_tab = initial.first().expect("initial tab").clone();
+        apply_action(
+            &mut state,
+            &json!({"type": "new_session", "title": "Appended tab"}),
+        )
+        .expect("new session");
+        let after_new = tab_ids(&state);
+        assert_eq!(&after_new[..initial.len()], initial.as_slice());
+        assert_eq!(after_new.len(), initial.len() + 1);
+        let created_id = after_new.last().expect("created id").clone();
+        let created = state["open_sessions"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(created["title"], "Appended tab");
+        assert_eq!(created["active"], true);
+        for field in ["branch", "model", "agent", "workspace", "context"] {
+            assert!(
+                !created[field].is_null(),
+                "created tab lacks {field}: {created}"
+            );
+        }
+
+        apply_action(
+            &mut state,
+            &json!({"type": "select_session", "session": first_tab}),
+        )
+        .expect("select existing");
+        assert_eq!(
+            tab_ids(&state),
+            after_new,
+            "selection must not reorder tabs"
+        );
+
+        let position = after_new
+            .iter()
+            .position(|id| id == &first_tab)
+            .expect("tab position");
+        apply_action(
+            &mut state,
+            &json!({"type": "close_session_tab", "session": first_tab}),
+        )
+        .expect("close tab");
+        assert!(!tab_ids(&state).contains(&first_tab));
+        apply_action(
+            &mut state,
+            &json!({"type": "select_session", "session": first_tab, "position": position}),
+        )
+        .expect("reopen at position");
+        let restored = tab_ids(&state);
+        assert_eq!(restored.first(), Some(&first_tab));
+        assert_eq!(restored.len(), after_new.len());
+        assert!(tab_ids(&state).contains(&created_id));
+
+        let refused = apply_action(
+            &mut state,
+            &json!({"type": "select_session", "session": first_tab, "position": "left"}),
+        );
+        assert!(refused.is_err(), "non-numeric position must be refused");
+    }
 
     #[test]
     fn deterministic_scenarios_have_expected_shapes() {

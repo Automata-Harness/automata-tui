@@ -87,6 +87,7 @@ pub fn run_interactive(
     view.plugin_label = catalogs.plugin_label.clone();
     view.control_styles = catalogs.control_styles.clone();
     view.control_themes = catalogs.control_themes.clone();
+    view.session_tabs = catalogs.session_tabs.clone();
     let mut frame: Option<(CellBuffer, HitMap)> = None;
     let mut dirty = true;
     let mut marquee_anim: Option<(String, usize, Instant)> = None;
@@ -630,6 +631,7 @@ pub fn run_interactive(
                         view.plugin_label = catalogs.plugin_label.clone();
                         view.control_styles = catalogs.control_styles.clone();
                         view.control_themes = catalogs.control_themes.clone();
+                        view.session_tabs = catalogs.session_tabs.clone();
                         frame_changed = true;
                     }
                     if frame_changed {
@@ -4062,7 +4064,7 @@ fn close_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewSt
 }
 
 fn reopen_closed_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
-    while let Some((id, _index)) = view.closed_session_tabs.pop() {
+    while let Some((id, index)) = view.closed_session_tabs.pop() {
         let exists = snapshot
             .get("sessions")
             .and_then(Value::as_array)
@@ -4087,7 +4089,7 @@ fn reopen_closed_session_tab(client: &BackendClient, snapshot: &Value, view: &mu
         }
         if report_action(
             client,
-            json!({"type": "select_session", "session": id}),
+            json!({"type": "select_session", "session": id, "position": index}),
             view,
         ) {
             view.expanded_shows.clear();
@@ -5773,6 +5775,7 @@ fn sync_plugin_control(
         return;
     };
     if last_control.as_ref() == Some(control) {
+        view.session_tabs = catalogs.session_tabs.clone();
         return;
     }
     let first_control = last_control.is_none();
@@ -5801,6 +5804,7 @@ fn sync_plugin_control(
             view.error = Some(format!("plugin control rejected: {error}"));
         }
     }
+    view.session_tabs = catalogs.session_tabs.clone();
 }
 
 /// Open the kernel error/crash popup once per reported generation.

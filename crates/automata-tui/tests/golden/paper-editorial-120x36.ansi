@@ -3,7 +3,7 @@
   ● Complete
  Conversation  REPL 5  Context  Instructions  Symbols  Subagents  Debug raw      Alt-1..7 switch view  Ctrl-B sessions
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
          DECODER FLOW AFTER THE FIX
          [diagram] stream chunks › block assembler › closed ∧ valid › kernel queue › cell result
          Decoder flow after the fix
