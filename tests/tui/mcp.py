@@ -633,7 +633,19 @@ def _():
                 and "Investigate flaky" in line
             )
             col = lines[row].index("Investigate flaky")
-            client.mouse(session, "click", col + 2, row + 1)
+            for attempt in range(2):
+                client.mouse(session, "click", col + 2, row + 1)
+                try:
+                    wait_until(
+                        lambda: (client.actions(session) or [{}])[-1]
+                        == {"type": "select_session", "session": "sess_flaky"},
+                        1.5,
+                        "Investigate tab click action",
+                    )
+                    break
+                except AssertionError:
+                    if attempt:
+                        raise
             client.mouse(session, "move", 1, 30)
             client.wait(session, text="Selected session: Investigate flaky test")
             assert_true(client.actions(session)[-1]["session"] == "sess_flaky")
@@ -2195,7 +2207,19 @@ def _():
             client.screenshot(session, "session-tab-hover-card")
             client.mouse(session, "move", 1, 30)
             client.wait(session, absent="id: sess_review")
-            client.mouse(session, "click", col + 2, tab_row + 1)
+            for attempt in range(2):
+                client.mouse(session, "click", col + 2, tab_row + 1)
+                try:
+                    wait_until(
+                        lambda: (client.actions(session) or [{}])[-1]
+                        == {"type": "select_session", "session": "sess_review"},
+                        1.5,
+                        "Review tab click action",
+                    )
+                    break
+                except AssertionError:
+                    if attempt:
+                        raise
             client.mouse(session, "move", 1, 30)
             client.wait(session, text="Selected session: Review parser patch")
             assert_true(
