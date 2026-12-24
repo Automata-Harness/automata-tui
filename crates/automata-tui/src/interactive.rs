@@ -1089,7 +1089,15 @@ fn handle_key(
                 invoke_plugin_action(client, &action_id, snapshot, style, theme, view, catalogs);
             }
             PluginKeyTarget::Command(command_id) => {
-                invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs);
+                let _ = invoke_plugin_command(
+                    client,
+                    &command_id,
+                    snapshot,
+                    style,
+                    theme,
+                    view,
+                    catalogs,
+                );
             }
         }
         return;
@@ -3800,8 +3808,7 @@ fn submit(
             })
         })
     {
-        invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs);
-        if view.error.is_none() {
+        if invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs) {
             history.push(trimmed);
             *history_index = None;
             view.draft.clear();
@@ -3988,7 +3995,7 @@ fn invoke_plugin_action(
 ) {
     let context = plugin_action_context(view, style, theme);
     let action = json!({"type": "plugin_action", "id": action_id, "context": context});
-    invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
+    let _ = invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
 }
 
 fn invoke_plugin_command(
@@ -3999,10 +4006,10 @@ fn invoke_plugin_command(
     theme: &mut String,
     view: &mut ViewState,
     catalogs: &mut UiCatalogs,
-) {
+) -> bool {
     let context = plugin_action_context(view, style, theme);
     let action = json!({"type": "plugin_command", "id": command_id, "context": context});
-    invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
+    invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs)
 }
 
 fn plugin_action_context(view: &ViewState, style: &str, theme: &str) -> Value {
@@ -4021,7 +4028,7 @@ fn invoke_plugin_effect_action(
     theme: &mut String,
     view: &mut ViewState,
     catalogs: &mut UiCatalogs,
-) {
+) -> bool {
     match client.action(&action) {
         Ok(value) => {
             if let Some(error) = value
@@ -4031,15 +4038,17 @@ fn invoke_plugin_effect_action(
             {
                 let code = value.get("code").and_then(Value::as_str);
                 view.error = Some(format_error(error, code));
-                return;
+                return false;
             }
             view.error = None;
             if let Some(effects) = value.get("plugin_effects").and_then(Value::as_array) {
                 apply_plugin_effects_json(client, effects, snapshot, style, theme, view, catalogs);
             }
+            true
         }
         Err(error) => {
             view.error = Some(clean_backend_error(&error.to_string()));
+            false
         }
     }
 }
@@ -4098,7 +4107,7 @@ fn apply_plugin_effects_json(
             }
             "dispatch_command" => {
                 if let Some(command_id) = effect.get("command").and_then(Value::as_str) {
-                    invoke_plugin_command(
+                    let _ = invoke_plugin_command(
                         client, command_id, snapshot, style, theme, view, catalogs,
                     );
                 }
@@ -5594,8 +5603,9 @@ fn execute_palette(
         return;
     }
     if let Some(command_id) = id.strip_prefix("plugin_command:") {
-        invoke_plugin_command(client, command_id, snapshot, style, theme, view, catalogs);
-        if view.error.is_none() {
+        if invoke_plugin_command(client, command_id, snapshot, style, theme, view, catalogs)
+            && view.draft.trim().starts_with('/')
+        {
             view.draft.clear();
             view.cursor = 0;
         }

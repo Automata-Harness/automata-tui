@@ -1849,7 +1849,7 @@ def _():
             client.wait(session, text="Go ui-panels command active")
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
-            client.keys(session, text="Show Go plugin status")
+            client.keys(session, text="Plugin command")
             client.wait(session, text="Plugin command: Show Go plugin status")
             client.keys(session, keys=["enter"])
             wait_until(
