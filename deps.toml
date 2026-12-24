@@ -1,8 +1,8 @@
 # Pinned sibling repositories for component CI and fresh-clone bootstrap.
 [repo]
 "automata-base" = { repository = "Automata-Harness/automata-base", commit = "865b13ba8a34bb28419a51e0f1eb24a3ee91910f" }
-"automata-daemon" = { repository = "Automata-Harness/automata-daemon", commit = "8c20a725ad9f909ecb60aed32d6bd6f652832a81" }
-"automata-plugin-sdk" = { repository = "Automata-Harness/automata-plugin-sdk", commit = "ea862d66372275af0f1f731526b610d7ae005fd6" }
+"automata-daemon" = { repository = "Automata-Harness/automata-daemon", commit = "cb90a48d77750cf785e29e58c328023f4d682e65" }
+"automata-plugin-sdk" = { repository = "Automata-Harness/automata-plugin-sdk", commit = "5d313f4a80ad607fd86c6a6889e88e4a98a80109" }
 "automata-plugin-goal" = { repository = "Automata-Harness/automata-plugin-goal", commit = "c1a00398eaec891429ec2c13603e369214eb7623" }
 "automata-plugin-todo" = { repository = "Automata-Harness/automata-plugin-todo", commit = "5eeddf5c5c12c5c448f8d457324f936401b82db9" }
-"automata-plugin-ui-panels" = { repository = "Automata-Harness/automata-plugin-ui-panels", commit = "63e1f3600b3bcf5cdb3e4eeba72aa4d7b4730918" }
+"automata-plugin-ui-panels" = { repository = "Automata-Harness/automata-plugin-ui-panels", commit = "60a78259eb9fc17fa9ae4b55a2e4e5eaeb281f60" }
