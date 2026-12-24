@@ -637,8 +637,10 @@ def _():
                 client.mouse(session, "click", col + 2, row + 1)
                 try:
                     wait_until(
-                        lambda: (client.actions(session) or [{}])[-1]
-                        == {"type": "select_session", "session": "sess_flaky"},
+                        lambda: (
+                            (client.actions(session) or [{}])[-1]
+                            == {"type": "select_session", "session": "sess_flaky"}
+                        ),
                         1.5,
                         "Investigate tab click action",
                     )
@@ -2211,8 +2213,10 @@ def _():
                 client.mouse(session, "click", col + 2, tab_row + 1)
                 try:
                     wait_until(
-                        lambda: (client.actions(session) or [{}])[-1]
-                        == {"type": "select_session", "session": "sess_review"},
+                        lambda: (
+                            (client.actions(session) or [{}])[-1]
+                            == {"type": "select_session", "session": "sess_review"}
+                        ),
                         1.5,
                         "Review tab click action",
                     )
@@ -2242,7 +2246,9 @@ def _():
             created_tab = created["open_sessions"][-1]
             assert_true(created_tab["id"] == created["session"]["id"], str(created_tab))
             for field in ("branch", "model", "agent", "workspace", "context"):
-                assert_true(field in created_tab, f"new tab lacks {field}: {created_tab}")
+                assert_true(
+                    field in created_tab, f"new tab lacks {field}: {created_tab}"
+                )
 
             # The bottom row shows the absolute workspace path; clicking it
             # opens the new-session-elsewhere dialog.
@@ -2972,7 +2978,9 @@ def _():
                 # palette restores the tab at its previous index through the
                 # real daemon action.
                 before_close = snapshot()
-                before_close_ids = [item["id"] for item in before_close["open_sessions"]]
+                before_close_ids = [
+                    item["id"] for item in before_close["open_sessions"]
+                ]
                 closing_id = before_close["session"]["id"]
                 client.keys(sid, keys=["alt+w"])
                 closed = wait_state(
