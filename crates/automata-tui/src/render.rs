@@ -2339,7 +2339,8 @@ fn render_session_tab_hover_card(
     width: usize,
     height: usize,
 ) {
-    if view.modal.is_some()
+    if view.hover_suppressed
+        || view.modal.is_some()
         || view.kernel_popup.is_some()
         || view.picker.is_some()
         || view.theme_editor.is_some()
