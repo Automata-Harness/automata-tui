@@ -91,10 +91,7 @@ assert(
   'new session must append an active tab on the right',
 );
 text = frame('tui-interaction-new-session.txt');
-assert(
-  text.includes('● Idle') && text.includes('automata'),
-  'new session frame',
-);
+assert(text.includes('● Idle') && text.includes('automata'), 'new session frame');
 
 await post({ type: 'reset', scenario: 'empty' });
 await post({ type: 'submit', text: 'Compute a cell now' });
