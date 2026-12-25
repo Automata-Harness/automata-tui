@@ -393,7 +393,32 @@
       "code_style": "ruled",
       "line_numbers": false,
       "upper_labels": true
-    }
+    },
+    {
+      "name": "atrium",
+      "label": "Atrium",
+      "description": "Daylight studio: cool paper, pill tabs and wide margins",
+      "sidebar": true,
+      "sidebar_width": 24,
+      "sidebar_min_width": 96,
+      "footer_hints": true,
+      "navigation": "top-tabs",
+      "inspector": false,
+      "inspector_width": 32,
+      "content_width": 0,
+      "header": "bar",
+      "tabs": "pills",
+      "divider": "hairline",
+      "sidebar_style": "plain",
+      "composer": "rule",
+      "footer": "bar",
+      "density": "spacious",
+      "glyph_set": "minimal",
+      "bubble": "left",
+      "code_style": "bare",
+      "line_numbers": false,
+      "upper_labels": false
+      }
   ],
   "themes": [
     {
