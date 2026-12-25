@@ -393,7 +393,32 @@
       "code_style": "ruled",
       "line_numbers": false,
       "upper_labels": true
-    }
+    },
+    {
+      "name": "foundry",
+      "label": "Foundry",
+      "description": "Warm graphite workshop: left rail, compact log, numbered tabs",
+      "sidebar": true,
+      "sidebar_width": 24,
+      "sidebar_min_width": 100,
+      "footer_hints": true,
+      "navigation": "left-rail",
+      "inspector": true,
+      "inspector_width": 32,
+      "content_width": 0,
+      "header": "fields",
+      "tabs": "rail",
+      "divider": "dashed",
+      "sidebar_style": "rail",
+      "composer": "box",
+      "footer": "bar",
+      "density": "compact",
+      "glyph_set": "ascii",
+      "bubble": "left",
+      "code_style": "ruled",
+      "line_numbers": true,
+      "upper_labels": true
+      }
   ],
   "themes": [
     {
