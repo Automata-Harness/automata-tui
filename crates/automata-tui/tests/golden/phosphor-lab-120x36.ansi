@@ -1,34 +1,34 @@
   AUTOMATA  // HARNESS │ sess_parser                                                                        ● COMPLETE
- 1 CONVERSATION  2 REPL 5  3 CONTEXT  4 INSTRUCTIONS  5 SYMBOLS  6 SUBAGENTS  7 DEBUG RAW    Alt-1..7 view  Ctrl-P cmd
+ 1 CONVERSATION  2 REPL 5  3 CONTEXT  4 INSTRUCTIONS 2  5 SYMBOLS 2  6 SUBAGENTS 2  7 DEBUG RAW
 ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
-  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
-                            │ 065 │DECODER FLOW AFTER THE FIX
- // WORKSPACE               │ 066 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
-                            │ 067 │result
- automata                   │ 068 │Decoder flow after the fix
- branch: fix/streamed-cells │ 069 │
-                            │ 070 │Fixed
- // Subagents (0)           │ 071 │Cells now commit only when the block assembler reports a closed, valid input. The
-  none running              │ 072 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
-                            │ 073 │commit_ready stays annotated for compaction. The full patch and test log are
- ▾ Plugin activity          │ 074 │attached.
-  Go ui-panels              │ 075 │diff patch.diff  +4 −2
-  Automata.pty              │ 076 │@@ -186,7 +186,8 @@ def feed(chunk):
-                            │ 077 │-     if guess_kind(entry):
-                            │ 078 │-         commit(entry)
-                            │ 079 │+     if block.closed and block.valid:
-                            │ 080 │+         dispatch(entry)
-                            │ 081 │+     else:
-                            │ 082 │+         assembler.queue(entry)
-                            │ 083 │
-                            │ 084 │diff test-report.txt  14 passed · 2 skipped
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
+                            │ 077 │DECODER FLOW AFTER THE FIX
+ // WORKSPACE               │ 078 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
+                            │ 079 │result
+ automata                   │ 080 │Decoder flow after the fix
+ branch: fix/streamed-cells │ 081 │
+                            │ 082 │Fixed
+ // Subagents (2)           │ 083 │Cells now commit only when the block assembler reports a closed, valid input. The
+   · complete · deepseek-f… │ 084 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
+   · running · deepseek-fl… │ 085 │commit_ready stays annotated for compaction. The full patch and test log are
+                            │ 086 │attached.
+ ▾ Plugin activity          │ 087 │diff patch.diff  +4 −2
+  Go ui-panels              │ 088 │@@ -186,7 +186,8 @@ def feed(chunk):
+  Automata.pty              │ 089 │-     if guess_kind(entry):
+                            │ 090 │-         commit(entry)
+                            │ 091 │+     if block.closed and block.valid:
+                            │ 092 │+         dispatch(entry)
+                            │ 093 │+     else:
+                            │ 094 │+         assembler.queue(entry)
+                            │ 095 │
+                            │ 096 │diff test-report.txt  14 passed · 2 skipped
                             │      14 passed, 2 skipped in 1.42s
                             │
                             │      stream/parser.py::test_split_object_across_chunks PASSED
                             │      stream/parser.py::test_trailing_partial_object PASSED
                             │
-                            │ 090 │
-                            │ 091 │
+                            │ 102 │
+                            │ 103 │
                             │ ═════════════════════════════════════════════════════════════════════════════════════════
  // Context              5% │  ❯ Message the agent…
  ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │   deepseek-flash ▾   effort low ▾   build ▾                                    [ Send ]

@@ -1,18 +1,18 @@
  ◆ automata / harness                                                                                       ● Complete
- Conversation REPL 5 Context Instructions Symbols Subagents Debug raw             Alt-1..7 switch tab  Ctrl-P commands
+ Conversation REPL 5 Context Instructions 2 Symbols 2 Subagents 2 Debug raw       Alt-1..7 switch tab  Ctrl-P commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
                             │  DECODER FLOW AFTER THE FIX
  automata                   │  [diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
  ⑂ fix/streamed-cells       │  result
                             │  Decoder flow after the fix
- Subagents (0)              │
-  none running              │  Fixed
-                            │  Cells now commit only when the block assembler reports a closed, valid input. The
- ▾ Plugin activity          │  split-object regression is green, and the focused suite reports 14 passed, 2 skipped.
-  Go ui-panels              │  commit_ready stays annotated for compaction. The full patch and test log are
-  Automata.pty              │  attached.
-                            │  diff patch.diff  +4 −2
+ Subagents (2)              │
+   · complete · deepseek-f… │  Fixed
+   · running · deepseek-fl… │  Cells now commit only when the block assembler reports a closed, valid input. The
+                            │  split-object regression is green, and the focused suite reports 14 passed, 2 skipped.
+ ▾ Plugin activity          │  commit_ready stays annotated for compaction. The full patch and test log are
+  Go ui-panels              │  attached.
+  Automata.pty              │  diff patch.diff  +4 −2
                             │  @@ -186,7 +186,8 @@ def feed(chunk):
                             │  -     if guess_kind(entry):
                             │  -         commit(entry)

@@ -1,6 +1,7 @@
 //! Shared cell-painting helpers for TUI layouts and views.
 
 use automata_ui::Theme;
+use automata_ui::tokens::{self, AnsiColour, ButtonVariant, SemanticCellKind, StatusTone};
 
 use crate::buffer::{CellBuffer, Colour, Style};
 use crate::highlighter::{self, Language, SyntaxRole};
@@ -38,7 +39,55 @@ impl Rect {
 
 #[must_use]
 pub fn colour(theme: &Theme, role: &str) -> Colour {
-    Colour::hex(theme.tokens.role(role).unwrap_or("#bfbdb6"))
+    Colour::hex(theme.tokens.role(role).unwrap_or(&theme.tokens.text))
+}
+
+/// Shared status tone style.
+#[must_use]
+pub fn status_tone_style(theme: &Theme, tone: StatusTone) -> Style {
+    fg(theme, tone.token_role()).bold()
+}
+
+/// Shared ANSI 16-colour style.
+#[must_use]
+pub fn ansi_style(theme: &Theme, colour: AnsiColour) -> Style {
+    let resolved = tokens::ansi_style(theme, colour);
+    let style = Style::default().fg(Colour::hex(&resolved.colour));
+    if resolved.bold { style.bold() } else { style }
+}
+
+/// Shared semantic transcript cell style.
+#[must_use]
+pub fn semantic_cell_style(theme: &Theme, kind: SemanticCellKind) -> Style {
+    let resolved = tokens::semantic_cell_style(theme, kind);
+    Style::default()
+        .fg(Colour::hex(&resolved.text_colour))
+        .bg(Colour::hex(&resolved.background_colour))
+}
+
+/// Shared status badge style.
+#[must_use]
+pub fn badge_style(theme: &Theme, tone: StatusTone) -> Style {
+    let resolved = tokens::badge_style(theme, tone);
+    Style::default()
+        .fg(Colour::hex(&resolved.fg_colour))
+        .bg(Colour::hex(&resolved.bg_colour))
+}
+
+/// Shared button variant style.
+#[must_use]
+pub fn button_style(theme: &Theme, variant: ButtonVariant) -> Style {
+    let resolved = tokens::button_style(theme, variant);
+    Style::default()
+        .fg(Colour::hex(&resolved.fg_colour))
+        .bg(Colour::hex(&resolved.bg_colour))
+}
+
+/// Shared focus ring style.
+#[must_use]
+pub fn focus_style(theme: &Theme) -> Style {
+    let ring = tokens::focus_ring(theme);
+    Style::default().fg(Colour::hex(&ring.colour)).bold()
 }
 
 #[must_use]

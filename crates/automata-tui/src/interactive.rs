@@ -87,6 +87,8 @@ pub fn run_interactive(
     view.plugin_label = catalogs.plugin_label.clone();
     view.control_styles = catalogs.control_styles.clone();
     view.control_themes = catalogs.control_themes.clone();
+    view.session_tabs = catalogs.session_tabs.clone();
+    view.region_overlay = catalogs.region_overlay.clone();
     let mut frame: Option<(CellBuffer, HitMap)> = None;
     let mut dirty = true;
     let mut marquee_anim: Option<(String, usize, Instant)> = None;
@@ -228,6 +230,7 @@ pub fn run_interactive(
             match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     reset_caret = true;
+                    view.hover_suppressed = true;
                     let dropped = fault::active("drop-key") && !fault_dropped;
                     fault_dropped = true;
                     if !dropped {
@@ -291,6 +294,7 @@ pub fn run_interactive(
                     pointer = Some((usize::from(mouse.column), usize::from(mouse.row)));
                     match mouse.kind {
                         MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+                            view.hover_suppressed = false;
                             if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
                                 && let Some(selection) = view.selection.as_mut()
                             {
@@ -345,6 +349,7 @@ pub fn run_interactive(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Middle) => {
+                            view.hover_suppressed = true;
                             if view.modal.is_none()
                                 && view.picker.is_none()
                                 && view.theme_editor.is_none()
@@ -371,6 +376,7 @@ pub fn run_interactive(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            view.hover_suppressed = true;
                             let hit_id = regions
                                 .hit(usize::from(mouse.column), usize::from(mouse.row))
                                 .map(str::to_owned);
@@ -447,6 +453,7 @@ pub fn run_interactive(
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
+                            view.hover_suppressed = true;
                             let pressed = view.pressed.take();
                             if let Some(selection) = view.selection {
                                 if selection.anchor == selection.focus {
@@ -630,6 +637,8 @@ pub fn run_interactive(
                         view.plugin_label = catalogs.plugin_label.clone();
                         view.control_styles = catalogs.control_styles.clone();
                         view.control_themes = catalogs.control_themes.clone();
+                        view.session_tabs = catalogs.session_tabs.clone();
+                        view.region_overlay = catalogs.region_overlay.clone();
                         frame_changed = true;
                     }
                     if frame_changed {
@@ -1075,9 +1084,24 @@ fn handle_key(
         return;
     }
     if !keymap.builtin_matches(key.code, key.modifiers)
-        && let Some(action_id) = match_plugin_key(snapshot, keymap, key, view)
+        && let Some(target) = match_plugin_key(snapshot, keymap, key, view)
     {
-        invoke_plugin_action(client, &action_id, snapshot, style, theme, view, catalogs);
+        match target {
+            PluginKeyTarget::Action(action_id) => {
+                invoke_plugin_action(client, &action_id, snapshot, style, theme, view, catalogs);
+            }
+            PluginKeyTarget::Command(command_id) => {
+                let _ = invoke_plugin_command(
+                    client,
+                    &command_id,
+                    snapshot,
+                    style,
+                    theme,
+                    view,
+                    catalogs,
+                );
+            }
+        }
         return;
     }
     if view.tab != Tab::Conversation {
@@ -1105,7 +1129,16 @@ fn handle_key(
         return;
     }
     if keymap.submit.matches(key.code, key.modifiers) {
-        submit(client, view, history, history_index);
+        submit(
+            client,
+            snapshot,
+            style,
+            theme,
+            view,
+            history,
+            history_index,
+            catalogs,
+        );
         return;
     }
     if let Some(action) = semantic {
@@ -1311,6 +1344,66 @@ fn handle_tab_key(
     match view.tab {
         Tab::Conversation => {}
         Tab::Repl => {
+            let terminal_len = snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if terminal_len > 0 {
+                let wrap_w = area.w.saturating_sub(4).max(16);
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {
+                        move_selection(&mut view.repl_selected, terminal_len, -1);
+                        view.scroll = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            view.repl_selected,
+                        );
+                    }
+                    KeyCode::Down | KeyCode::Char(']') if plain || key.code == KeyCode::Down => {
+                        move_selection(&mut view.repl_selected, terminal_len, 1);
+                        view.scroll = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            view.repl_selected,
+                        );
+                    }
+                    KeyCode::Home => {
+                        view.repl_selected = 0;
+                        view.scroll =
+                            crate::render::terminal_focus_line(snapshot, theme, wrap_w, 0);
+                    }
+                    KeyCode::End => {
+                        view.repl_selected = terminal_len.saturating_sub(1);
+                        view.scroll = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            view.repl_selected,
+                        );
+                    }
+                    KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(page),
+                    KeyCode::PageDown => {
+                        let limit = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            terminal_len.saturating_sub(1),
+                        )
+                        .saturating_add(80);
+                        view.scroll = view.scroll.saturating_add(page).min(limit);
+                    }
+                    KeyCode::Char('f') if plain => {
+                        open_rewind_modal(client, view, true, false);
+                    }
+                    KeyCode::Char('t') if plain => {
+                        view.repl_raw = !view.repl_raw;
+                    }
+                    _ => {}
+                }
+                return;
+            }
             let len = crate::views::repl_cells_len(snapshot);
             match key.code {
                 KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {
@@ -1614,6 +1707,55 @@ fn handle_modal_key(
             {
                 view.palette_query.push(ch);
                 view.palette_selected = 0;
+            }
+            _ => {}
+        },
+        "session_search" => match key.code {
+            KeyCode::Enter => {
+                let query = view.session_search_query.trim().to_owned();
+                if !query.is_empty() {
+                    match client.action(&json!({"type": "session_search", "query": query})) {
+                        Ok(value) => {
+                            view.session_search_hits = value
+                                .get("session_search_hits")
+                                .and_then(Value::as_array)
+                                .map(|items| {
+                                    items
+                                        .iter()
+                                        .map(|hit| {
+                                            format!(
+                                                "{} [{}] {}",
+                                                hit.get("source_link")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or(""),
+                                                hit.get("kind")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or(""),
+                                                hit.get("snippet")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("")
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            view.error = None;
+                        }
+                        Err(error) => view.error = Some(error.to_string()),
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                view.session_search_query.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.session_search_query.clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.session_search_query.push(ch);
             }
             _ => {}
         },
@@ -2497,7 +2639,9 @@ fn handle_click(
             }
             "composer.send" => {
                 let mut none = None;
-                submit(client, view, history, &mut none);
+                submit(
+                    client, snapshot, style, theme, view, history, &mut none, catalogs,
+                );
                 return;
             }
             "composer.input" => {
@@ -2615,7 +2759,9 @@ fn handle_click(
     }
     if click_token(buffer, x, y, "[ Send ]") {
         let mut none = None;
-        submit(client, view, history, &mut none);
+        submit(
+            client, snapshot, style, theme, view, history, &mut none, catalogs,
+        );
         return;
     }
     let _ = keymap;
@@ -3691,11 +3837,16 @@ fn composer_click_position(
     Some((view.draft.clone(), cursor))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn submit(
     client: &BackendClient,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
     view: &mut ViewState,
     history: &mut Vec<String>,
     history_index: &mut Option<usize>,
+    catalogs: &mut UiCatalogs,
 ) {
     let trimmed = view.draft.trim().to_owned();
     if trimmed.is_empty() || fault::active("swallow-submit") {
@@ -3737,6 +3888,38 @@ fn submit(
             "context": {"args": args},
         });
         if report_action(client, action, view) {
+            history.push(trimmed);
+            *history_index = None;
+            view.draft.clear();
+            view.cursor = 0;
+            view.scroll = 0;
+            view.search = None;
+        }
+        return;
+    }
+    // Plugin slash commands run after built-in commands and keep their own
+    // declared slash spelling; only commands declaring slash context apply.
+    if let Some(command_id) = snapshot
+        .get("plugin_commands")
+        .and_then(Value::as_array)
+        .and_then(|commands| {
+            commands.iter().find_map(|command| {
+                let slash = command.get("slash").and_then(Value::as_str);
+                let slash_ok = command
+                    .get("contexts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|contexts| {
+                        contexts
+                            .iter()
+                            .any(|context| context.as_str() == Some("slash"))
+                    });
+                (slash == Some(trimmed.as_str()) && slash_ok)
+                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .flatten()
+            })
+        })
+    {
+        if invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs) {
             history.push(trimmed);
             *history_index = None;
             view.draft.clear();
@@ -3804,26 +3987,81 @@ fn plugin_context_matches(context: &str, view: &ViewState) -> bool {
     }
 }
 
+enum PluginKeyTarget {
+    Action(String),
+    Command(String),
+}
+
+fn plugin_commands(snapshot: &Value) -> Vec<(String, Vec<String>, Vec<String>)> {
+    snapshot
+        .get("plugin_commands")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|command| {
+                    let id = command.get("id").and_then(Value::as_str)?.to_owned();
+                    let keys: Vec<String> = command
+                        .get("keys")
+                        .and_then(Value::as_array)
+                        .map(|keys| {
+                            keys.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let contexts: Vec<String> = command
+                        .get("contexts")
+                        .and_then(Value::as_array)
+                        .map(|contexts| {
+                            contexts
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (!keys.is_empty()).then_some((id, keys, contexts))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn command_context_matches(contexts: &[String], view: &ViewState) -> bool {
+    contexts
+        .iter()
+        .any(|context| plugin_context_matches(context, view))
+}
+
 fn match_plugin_key(
     snapshot: &Value,
     keymap: &Keymap,
     key: KeyEvent,
     view: &ViewState,
-) -> Option<String> {
+) -> Option<PluginKeyTarget> {
     let bindings = plugin_keybindings(snapshot);
-    // User bindings (action id -> key) override plugin defaults.
+    let commands = plugin_commands(snapshot);
+    // User bindings (action/command id -> key) override plugin defaults and
+    // are consulted after built-in keys were already ruled out.
     for (action_id, spec) in &keymap.plugin_bindings {
-        let context = bindings
-            .iter()
-            .find(|(id, _, _, _)| id == action_id)
-            .map(|(_, _, _, context)| context.clone())
-            .unwrap_or_else(|| String::from("global"));
-        if !plugin_context_matches(&context, view) {
+        if let Some((_, _, _, context)) = bindings.iter().find(|(id, _, _, _)| id == action_id)
+            && plugin_context_matches(context, view)
+        {
+            let binding = crate::keymap::KeyBinding::from(spec.clone());
+            if binding.matches(key.code, key.modifiers) {
+                return Some(PluginKeyTarget::Action(action_id.clone()));
+            }
             continue;
         }
-        let binding = crate::keymap::KeyBinding::from(spec.clone());
-        if binding.matches(key.code, key.modifiers) {
-            return Some(action_id.clone());
+        if let Some((_, _, contexts)) = commands.iter().find(|(id, _, _)| id == action_id)
+            && command_context_matches(contexts, view)
+        {
+            let binding = crate::keymap::KeyBinding::from(spec.clone());
+            if binding.matches(key.code, key.modifiers) {
+                return Some(PluginKeyTarget::Command(action_id.clone()));
+            }
         }
     }
     for (id, _, keys, context) in bindings {
@@ -3836,7 +4074,21 @@ fn match_plugin_key(
         for spec in keys {
             let binding = crate::keymap::KeyBinding::from(spec);
             if binding.matches(key.code, key.modifiers) {
-                return Some(id.clone());
+                return Some(PluginKeyTarget::Action(id.clone()));
+            }
+        }
+    }
+    for (id, keys, contexts) in commands {
+        if keymap.plugin_bindings.contains_key(&id) {
+            continue;
+        }
+        if !command_context_matches(&contexts, view) {
+            continue;
+        }
+        for spec in keys {
+            let binding = crate::keymap::KeyBinding::from(spec);
+            if binding.matches(key.code, key.modifiers) {
+                return Some(PluginKeyTarget::Command(id.clone()));
             }
         }
     }
@@ -3852,12 +4104,42 @@ fn invoke_plugin_action(
     view: &mut ViewState,
     catalogs: &mut UiCatalogs,
 ) {
-    let context = json!({
+    let context = plugin_action_context(view, style, theme);
+    let action = json!({"type": "plugin_action", "id": action_id, "context": context});
+    let _ = invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
+}
+
+fn invoke_plugin_command(
+    client: &BackendClient,
+    command_id: &str,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) -> bool {
+    let context = plugin_action_context(view, style, theme);
+    let action = json!({"type": "plugin_command", "id": command_id, "context": context});
+    invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs)
+}
+
+fn plugin_action_context(view: &ViewState, style: &str, theme: &str) -> Value {
+    json!({
         "tab": view.tab.label().to_lowercase(),
         "style": style,
         "theme": theme,
-    });
-    let action = json!({"type": "plugin_action", "id": action_id, "context": context});
+    })
+}
+
+fn invoke_plugin_effect_action(
+    client: &BackendClient,
+    action: Value,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) -> bool {
     match client.action(&action) {
         Ok(value) => {
             if let Some(error) = value
@@ -3867,65 +4149,86 @@ fn invoke_plugin_action(
             {
                 let code = value.get("code").and_then(Value::as_str);
                 view.error = Some(format_error(error, code));
-                return;
+                return false;
             }
             view.error = None;
             if let Some(effects) = value.get("plugin_effects").and_then(Value::as_array) {
-                for effect in effects {
-                    let kind = effect.get("type").and_then(Value::as_str).unwrap_or("");
-                    match kind {
-                        "apply_theme" => {
-                            if let Some(name) = effect.get("theme").and_then(Value::as_str) {
-                                *theme = name.to_owned();
-                                if let Ok(resolved) = catalogs.themes.get(name) {
-                                    view.theme_override = Some(resolved.clone());
-                                }
-                                persist_preferences(catalogs, style, theme, view);
-                            }
-                        }
-                        "apply_style" => {
-                            if let Some(name) = effect.get("style").and_then(Value::as_str) {
-                                *style = name.to_owned();
-                                view.style_spec = catalogs.resolve_style(name);
-                                persist_preferences(catalogs, style, theme, view);
-                            }
-                        }
-                        "notify" => {
-                            if let Some(text) = effect.get("text").and_then(Value::as_str) {
-                                view.error = Some(text.to_owned());
-                            }
-                        }
-                        "open_pane" => {
-                            let pane = effect.get("pane").and_then(Value::as_str).unwrap_or("");
-                            let is_panel = !pane.is_empty()
-                                && snapshot
-                                    .get("plugin_control")
-                                    .and_then(|control| control.get("sidebar"))
-                                    .and_then(Value::as_array)
-                                    .is_some_and(|panels| {
-                                        panels.iter().any(|panel| {
-                                            panel.get("id").and_then(Value::as_str) == Some(pane)
-                                        })
-                                    });
-                            if is_panel {
-                                view.modal = Some(format!("panel:{pane}"));
-                                view.panel_selected = 0;
-                            } else {
-                                view.modal = Some(String::from("plugin_control"));
-                            }
-                        }
-                        "palette_command" => {
-                            if let Some(id) = effect.get("id").and_then(Value::as_str) {
-                                execute_palette(client, id, snapshot, style, theme, view, catalogs);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                apply_plugin_effects_json(client, effects, snapshot, style, theme, view, catalogs);
             }
+            true
         }
         Err(error) => {
             view.error = Some(clean_backend_error(&error.to_string()));
+            false
+        }
+    }
+}
+
+fn apply_plugin_effects_json(
+    client: &BackendClient,
+    effects: &[Value],
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) {
+    for effect in effects {
+        let kind = effect.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "apply_theme" => {
+                if let Some(name) = effect.get("theme").and_then(Value::as_str) {
+                    *theme = name.to_owned();
+                    if let Ok(resolved) = catalogs.themes.get(name) {
+                        view.theme_override = Some(resolved.clone());
+                    }
+                    persist_preferences(catalogs, style, theme, view);
+                }
+            }
+            "apply_style" => {
+                if let Some(name) = effect.get("style").and_then(Value::as_str) {
+                    *style = name.to_owned();
+                    view.style_spec = catalogs.resolve_style(name);
+                    persist_preferences(catalogs, style, theme, view);
+                }
+            }
+            "notify" => {
+                if let Some(text) = effect.get("text").and_then(Value::as_str) {
+                    view.error = Some(text.to_owned());
+                }
+            }
+            "open_pane" => {
+                let pane = effect.get("pane").and_then(Value::as_str).unwrap_or("");
+                let is_panel = !pane.is_empty()
+                    && snapshot
+                        .get("plugin_control")
+                        .and_then(|control| control.get("sidebar"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|panels| {
+                            panels
+                                .iter()
+                                .any(|panel| panel.get("id").and_then(Value::as_str) == Some(pane))
+                        });
+                if is_panel {
+                    view.modal = Some(format!("panel:{pane}"));
+                    view.panel_selected = 0;
+                } else {
+                    view.modal = Some(String::from("plugin_control"));
+                }
+            }
+            "dispatch_command" => {
+                if let Some(command_id) = effect.get("command").and_then(Value::as_str) {
+                    let _ = invoke_plugin_command(
+                        client, command_id, snapshot, style, theme, view, catalogs,
+                    );
+                }
+            }
+            "palette_command" => {
+                if let Some(id) = effect.get("id").and_then(Value::as_str) {
+                    execute_palette(client, id, snapshot, style, theme, view, catalogs);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -4062,7 +4365,7 @@ fn close_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewSt
 }
 
 fn reopen_closed_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
-    while let Some((id, _index)) = view.closed_session_tabs.pop() {
+    while let Some((id, index)) = view.closed_session_tabs.pop() {
         let exists = snapshot
             .get("sessions")
             .and_then(Value::as_array)
@@ -4087,7 +4390,7 @@ fn reopen_closed_session_tab(client: &BackendClient, snapshot: &Value, view: &mu
         }
         if report_action(
             client,
-            json!({"type": "select_session", "session": id}),
+            json!({"type": "select_session", "session": id, "position": index}),
             view,
         ) {
             view.expanded_shows.clear();
@@ -4896,7 +5199,7 @@ fn theme_editor_seed(editor: &crate::ThemeEditorState) -> String {
             .theme
             .tokens
             .role(&role)
-            .unwrap_or("#000000")
+            .unwrap_or(&editor.theme.tokens.text)
             .to_owned()
     }
 }
@@ -5410,6 +5713,210 @@ fn execute_palette(
         invoke_plugin_action(client, action_id, snapshot, style, theme, view, catalogs);
         return;
     }
+    if let Some(command_id) = id.strip_prefix("plugin_command:") {
+        if invoke_plugin_command(client, command_id, snapshot, style, theme, view, catalogs)
+            && view.draft.trim().starts_with('/')
+        {
+            view.draft.clear();
+            view.cursor = 0;
+        }
+        return;
+    }
+    if id == "memory_toggle" {
+        let enabled = snapshot
+            .get("memory")
+            .and_then(|memory| memory.get("policy"))
+            .and_then(|policy| policy.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if report_action(
+            client,
+            json!({"type": "memory_configure", "enabled": !enabled}),
+            view,
+        ) {
+            view.notice = Some(String::from(if enabled {
+                "Persistent memory disabled"
+            } else {
+                "Persistent memory enabled"
+            }));
+        }
+        return;
+    }
+    if id == "memory_clear" {
+        if report_action(
+            client,
+            json!({"type": "memory_clear", "scope": "workspace"}),
+            view,
+        ) {
+            view.notice = Some(String::from("Workspace memories cleared"));
+        }
+        return;
+    }
+    if id == "session_search_open" {
+        view.modal = Some(String::from("session_search"));
+        view.session_search_query.clear();
+        view.session_search_hits.clear();
+        return;
+    }
+    if id == "session_search_rebuild" {
+        if report_action(client, json!({"type": "session_search_rebuild"}), view) {
+            view.notice = Some(String::from("Session search index rebuilt"));
+        }
+        return;
+    }
+    for (prefix, action_type, verb) in [
+        (
+            "plugin_registry_preview:",
+            "plugin_registry_preview",
+            "preview",
+        ),
+        (
+            "plugin_registry_install:",
+            "plugin_registry_install",
+            "install",
+        ),
+        (
+            "plugin_registry_update:",
+            "plugin_registry_update",
+            "update",
+        ),
+        (
+            "plugin_registry_disable:",
+            "plugin_registry_disable",
+            "disable",
+        ),
+        (
+            "plugin_registry_enable:",
+            "plugin_registry_enable",
+            "enable",
+        ),
+        (
+            "plugin_registry_rollback:",
+            "plugin_registry_rollback",
+            "rollback",
+        ),
+    ] {
+        if let Some(package) = id.strip_prefix(prefix) {
+            if report_action(
+                client,
+                json!({"type": action_type, "package": package}),
+                view,
+            ) {
+                view.notice = Some(format!("Registry {verb}: {package}"));
+            }
+            return;
+        }
+    }
+    if id == "automation_pause" {
+        if report_action(client, json!({"type": "automation_pause"}), view) {
+            view.notice = Some(String::from("Automation scheduler paused"));
+        }
+        return;
+    }
+    if id == "automation_resume" {
+        if report_action(client, json!({"type": "automation_resume"}), view) {
+            view.notice = Some(String::from("Automation scheduler resumed"));
+        }
+        return;
+    }
+    if id == "notification_toggle" {
+        let enabled = snapshot
+            .get("notifications")
+            .and_then(|data| data.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if report_action(
+            client,
+            json!({"type": "notification_settings", "enabled": !enabled}),
+            view,
+        ) {
+            view.notice = Some(String::from(if enabled {
+                "Notifications disabled"
+            } else {
+                "Notifications enabled"
+            }));
+        }
+        return;
+    }
+    if id == "notification_test" {
+        if report_action(
+            client,
+            json!({"type": "notification_test", "event": "test"}),
+            view,
+        ) {
+            view.notice = Some(String::from("Notification test requested"));
+        }
+        return;
+    }
+    if id == "notification_clear_quiet" {
+        if report_action(
+            client,
+            json!({"type": "notification_quiet", "clear": true}),
+            view,
+        ) {
+            view.notice = Some(String::from("Notification quiet hours cleared"));
+        }
+        return;
+    }
+    if let Some(automation_id) = id.strip_prefix("automation_run:") {
+        if report_action(
+            client,
+            json!({"type": "automation_run_now", "id": automation_id}),
+            view,
+        ) {
+            view.notice = Some(format!("Automation {automation_id} run requested"));
+        }
+        return;
+    }
+    if let Some(automation_id) = id.strip_prefix("automation_toggle:") {
+        let enabled = snapshot
+            .get("automations")
+            .and_then(|data| data.get("automations"))
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(automation_id))
+            })
+            .and_then(|item| item.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(false);
+        let action_type = if enabled {
+            "automation_disable"
+        } else {
+            "automation_enable"
+        };
+        if report_action(
+            client,
+            json!({"type": action_type, "id": automation_id}),
+            view,
+        ) {
+            view.notice = Some(format!(
+                "Automation {automation_id} {}",
+                if enabled { "disabled" } else { "enabled" }
+            ));
+        }
+        return;
+    }
+    if let Some(occurrence) = id.strip_prefix("automation_approve:") {
+        if report_action(
+            client,
+            json!({"type": "automation_approve", "occurrence": occurrence, "approve": true}),
+            view,
+        ) {
+            view.notice = Some(format!("Automation occurrence {occurrence} approved"));
+        }
+        return;
+    }
+    if let Some(occurrence) = id.strip_prefix("automation_deny:") {
+        if report_action(
+            client,
+            json!({"type": "automation_approve", "occurrence": occurrence, "approve": false}),
+            view,
+        ) {
+            view.notice = Some(format!("Automation occurrence {occurrence} denied"));
+        }
+        return;
+    }
     if let Some(name) = id.strip_prefix("plugin_style:") {
         *style = name.to_owned();
         view.style_spec = catalogs.resolve_style(name);
@@ -5773,6 +6280,8 @@ fn sync_plugin_control(
         return;
     };
     if last_control.as_ref() == Some(control) {
+        view.session_tabs = catalogs.session_tabs.clone();
+        view.region_overlay = catalogs.region_overlay.clone();
         return;
     }
     let first_control = last_control.is_none();
@@ -5801,6 +6310,8 @@ fn sync_plugin_control(
             view.error = Some(format!("plugin control rejected: {error}"));
         }
     }
+    view.session_tabs = catalogs.session_tabs.clone();
+    view.region_overlay = catalogs.region_overlay.clone();
 }
 
 /// Open the kernel error/crash popup once per reported generation.

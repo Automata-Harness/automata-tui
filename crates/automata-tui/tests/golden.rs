@@ -138,7 +138,11 @@ fn showcase_frames_fit_at_every_target_size_and_keep_identity() {
 
 #[test]
 fn every_block_kind_reaches_the_frame_at_120x36() {
-    let snapshot = showcase();
+    let mut snapshot = showcase();
+    if let Some(object) = snapshot.as_object_mut() {
+        object.remove("terminals");
+        object.remove("terminal_snapshot");
+    }
     let buffer = render_snapshot(&snapshot, 140, 120, "loom");
     let text = buffer.as_text();
     for needle in ["You", "Thinking summary", "REPL cell", "patch"] {
@@ -301,6 +305,10 @@ fn four_ported_skins_match_golden_frames() {
 #[test]
 fn conversation_ergonomics_fixtures_fit_at_60x16_80x24_and_120x36() {
     let mut snapshot = showcase();
+    if let Some(object) = snapshot.as_object_mut() {
+        object.remove("terminals");
+        object.remove("terminal_snapshot");
+    }
     snapshot["status"] = serde_json::json!("streaming");
     snapshot["transcript"] = serde_json::json!([
         {"type": "user", "id": "u1", "text": "Investigate the failing stream"},

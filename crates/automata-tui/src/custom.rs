@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use automata_ui::document::UiDocument;
 use automata_ui::{SyntaxStyle, SyntaxTokens, Theme, ThemeCatalog, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,6 +35,303 @@ struct ThemeSpec {
     base16: BTreeMap<String, String>,
 }
 
+/// Presentation order for session tabs. Only the rendered order changes; the
+/// canonical open-session order in daemon state is never mutated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionTabOrder {
+    /// Canonical open-session order.
+    #[default]
+    Canonical,
+    /// Reverse of the canonical order.
+    Reverse,
+    /// Attention-needed sessions first, then canonical order.
+    StatusFirst,
+}
+
+/// Overflow selection policy for session tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionTabSelection {
+    /// Keep the visible window stable and scroll only when the active tab
+    /// leaves it (minimal scrolling).
+    #[default]
+    Preserve,
+    /// Keep the active tab centered in the visible window.
+    Center,
+}
+
+/// Rich hover card configuration for session tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverCardSpec {
+    /// Whether hovering a session tab renders the card.
+    pub enabled: bool,
+    /// Maximum card width including borders, clamped to 24..=80.
+    pub max_width: usize,
+    /// Closed set of metadata rows shown below the full title.
+    pub fields: Vec<String>,
+}
+
+impl Default for HoverCardSpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_width: 60,
+            fields: vec![
+                String::from("id"),
+                String::from("status"),
+                String::from("workspace"),
+                String::from("branch"),
+                String::from("model"),
+                String::from("agent"),
+                String::from("cells"),
+                String::from("context"),
+            ],
+        }
+    }
+}
+
+/// Plugin-controlled session-tab presentation policy. Defaults preserve the
+/// compact built-in strip; a plugin document may tune fixed width, title
+/// template, presentation order and hover-card fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTabsSpec {
+    /// Fixed tab cell width, clamped to 12..=32.
+    pub width: usize,
+    /// Gap between fixed cells, clamped to 0..=2.
+    pub gap: usize,
+    /// Prefix the one-based tab index.
+    pub show_index: bool,
+    /// Prefix a semantic status glyph.
+    pub show_status: bool,
+    /// Tab label template using {index}, {status} and required {title}.
+    pub title_template: String,
+    /// Presentation order (never changes daemon state).
+    pub order: SessionTabOrder,
+    /// Overflow selection policy (preserve the window or center the active tab).
+    pub selection: SessionTabSelection,
+    /// Hover card policy.
+    pub hover_card: HoverCardSpec,
+}
+
+impl Default for SessionTabsSpec {
+    fn default() -> Self {
+        Self {
+            width: 22,
+            gap: 1,
+            show_index: false,
+            show_status: false,
+            title_template: String::from("{title}"),
+            order: SessionTabOrder::Canonical,
+            selection: SessionTabSelection::Preserve,
+            hover_card: HoverCardSpec::default(),
+        }
+    }
+}
+
+pub(crate) const HOVER_CARD_FIELDS: [&str; 8] = [
+    "id",
+    "status",
+    "workspace",
+    "branch",
+    "model",
+    "agent",
+    "cells",
+    "context",
+];
+
+fn session_tabs_bool(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    current: bool,
+) -> Result<bool, String> {
+    match object.get(key) {
+        None => Ok(current),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| format!("session_tabs '{key}' must be a boolean")),
+    }
+}
+
+fn session_tabs_usize(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    current: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    match object.get(key) {
+        None => Ok(current),
+        Some(value) => {
+            let number = value
+                .as_u64()
+                .ok_or_else(|| format!("session_tabs '{key}' must be a non-negative integer"))?;
+            Ok((number as usize).clamp(min, max))
+        }
+    }
+}
+
+fn validate_title_template(template: &str) -> Result<(), String> {
+    if template.len() > 64 || template.chars().any(char::is_control) {
+        return Err(String::from(
+            "session_tabs 'title_template' must be at most 64 printable characters",
+        ));
+    }
+    let mut rest = template;
+    let mut has_title = false;
+    while let Some(open) = rest.find('{') {
+        rest = &rest[open + 1..];
+        let close = rest
+            .find('}')
+            .ok_or_else(|| String::from("session_tabs 'title_template' has an unclosed token"))?;
+        let token = &rest[..close];
+        match token {
+            "title" => has_title = true,
+            "index" | "status" => {}
+            other => {
+                return Err(format!(
+                    "session_tabs 'title_template' has unknown token {{{other}}}"
+                ));
+            }
+        }
+        rest = &rest[close + 1..];
+    }
+    if rest.contains('}') {
+        return Err(String::from(
+            "session_tabs 'title_template' has an unmatched closing brace",
+        ));
+    }
+    if !has_title {
+        return Err(String::from(
+            "session_tabs 'title_template' must include {title}",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_hover_card(value: &Value, current: &HoverCardSpec) -> Result<HoverCardSpec, String> {
+    if let Some(enabled) = value.as_bool() {
+        return Ok(HoverCardSpec {
+            enabled,
+            ..current.clone()
+        });
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| String::from("session_tabs 'hover_card' must be a boolean or object"))?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "enabled" | "max_width" | "fields") {
+            return Err(format!("unknown session_tabs hover_card field '{key}'"));
+        }
+    }
+    let enabled = session_tabs_bool(object, "enabled", current.enabled)?;
+    let max_width = session_tabs_usize(object, "max_width", current.max_width, 24, 80)?;
+    let fields = match object.get("fields") {
+        None => current.fields.clone(),
+        Some(value) => {
+            let items = value
+                .as_array()
+                .ok_or_else(|| String::from("session_tabs hover_card 'fields' must be an array"))?;
+            if items.is_empty() {
+                return Err(String::from(
+                    "session_tabs hover_card 'fields' must not be empty",
+                ));
+            }
+            let mut fields = Vec::new();
+            for item in items {
+                let field = item.as_str().ok_or_else(|| {
+                    String::from("session_tabs hover_card fields must be strings")
+                })?;
+                if !HOVER_CARD_FIELDS.contains(&field) {
+                    return Err(format!("unknown session_tabs hover_card field '{field}'"));
+                }
+                if fields.iter().any(|existing| existing == field) {
+                    return Err(format!("duplicate session_tabs hover_card field '{field}'"));
+                }
+                fields.push(field.to_owned());
+            }
+            fields
+        }
+    };
+    Ok(HoverCardSpec {
+        enabled,
+        max_width,
+        fields,
+    })
+}
+
+/// Validate and clamp a plugin session_tabs policy document.
+fn parse_session_tabs(value: &Value) -> Result<SessionTabsSpec, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| String::from("plugin control 'session_tabs' must be an object"))?;
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "width"
+                | "gap"
+                | "show_index"
+                | "show_status"
+                | "title_template"
+                | "order"
+                | "selection"
+                | "hover_card"
+        ) {
+            return Err(format!("unknown session_tabs field '{key}'"));
+        }
+    }
+    let defaults = SessionTabsSpec::default();
+    let width = session_tabs_usize(object, "width", defaults.width, 12, 32)?;
+    let gap = session_tabs_usize(object, "gap", defaults.gap, 0, 2)?;
+    let show_index = session_tabs_bool(object, "show_index", defaults.show_index)?;
+    let show_status = session_tabs_bool(object, "show_status", defaults.show_status)?;
+    let title_template = match object.get("title_template") {
+        None => defaults.title_template,
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| String::from("session_tabs 'title_template' must be a string"))?
+            .to_owned(),
+    };
+    validate_title_template(&title_template)?;
+    let order = match object.get("order") {
+        None => defaults.order,
+        Some(value) => match value.as_str() {
+            Some("canonical") => SessionTabOrder::Canonical,
+            Some("reverse") => SessionTabOrder::Reverse,
+            Some("status-first") => SessionTabOrder::StatusFirst,
+            _ => {
+                return Err(String::from(
+                    "session_tabs 'order' must be canonical, reverse or status-first",
+                ));
+            }
+        },
+    };
+    let selection = match object.get("selection") {
+        None => defaults.selection,
+        Some(value) => match value.as_str() {
+            Some("preserve") => SessionTabSelection::Preserve,
+            Some("center") => SessionTabSelection::Center,
+            _ => {
+                return Err(String::from(
+                    "session_tabs 'selection' must be preserve or center",
+                ));
+            }
+        },
+    };
+    let hover_card = match object.get("hover_card") {
+        None => defaults.hover_card,
+        Some(value) => parse_hover_card(value, &defaults.hover_card)?,
+    };
+    Ok(SessionTabsSpec {
+        width,
+        gap,
+        show_index,
+        show_status,
+        title_template,
+        order,
+        selection,
+        hover_card,
+    })
+}
+
 /// The active TUI customisation catalogs.
 #[derive(Debug, Clone)]
 pub struct UiCatalogs {
@@ -53,6 +351,10 @@ pub struct UiCatalogs {
     pub control_styles: Vec<String>,
     /// Theme names exposed by the latest plugin control (built-in presets by default).
     pub control_themes: Vec<String>,
+    /// Plugin-controlled session-tab presentation policy.
+    pub session_tabs: SessionTabsSpec,
+    /// Validated plugin region overlay document, when one was supplied.
+    pub region_overlay: Option<UiDocument>,
     locked_styles: Vec<String>,
     locked_themes: Vec<String>,
     /// Explicit style file source for reloads.
@@ -101,6 +403,8 @@ impl UiCatalogs {
             default_theme: Some(String::from("ayu-slate")),
             control_styles: preset_style_names(),
             control_themes: preset_theme_names(),
+            session_tabs: SessionTabsSpec::default(),
+            region_overlay: None,
             locked_styles: Vec::new(),
             locked_themes: Vec::new(),
             style_file: None,
@@ -190,6 +494,34 @@ impl UiCatalogs {
         {
             return Err(format!("unsupported plugin control version {version}"));
         }
+        let session_tabs = match object.get("session_tabs") {
+            None | Some(Value::Null) => self.session_tabs.clone(),
+            Some(value) => parse_session_tabs(value)?,
+        };
+        let region_overlay = match (object.get("regions"), object.get("ui_document")) {
+            (Some(_), Some(_)) => {
+                return Err(String::from(
+                    "plugin control must supply either regions or ui_document, not both",
+                ));
+            }
+            (Some(Value::Null), _) | (_, Some(Value::Null)) | (None, None) => {
+                self.region_overlay.clone()
+            }
+            (Some(nodes), None) => {
+                let overlay = automata_ui::regions::overlay_from_nodes(nodes)
+                    .map_err(|error| format!("plugin regions: {error}"))?;
+                let _ = automata_ui::regions::merge_overlay(&overlay)
+                    .map_err(|error| format!("plugin regions: {error}"))?;
+                Some(overlay)
+            }
+            (None, Some(document)) => {
+                let overlay = UiDocument::parse_value(document)
+                    .map_err(|error| format!("plugin ui_document: {error}"))?;
+                let _ = automata_ui::regions::merge_overlay(&overlay)
+                    .map_err(|error| format!("plugin ui_document: {error}"))?;
+                Some(overlay)
+            }
+        };
         let mut styles = self.styles.clone();
         let mut control_styles = self.control_styles.clone();
         if let Some(items) = object.get("styles") {
@@ -292,6 +624,8 @@ impl UiCatalogs {
         self.default_theme = default_theme;
         self.control_styles = control_styles;
         self.control_themes = control_themes;
+        self.session_tabs = session_tabs;
+        self.region_overlay = region_overlay;
         if label.is_some() {
             self.plugin_label = label;
         }
@@ -1168,5 +1502,65 @@ keyword = "#ff00aa"
         assert!(style.bold && style.italic);
         assert!(loaded.syntax_style("function.method").fg != style.fg);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_session_tabs_policy_clamps_and_rejects_atomically() {
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs
+            .apply_plugin_control(&json!({
+                "session_tabs": {
+                    "width": 999,
+                    "gap": 9,
+                    "show_index": true,
+                    "show_status": true,
+                    "title_template": "{index} {status} {title}",
+                    "order": "reverse",
+                    "selection": "center",
+                    "hover_card": {"max_width": 10, "fields": ["id", "context"]}
+                }
+            }))
+            .expect("valid policy");
+        assert_eq!(catalogs.session_tabs.width, 32);
+        assert_eq!(catalogs.session_tabs.gap, 2);
+        assert!(catalogs.session_tabs.show_index);
+        assert!(catalogs.session_tabs.show_status);
+        assert_eq!(catalogs.session_tabs.order, super::SessionTabOrder::Reverse);
+        assert_eq!(
+            catalogs.session_tabs.selection,
+            super::SessionTabSelection::Center
+        );
+        assert_eq!(catalogs.session_tabs.hover_card.max_width, 24);
+        assert_eq!(catalogs.session_tabs.hover_card.fields, ["id", "context"]);
+
+        let before = catalogs.session_tabs.clone();
+        for bad in [
+            json!({"unknown": true}),
+            json!({"order": "random"}),
+            json!({"selection": "jump"}),
+            json!({"title_template": "{index}"}),
+            json!({"title_template": "{title"}),
+            json!({"width": "wide"}),
+            json!({"show_index": 1}),
+            json!({"hover_card": {"fields": ["id", "id"]}}),
+            json!({"hover_card": {"fields": ["secret"]}}),
+            json!({"hover_card": {"fields": []}}),
+            json!({"hover_card": {"unknown": true}}),
+        ] {
+            assert!(
+                catalogs
+                    .apply_plugin_control(&json!({"session_tabs": bad}))
+                    .is_err(),
+                "bad policy must be refused: {bad}"
+            );
+            assert_eq!(
+                catalogs.session_tabs, before,
+                "a refused policy must leave the previous policy active"
+            );
+        }
+        catalogs
+            .apply_plugin_control(&json!({"session_tabs": {"hover_card": false}}))
+            .expect("hover card can be hidden");
+        assert!(!catalogs.session_tabs.hover_card.enabled);
     }
 }

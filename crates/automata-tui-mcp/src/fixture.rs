@@ -447,6 +447,21 @@ fn open_session_ids(state: &Value) -> Vec<String> {
         })
 }
 
+fn context_summary(context: &Value) -> Value {
+    let used = context.get("used").cloned().unwrap_or(Value::Null);
+    let window = context.get("window").cloned().unwrap_or_else(|| json!(0));
+    let measured = context
+        .get("measured")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| used.is_number() && window.as_u64().is_some_and(|value| value > 0));
+    json!({
+        "used": used,
+        "window": window,
+        "percent": context.get("percent").cloned().unwrap_or(Value::Null),
+        "measured": measured,
+    })
+}
+
 fn sync_open_sessions(state: &mut Value) {
     let ids = open_session_ids(state);
     let sessions = state
@@ -454,6 +469,25 @@ fn sync_open_sessions(state: &mut Value) {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let default_workspace = state
+        .get("workspace")
+        .and_then(|workspace| workspace.get("path").or(Some(workspace)))
+        .and_then(Value::as_str)
+        .unwrap_or("/workspace/automata")
+        .to_owned();
+    let default_model = state
+        .get("session")
+        .and_then(|session| session.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or("deepseek-flash")
+        .to_owned();
+    let default_agent = state
+        .get("session")
+        .and_then(|session| session.get("agent"))
+        .and_then(Value::as_str)
+        .unwrap_or("implementer")
+        .to_owned();
+    let default_context = context_summary(state.get("context").unwrap_or(&Value::Null));
     let active_id = state
         .get("session")
         .and_then(|session| session.get("id"))
@@ -467,6 +501,27 @@ fn sync_open_sessions(state: &mut Value) {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
+    if let Some(list) = state.get_mut("sessions").and_then(Value::as_array_mut) {
+        for item in list {
+            if let Some(object) = item.as_object_mut() {
+                if !object.get("branch").is_some_and(Value::is_string) {
+                    object.insert(String::from("branch"), json!("main"));
+                }
+                if !object.get("model").is_some_and(Value::is_string) {
+                    object.insert(String::from("model"), json!(default_model));
+                }
+                if !object.get("agent").is_some_and(Value::is_string) {
+                    object.insert(String::from("agent"), json!(default_agent));
+                }
+                if !object.get("workspace").is_some_and(Value::is_string) {
+                    object.insert(String::from("workspace"), json!(default_workspace));
+                }
+                if !object.get("context").is_some_and(Value::is_object) {
+                    object.insert(String::from("context"), default_context.clone());
+                }
+            }
+        }
+    }
     let mut open = Vec::new();
     for id in ids {
         if let Some(source) = sessions
@@ -479,6 +534,21 @@ fn sync_open_sessions(state: &mut Value) {
                     String::from("active"),
                     json!(active_id.as_deref() == Some(id.as_str())),
                 );
+                if !object.get("branch").is_some_and(Value::is_string) {
+                    object.insert(String::from("branch"), json!("main"));
+                }
+                if !object.get("model").is_some_and(Value::is_string) {
+                    object.insert(String::from("model"), json!(default_model));
+                }
+                if !object.get("agent").is_some_and(Value::is_string) {
+                    object.insert(String::from("agent"), json!(default_agent));
+                }
+                if !object.get("workspace").is_some_and(Value::is_string) {
+                    object.insert(String::from("workspace"), json!(default_workspace));
+                }
+                if !object.get("context").is_some_and(Value::is_object) {
+                    object.insert(String::from("context"), default_context.clone());
+                }
             }
             open.push(item);
         }
@@ -691,9 +761,15 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 })
                 .unwrap_or_else(|| String::from("/workspace/automata"));
             let updated = now_ms();
+            let created_context = context_summary(state.get("context").unwrap_or(&Value::Null));
             if let Some(object) = state.as_object_mut() {
                 object.insert(String::from("revision"), json!(revision));
-                let created = json!({"id": id, "title": title, "status": "idle", "cells": 0, "active": true, "updated_at": updated, "workspace": workspace_path});
+                let created = json!({
+                    "id": id, "title": title, "status": "idle", "cells": 0,
+                    "active": true, "updated_at": updated, "branch": "main",
+                    "model": "deepseek-flash", "agent": "implementer",
+                    "workspace": workspace_path, "context": created_context,
+                });
                 if let Some(sessions) = object.get_mut("sessions").and_then(Value::as_array_mut) {
                     for item in sessions.iter_mut() {
                         item["active"] = json!(false);
@@ -708,7 +784,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                     for item in open.iter_mut() {
                         item["active"] = json!(false);
                     }
-                    open.insert(0, created);
+                    open.push(created);
                 }
                 object.insert(
                     String::from("session"),
@@ -735,7 +811,14 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
             let Some(session_id) = action.get("session").and_then(Value::as_str) else {
                 return Err(String::from("`session` is required"));
             };
-            if !select_session(state, session_id) {
+            let position =
+                match action.get("position") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_u64().ok_or_else(|| {
+                        String::from("tab position must be a non-negative integer")
+                    })? as usize),
+                };
+            if !select_session_at(state, session_id, position) {
                 return Err(format!("unknown session `{session_id}`"));
             }
         }
@@ -1041,6 +1124,103 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 })],
                 "ui-panels.open-pane" => vec![json!({"type": "open_pane", "pane": "ui-panels"})],
                 other => return Err(format!("unknown plugin action `{other}`")),
+            };
+            if let Some(object) = state.as_object_mut() {
+                object.insert(String::from("plugin_effects"), json!(effects));
+            }
+        }
+        "automation_pause" => {
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                data.insert(String::from("paused"), json!(true));
+            }
+        }
+        "automation_resume" => {
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                data.insert(String::from("paused"), json!(false));
+            }
+        }
+        "automation_enable" | "automation_disable" => {
+            let enabled = kind == "automation_enable";
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(items) = state
+                .get_mut("automations")
+                .and_then(|data| data.get_mut("automations"))
+                .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if item.get("id").and_then(Value::as_str) == Some(id) {
+                        item["enabled"] = json!(enabled);
+                    }
+                }
+            }
+        }
+        "automation_run_now" => {
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            let mut found = false;
+            if let Some(items) = state
+                .get_mut("automations")
+                .and_then(|data| data.get_mut("automations"))
+                .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if item.get("id").and_then(Value::as_str) == Some(id) {
+                        found = true;
+                        item["last_run"] = json!({"status": "succeeded", "attempts": 1});
+                    }
+                }
+            }
+            if !found {
+                return Err(format!("unknown automation {id}"));
+            }
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                if let Some(runs) = data.get_mut("runs").and_then(Value::as_array_mut) {
+                    runs.insert(
+                        0,
+                        json!({"id": format!("{id}@manual"), "automation_id": id, "status": "succeeded", "attempts": 1, "scheduled_ms": 0}),
+                    );
+                }
+            }
+        }
+        "automation_approve" => {
+            let occurrence = action
+                .get("occurrence")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let approve = action
+                .get("approve")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if let Some(data) = state.get_mut("automations").and_then(Value::as_object_mut) {
+                if let Some(approvals) = data
+                    .get_mut("pending_approvals")
+                    .and_then(Value::as_array_mut)
+                {
+                    approvals
+                        .retain(|item| item.get("id").and_then(Value::as_str) != Some(occurrence));
+                }
+                if let Some(runs) = data.get_mut("runs").and_then(Value::as_array_mut) {
+                    runs.insert(
+                        0,
+                        json!({
+                            "id": occurrence,
+                            "automation_id": "approval",
+                            "status": if approve { "approved" } else { "denied" },
+                            "attempts": 0,
+                            "scheduled_ms": 0
+                        }),
+                    );
+                }
+            }
+        }
+        "plugin_command" => {
+            let id = action.get("id").and_then(Value::as_str).unwrap_or("");
+            let effects: Vec<Value> = match id {
+                "ui-panels.status" => vec![json!({
+                    "type": "notify",
+                    "text": "Go ui-panels command active: 14 skins, theme ".to_owned()
+                        + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
+                })],
+                other => return Err(format!("unknown plugin command `{other}`")),
             };
             if let Some(object) = state.as_object_mut() {
                 object.insert(String::from("plugin_effects"), json!(effects));
@@ -1541,6 +1721,10 @@ fn set_status(state: &mut Value, status: &str) {
 }
 
 fn select_session(state: &mut Value, session_id: &str) -> bool {
+    select_session_at(state, session_id, None)
+}
+
+fn select_session_at(state: &mut Value, session_id: &str, position: Option<usize>) -> bool {
     let Some(sessions) = state.get("sessions").and_then(Value::as_array).cloned() else {
         return false;
     };
@@ -1561,7 +1745,8 @@ fn select_session(state: &mut Value, session_id: &str) -> bool {
             .iter()
             .any(|item| item.get("id").and_then(Value::as_str) == Some(session_id))
         {
-            open.push(selected_item);
+            let index = position.unwrap_or(open.len()).min(open.len());
+            open.insert(index, selected_item);
         }
     }
     let title = sessions[index]
@@ -1647,6 +1832,26 @@ fn base_snapshot() -> Value {
         ],
         "provider": {"name": "refuseless", "auth": "present", "status": "ready"},
         "plugins": [],
+        "plugin_commands": [
+            {
+                "plugin": "ui-panels",
+                "id": "ui-panels.status",
+                "title": "Show Go plugin status",
+                "description": "Notify with the active plugin skin and theme",
+                "contexts": ["global", "palette", "slash"],
+                "surfaces": ["tui"],
+                "palette": true,
+                "slash": "/status",
+                "keys": ["alt+y"]
+            }
+        ],
+        "automations": {
+            "schema_version": 1,
+            "paused": false,
+            "automations": [],
+            "pending_approvals": [],
+            "runs": []
+        },
         "plugin_pane": {"scene": {"nodes": [{"name": "go-ui-panels"}]}},
         "error": null
     })
@@ -1835,6 +2040,29 @@ pub fn scenario_value(name: &str) -> Option<Value> {
     let mut value = match name {
         "empty" => base_snapshot(),
         "showcase" => showcase(),
+        "terminal" => terminal(),
+        "terminal_observer" => {
+            let mut state = terminal();
+            state["read_only"] = json!(true);
+            state["observer"] = json!(true);
+            if let Some(terminals) = state.get_mut("terminals").and_then(Value::as_array_mut) {
+                for terminal in terminals {
+                    terminal["read_only"] = json!(true);
+                    if let Some(events) = terminal.get_mut("events").and_then(Value::as_array_mut) {
+                        for event in events {
+                            event["read_only"] = json!(true);
+                        }
+                    }
+                }
+            }
+            if let Some(envelope) = state
+                .get_mut("terminal_snapshot")
+                .and_then(Value::as_object_mut)
+            {
+                envelope.insert(String::from("read_only"), json!(true));
+            }
+            state
+        }
         "permission" => permission(),
         "streaming" => streaming(),
         "long" => long(),
@@ -1848,6 +2076,64 @@ pub fn scenario_value(name: &str) -> Option<Value> {
     }
     sync_open_sessions(&mut value);
     Some(value)
+}
+
+fn terminal() -> Value {
+    let mut state = base_snapshot();
+    state["status"] = json!("complete");
+    state["style"] = json!("ayu-slate");
+    state["theme"] = json!("ayu-slate");
+    state["session"]["title"] = json!("Terminal workspace");
+    state["session"]["status"] = json!("complete");
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Terminal workspace", "status": "complete", "cells": 2, "active": true}
+    ]);
+    state["transcript"] = json!([
+        {"type": "user", "id": "u-terminal", "text": "Inspect the terminal transcript and run a live probe."},
+        {"type": "cell", "id": "cell-legacy", "n": 0, "terminal_id": "main", "code": "print('legacy cell must not render as a REPL card')", "state": "ok", "stdout": "legacy\n", "result": "", "annotations": []}
+    ]);
+    let main_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "run_started", "cursor": "c0:1", "read_only": false, "payload": {"run_id": "main-run-1", "kind": "run_boundary", "state": "ok", "text": "print('main ready')\n21 * 2"}},
+        {"schema": "automata.terminal-event.v1", "seq": 2, "ts_ms": 2000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "output_delta", "cursor": "c0:2", "read_only": false, "payload": {"text": "main ready\n42", "stream": "stdout"}},
+        {"schema": "automata.terminal-event.v1", "seq": 3, "ts_ms": 3000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:3", "read_only": false, "payload": {"cell": "diff", "path": "note.py", "summary": "Edited note.py", "diff": "--- a/note.py\n+++ b/note.py\n@@ -1 +1 @@\n-old\n+new\n"}},
+        {"schema": "automata.terminal-event.v1", "seq": 4, "ts_ms": 4000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:4", "read_only": false, "payload": {"cell": "table", "columns": ["file", "result"], "rows": [["note.py", "ok"]]}},
+        {"schema": "automata.terminal-event.v1", "seq": 5, "ts_ms": 5000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:5", "read_only": false, "payload": {"cell": "markdown", "text": "**Edited** note.py safely"}},
+        {"schema": "automata.terminal-event.v1", "seq": 6, "ts_ms": 6000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "run_finished", "cursor": "c0:6", "read_only": false, "payload": {"run_state": "ok", "exception": null}},
+        {"schema": "automata.terminal-event.v1", "seq": 7, "ts_ms": 7000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": null, "kind": "mystery_event", "cursor": "c0:7", "read_only": false, "payload": {"text": "unknown event fallback"}}
+    ]);
+    let worker_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "worker", "run_id": "worker-run-1", "kind": "run_started", "cursor": "c0:1", "read_only": false, "payload": {"run_id": "worker-run-1", "kind": "run_boundary", "state": "running", "text": "print('live line')"}},
+        {"schema": "automata.terminal-event.v1", "seq": 2, "ts_ms": 2000, "chat_session_id": "sess_fixture", "terminal_id": "worker", "run_id": "worker-run-1", "kind": "output_delta", "cursor": "c0:2", "read_only": false, "payload": {"text": "live line\n", "stream": "stdout"}}
+    ]);
+    let build_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "build", "run_id": "build-run-1", "kind": "output_delta", "cursor": "c0:1", "read_only": false, "payload": {"text": "built\n"}}
+    ]);
+    let retired_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "retired", "run_id": null, "kind": "terminal_state", "cursor": "c0:1", "read_only": false, "payload": {"state": "terminated"}}
+    ]);
+    state["terminals"] = json!([
+        {"schema": "automata.terminal.v1", "id": "main", "chat_session_id": "sess_fixture", "kind": "python", "state": "idle", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "primary python", "created_at_ms": 0, "cursor": "c0:7", "unread": 2, "active_run_id": null, "program": null, "tools_executed": ["automata.terminal.run", "automata.fs.edit", "automata.git.diff", "automata.knowledge.refresh"], "events": main_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "worker", "chat_session_id": "sess_fixture", "kind": "python", "state": "running", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "worker build", "created_at_ms": 0, "cursor": "c0:2", "unread": 0, "active_run_id": "worker-run-1", "program": null, "tools_executed": ["automata.terminal.run", "automata.knowledge.search"], "events": worker_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "build", "chat_session_id": "sess_fixture", "kind": "program", "state": "exited", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "build program", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "tools_executed": ["automata.terminal.start", "automata.terminal.status"], "events": build_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "retired", "chat_session_id": "sess_fixture", "kind": "python", "state": "terminated", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "retired terminal", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "tools_executed": ["automata.terminal.run", "automata.todo.block_item"], "events": retired_events, "runs": []}
+    ]);
+    state["terminal_snapshot"] = json!({
+        "schema": "automata.terminal-snapshot.v1",
+        "chat_session_id": "sess_fixture",
+        "caller_chat_session_id": "sess_fixture",
+        "generated_at_ms": 1000,
+        "read_only": false,
+        "generated_from": "registry",
+        "sequence": 10,
+        "terminals": state["terminals"],
+        "tombstones": [],
+        "subscriptions": [],
+        "pending_notifications": [],
+        "budget": {"max_chars": 8000, "used_chars": 0, "truncated": false}
+    });
+    state["terminal_deltas"] = json!([]);
+    state["repl"] = json!({"count": 0, "annotations": [], "cells": []});
+    state
 }
 
 fn showcase() -> Value {
@@ -2061,7 +2347,84 @@ fn error_state() -> Value {
 }
 #[cfg(test)]
 mod tests {
-    use super::scenario_value;
+    use super::{apply_action, scenario_value};
+    use serde_json::{Value, json};
+
+    fn tab_ids(state: &Value) -> Vec<String> {
+        state["open_sessions"]
+            .as_array()
+            .expect("open_sessions")
+            .iter()
+            .map(|item| item["id"].as_str().expect("tab id").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn session_tab_actions_append_right_and_restore_reopen_position() {
+        let mut state = scenario_value("showcase").expect("showcase");
+        let initial = tab_ids(&state);
+        let first_tab = initial.first().expect("initial tab").clone();
+        apply_action(
+            &mut state,
+            &json!({"type": "new_session", "title": "Appended tab"}),
+        )
+        .expect("new session");
+        let after_new = tab_ids(&state);
+        assert_eq!(&after_new[..initial.len()], initial.as_slice());
+        assert_eq!(after_new.len(), initial.len() + 1);
+        let created_id = after_new.last().expect("created id").clone();
+        let created = state["open_sessions"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(created["title"], "Appended tab");
+        assert_eq!(created["active"], true);
+        for field in ["branch", "model", "agent", "workspace", "context"] {
+            assert!(
+                !created[field].is_null(),
+                "created tab lacks {field}: {created}"
+            );
+        }
+
+        apply_action(
+            &mut state,
+            &json!({"type": "select_session", "session": first_tab}),
+        )
+        .expect("select existing");
+        assert_eq!(
+            tab_ids(&state),
+            after_new,
+            "selection must not reorder tabs"
+        );
+
+        let position = after_new
+            .iter()
+            .position(|id| id == &first_tab)
+            .expect("tab position");
+        apply_action(
+            &mut state,
+            &json!({"type": "close_session_tab", "session": first_tab}),
+        )
+        .expect("close tab");
+        assert!(!tab_ids(&state).contains(&first_tab));
+        apply_action(
+            &mut state,
+            &json!({"type": "select_session", "session": first_tab, "position": position}),
+        )
+        .expect("reopen at position");
+        let restored = tab_ids(&state);
+        assert_eq!(restored.first(), Some(&first_tab));
+        assert_eq!(restored.len(), after_new.len());
+        assert!(tab_ids(&state).contains(&created_id));
+
+        let refused = apply_action(
+            &mut state,
+            &json!({"type": "select_session", "session": first_tab, "position": "left"}),
+        );
+        assert!(refused.is_err(), "non-numeric position must be refused");
+    }
 
     #[test]
     fn deterministic_scenarios_have_expected_shapes() {

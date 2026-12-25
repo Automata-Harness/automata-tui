@@ -1,19 +1,19 @@
 name: Feature request
 description: Propose a change for this private repository
-labels: ['enhancement', 'needs-triage']
+labels: ['enhancement', 'status/needs-triage']
 body:
   - type: textarea
     id: problem
     attributes:
       label: Problem
-      description: What need or defect motivates this?
+      description: What user need or defect motivates this change?
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
       label: Proposal
-      description: What should change and which repository owns it?
+      description: What should change, which repository owns it, and is it owner-gated?
     validations:
       required: true
   - type: textarea
@@ -21,3 +21,10 @@ body:
     attributes:
       label: Verification idea
       description: How would a gate or test prove this?
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Private data check
+      options:
+        - label: I removed credentials, tokens, session data and personal data.
+          required: true

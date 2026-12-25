@@ -1,9 +1,11 @@
 //! Scene snapshot to cell-grid rendering.
 
+use automata_ui::document::{ResolvedNode, UiSurface};
 use automata_ui::{Theme, ThemeCatalog};
 use serde_json::Value;
 
 use crate::buffer::{CellBuffer, Colour, Style};
+use crate::custom::{HOVER_CARD_FIELDS, SessionTabOrder, SessionTabSelection, SessionTabsSpec};
 use crate::highlighter::Language;
 use crate::paint::{
     Rect, clip, clip_ellipsis, fg, fill, highlighted_code_lines_for, highlighted_diff_lines,
@@ -33,7 +35,7 @@ fn colour(value: &str) -> Colour {
 }
 
 fn style_for_theme(theme: &Theme, role: &str) -> Style {
-    let colour_value = theme.tokens.role(role).unwrap_or("#bfbdb6");
+    let colour_value = theme.tokens.role(role).unwrap_or(&theme.tokens.text);
     Style::default().fg(colour(colour_value))
 }
 
@@ -417,6 +419,10 @@ pub struct ViewState {
     pub search_selected: usize,
     /// Search input while the search modal is open.
     pub search_query: String,
+    /// Session search query while the session-search modal is open.
+    pub session_search_query: String,
+    /// Formatted session search hits from the last query.
+    pub session_search_hits: Vec<String>,
     /// Rename input while the rename modal is open.
     pub rename_draft: String,
     /// Dismissible error banner.
@@ -520,6 +526,16 @@ pub struct ViewState {
     pub ask_answer: String,
     /// Selected option index for a closed-set operator question.
     pub ask_selected: usize,
+    /// Plugin-controlled session-tab presentation policy.
+    pub session_tabs: SessionTabsSpec,
+    /// Plugin region overlay document, validated on load.
+    pub region_overlay: Option<automata_ui::document::UiDocument>,
+    /// First visible session-tab slot, retained across frames for minimal
+    /// overflow scrolling.
+    pub session_tab_start: std::cell::Cell<usize>,
+    /// Suppress the session-tab hover card after a click or key press until
+    /// the pointer moves again.
+    pub hover_suppressed: bool,
 }
 
 impl Default for ViewState {
@@ -564,6 +580,8 @@ impl Default for ViewState {
             search: None,
             search_selected: 0,
             search_query: String::new(),
+            session_search_query: String::new(),
+            session_search_hits: Vec::new(),
             rename_draft: String::new(),
             error: None,
             kernel_popup: None,
@@ -623,6 +641,10 @@ impl Default for ViewState {
             connect_key_step: false,
             ask_answer: String::new(),
             ask_selected: 0,
+            session_tabs: SessionTabsSpec::default(),
+            region_overlay: None,
+            session_tab_start: std::cell::Cell::new(0),
+            hover_suppressed: false,
         }
     }
 }
@@ -1260,6 +1282,236 @@ fn palette_items_with_transparency(
             }
         }
     }
+    if let Some(commands) = snapshot.get("plugin_commands").and_then(Value::as_array) {
+        for command in commands {
+            if command.get("palette").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let palette_context = command
+                .get("contexts")
+                .and_then(Value::as_array)
+                .is_none_or(|contexts| {
+                    contexts
+                        .iter()
+                        .any(|context| context.as_str() == Some("palette"))
+                });
+            if !palette_context {
+                continue;
+            }
+            let Some(id) = command.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let title = command.get("title").and_then(Value::as_str).unwrap_or(id);
+            let slash = command
+                .get("slash")
+                .and_then(Value::as_str)
+                .filter(|slash| !slash.is_empty())
+                .map(|slash| format!(" ({slash})"))
+                .unwrap_or_default();
+            let keys = command
+                .get("keys")
+                .and_then(Value::as_array)
+                .map(|keys| {
+                    let joined = keys
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if joined.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{joined}]")
+                    }
+                })
+                .unwrap_or_default();
+            items.push(PaletteItem {
+                id: format!("plugin_command:{id}"),
+                label: format!("Plugin command: {title}{slash}{keys}"),
+            });
+        }
+    }
+    if let Some(automations) = snapshot
+        .get("automations")
+        .and_then(|data| data.get("automations"))
+        .and_then(Value::as_array)
+    {
+        for item in automations {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = item.get("name").and_then(Value::as_str).unwrap_or(id);
+            let enabled = item
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let last = item
+                .get("last_run")
+                .and_then(|run| run.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            items.push(PaletteItem {
+                id: format!("automation_run:{id}"),
+                label: format!(
+                    "Automation: run {name} [{} last={last}]",
+                    if enabled { "enabled" } else { "disabled" }
+                ),
+            });
+            items.push(PaletteItem {
+                id: format!("automation_toggle:{id}"),
+                label: format!(
+                    "Automation: {} {name}",
+                    if enabled { "disable" } else { "enable" }
+                ),
+            });
+        }
+    }
+    if let Some(data) = snapshot.get("automations") {
+        let paused = data.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        items.push(PaletteItem {
+            id: String::from(if paused {
+                "automation_resume"
+            } else {
+                "automation_pause"
+            }),
+            label: String::from(if paused {
+                "Automation: resume scheduler"
+            } else {
+                "Automation: pause scheduler"
+            }),
+        });
+        if let Some(approvals) = data.get("pending_approvals").and_then(Value::as_array) {
+            for approval in approvals {
+                let occurrence = approval.get("id").and_then(Value::as_str).unwrap_or("");
+                if occurrence.is_empty() {
+                    continue;
+                }
+                items.push(PaletteItem {
+                    id: format!("automation_approve:{occurrence}"),
+                    label: format!("Automation: approve {occurrence}"),
+                });
+                items.push(PaletteItem {
+                    id: format!("automation_deny:{occurrence}"),
+                    label: format!("Automation: deny {occurrence}"),
+                });
+            }
+        }
+    }
+    if let Some(registry) = snapshot.get("plugin_registry") {
+        let installed = registry
+            .get("state")
+            .and_then(|state| state.get("packages"))
+            .and_then(Value::as_object);
+        if let Some(packages) = registry.get("packages").and_then(Value::as_array) {
+            for package in packages {
+                let Some(name) = package.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                items.push(PaletteItem {
+                    id: format!("plugin_registry_preview:{name}"),
+                    label: format!("Registry: preview {name}"),
+                });
+                items.push(PaletteItem {
+                    id: format!("plugin_registry_install:{name}"),
+                    label: format!("Registry: install {name}"),
+                });
+            }
+        }
+        if let Some(packages) = installed {
+            for (name, package) in packages {
+                let version = package
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let disabled = package
+                    .get("disabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                items.push(PaletteItem {
+                    id: format!(
+                        "plugin_registry_{}:{name}",
+                        if disabled { "enable" } else { "disable" }
+                    ),
+                    label: format!(
+                        "Registry: {} {name} {version}",
+                        if disabled { "enable" } else { "disable" }
+                    ),
+                });
+                if !disabled {
+                    items.push(PaletteItem {
+                        id: format!("plugin_registry_update:{name}"),
+                        label: format!("Registry: update {name} (installed {version})"),
+                    });
+                    if package
+                        .get("history")
+                        .and_then(Value::as_array)
+                        .is_some_and(|history| !history.is_empty())
+                    {
+                        items.push(PaletteItem {
+                            id: format!("plugin_registry_rollback:{name}"),
+                            label: format!("Registry: rollback {name} from {version}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(memory) = snapshot.get("memory") {
+        let enabled = memory
+            .get("policy")
+            .and_then(|policy| policy.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        items.push(PaletteItem {
+            id: String::from("memory_toggle"),
+            label: String::from(if enabled {
+                "Memory: disable persistent memory"
+            } else {
+                "Memory: enable persistent memory"
+            }),
+        });
+        items.push(PaletteItem {
+            id: String::from("memory_clear"),
+            label: String::from("Memory: clear workspace memories"),
+        });
+    }
+    if let Some(search) = snapshot.get("session_search") {
+        let documents = search.get("documents").and_then(Value::as_u64).unwrap_or(0);
+        items.push(PaletteItem {
+            id: String::from("session_search_open"),
+            label: String::from("Search: search past session history"),
+        });
+        items.push(PaletteItem {
+            id: String::from("session_search_rebuild"),
+            label: format!("Search: rebuild session index ({documents} documents)"),
+        });
+    }
+    if let Some(data) = snapshot.get("notifications") {
+        let enabled = data
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        items.push(PaletteItem {
+            id: String::from("notification_toggle"),
+            label: String::from(if enabled {
+                "Notifications: disable"
+            } else {
+                "Notifications: enable"
+            }),
+        });
+        items.push(PaletteItem {
+            id: String::from("notification_test"),
+            label: String::from("Notifications: send test"),
+        });
+        if data
+            .get("quiet_hours")
+            .is_some_and(|value| !value.is_null())
+        {
+            items.push(PaletteItem {
+                id: String::from("notification_clear_quiet"),
+                label: String::from("Notifications: clear quiet hours"),
+            });
+        }
+    }
     // Built-in presets stay selectable even without a plugin control document
     // or when a plugin only contributes extra definitions.
     for (name, label) in BUILTIN_PRESET_STYLES {
@@ -1353,6 +1605,16 @@ pub fn render_snapshot(snapshot: &Value, width: usize, height: usize, style: &st
 
 /// Render a snapshot with an explicit theme and optional modal overlay.
 #[must_use]
+fn bundled_style_catalog() -> &'static crate::style::StyleCatalog {
+    static CATALOG: std::sync::OnceLock<crate::style::StyleCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(crate::style::StyleCatalog::bundled)
+}
+
+fn bundled_theme_catalog() -> &'static ThemeCatalog {
+    static CATALOG: std::sync::OnceLock<ThemeCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(ThemeCatalog::bundled)
+}
+
 pub fn render_snapshot_themed(
     snapshot: &Value,
     width: usize,
@@ -1362,7 +1624,7 @@ pub fn render_snapshot_themed(
     modal: Option<&str>,
 ) -> CellBuffer {
     let mut view = ViewState::with_modal(modal);
-    view.style_spec = crate::style::StyleCatalog::bundled()
+    view.style_spec = bundled_style_catalog()
         .get(style)
         .cloned()
         .unwrap_or_default();
@@ -1383,7 +1645,7 @@ pub fn render_snapshot_view(
     let resolved = if let Some(theme) = &view.theme_override {
         theme
     } else {
-        let catalog = ThemeCatalog::bundled();
+        let catalog = bundled_theme_catalog();
         owned = catalog.get(theme).cloned().unwrap_or_else(|_| {
             catalog.get("ayu-dark").cloned().unwrap_or_else(|_| {
                 catalog
@@ -1398,6 +1660,15 @@ pub fn render_snapshot_view(
     let mut regions = HitMap::default();
     let mut buffer =
         render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
+    render_session_tab_hover_card(
+        &mut buffer,
+        snapshot,
+        resolved,
+        view,
+        &view.style_spec,
+        width,
+        height,
+    );
     draw_modal(
         &mut buffer,
         snapshot,
@@ -1407,6 +1678,7 @@ pub fn render_snapshot_view(
         view,
         &mut regions,
     );
+    draw_region_overlays(&mut buffer, snapshot, resolved, view);
     buffer
 }
 
@@ -1425,7 +1697,7 @@ pub fn render_snapshot_view_frame(
     let resolved = if let Some(theme) = &view.theme_override {
         theme
     } else {
-        let catalog = ThemeCatalog::bundled();
+        let catalog = bundled_theme_catalog();
         owned = catalog.get(theme).cloned().unwrap_or_else(|_| {
             catalog.get("ayu-dark").cloned().unwrap_or_else(|_| {
                 catalog
@@ -1440,6 +1712,15 @@ pub fn render_snapshot_view_frame(
     let mut regions = HitMap::default();
     let mut buffer =
         render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
+    render_session_tab_hover_card(
+        &mut buffer,
+        snapshot,
+        resolved,
+        view,
+        &view.style_spec,
+        width,
+        height,
+    );
     draw_modal(
         &mut buffer,
         snapshot,
@@ -1449,6 +1730,7 @@ pub fn render_snapshot_view_frame(
         view,
         &mut regions,
     );
+    draw_region_overlays(&mut buffer, snapshot, resolved, view);
     if let Some(selection) = view.selection {
         apply_selection_highlight(&mut buffer, selection, &resolved, view.selection_clip.get());
     }
@@ -1930,98 +2212,6 @@ fn marquee_text(title: &str, max_width: usize, offset: usize) -> String {
     out
 }
 
-fn session_tab_layout(
-    items: &[Value],
-    active: Option<usize>,
-    width: usize,
-) -> (usize, usize, Vec<(usize, usize)>) {
-    let usable = width.saturating_sub(7);
-    let count = items.len();
-    if count == 0 || usable < 8 {
-        return (0, count, Vec::new());
-    }
-    let active = active.unwrap_or(0).min(count - 1);
-    let active_desired = items
-        .get(active)
-        .and_then(|item| item.get("title"))
-        .and_then(Value::as_str)
-        .map_or(20, |title| (width_of_text(title) + 2).clamp(8, 32));
-    let max_visible = (usable / 8).max(1);
-    let mut visible_count = count.min(max_visible);
-    let mut start = 0usize;
-    let mut before = 0usize;
-    let mut after = count.saturating_sub(visible_count);
-    for _ in 0..8 {
-        start = if count <= visible_count {
-            0
-        } else {
-            active
-                .saturating_sub(visible_count / 2)
-                .min(count - visible_count)
-        };
-        before = start;
-        after = count.saturating_sub(start + visible_count);
-        let markers = if before > 0 {
-            before.to_string().len() + 1
-        } else {
-            0
-        } + if after > 0 {
-            after.to_string().len() + 2
-        } else {
-            0
-        };
-        let gaps = visible_count.saturating_sub(1);
-        let needed = active_desired + (visible_count.saturating_sub(1)) * 8 + gaps + markers;
-        if needed <= usable || visible_count <= 1 {
-            break;
-        }
-        visible_count -= 1;
-    }
-    let markers = if before > 0 {
-        before.to_string().len() + 1
-    } else {
-        0
-    } + if after > 0 {
-        after.to_string().len() + 2
-    } else {
-        0
-    };
-    let gaps = visible_count.saturating_sub(1);
-    let budget = usable.saturating_sub(markers).saturating_sub(gaps);
-    if budget < visible_count * 8 {
-        return (before, after, Vec::new());
-    }
-    let mut widths = vec![8usize; visible_count];
-    let active_position = active
-        .checked_sub(start)
-        .filter(|position| *position < visible_count);
-    if let Some(position) = active_position {
-        let target = active_desired.min(budget.saturating_sub((visible_count - 1) * 8));
-        widths[position] = widths[position].max(target);
-    }
-    let extra = budget.saturating_sub(widths.iter().sum::<usize>());
-    let mut remaining = extra;
-    while remaining > 0 {
-        let mut progressed = false;
-        for offset in 0..visible_count {
-            let position = (offset + active_position.unwrap_or(0)) % visible_count;
-            if remaining == 0 {
-                break;
-            }
-            if widths[position] < 32 {
-                widths[position] += 1;
-                remaining -= 1;
-                progressed = true;
-            }
-        }
-        if !progressed {
-            break;
-        }
-    }
-    let slots = (start..start + visible_count).zip(widths).collect();
-    (before, after, slots)
-}
-
 fn hovered_session_id(view: &ViewState) -> Option<&str> {
     let hovered = view.hovered.as_deref()?;
     hovered
@@ -2030,7 +2220,159 @@ fn hovered_session_id(view: &ViewState) -> Option<&str> {
         .filter(|id| *id != "new")
 }
 
-/// Cycle width for the active/hovered overflowing session tab title, if any.
+fn status_priority(status: &str) -> u8 {
+    match status {
+        "error" | "stopped" => 0,
+        "permission" => 1,
+        "streaming" => 2,
+        "idle" => 3,
+        _ => 4,
+    }
+}
+
+fn session_status_glyph(status: &str) -> &'static str {
+    match status {
+        "error" | "stopped" => "!",
+        "permission" => "?",
+        "streaming" => ">",
+        "idle" => ".",
+        _ => "+",
+    }
+}
+
+fn presentation_order(items: &[Value], order: SessionTabOrder) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..items.len()).collect();
+    match order {
+        SessionTabOrder::Canonical => {}
+        SessionTabOrder::Reverse => indices.reverse(),
+        SessionTabOrder::StatusFirst => {
+            indices.sort_by_key(|&index| (status_priority(text(&items[index], "status")), index))
+        }
+    }
+    indices
+}
+
+fn placeholder(name: &str) -> String {
+    format!("{{{name}}}")
+}
+
+fn session_tab_label(item: &Value, one_based_index: usize, spec: &SessionTabsSpec) -> String {
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Session");
+    let status = text(item, "status");
+    let index_token = placeholder("index");
+    let status_token = placeholder("status");
+    let title_token = placeholder("title");
+    let mut label = spec
+        .title_template
+        .replace(&index_token, &one_based_index.to_string())
+        .replace(&status_token, session_status_glyph(status))
+        .replace(&title_token, title);
+    if spec.show_index && !spec.title_template.contains(&index_token) {
+        label = format!("{one_based_index} {label}");
+    }
+    if spec.show_status && !spec.title_template.contains(&status_token) {
+        label = format!("{} {label}", session_status_glyph(status));
+    }
+    label
+}
+
+fn session_tab_layout(
+    items: &[Value],
+    active: Option<usize>,
+    width: usize,
+    spec: &SessionTabsSpec,
+    window_start: usize,
+) -> (usize, usize, usize, Vec<(usize, usize)>) {
+    let cell_w = spec.width.clamp(12, 32);
+    let gap = spec.gap.min(2);
+    let usable = width.saturating_sub(7);
+    let count = items.len();
+    if count == 0 || usable < cell_w + 6 {
+        return (0, count, 0, Vec::new());
+    }
+    let order = presentation_order(items, spec.order);
+    let active_position = active
+        .and_then(|index| order.iter().position(|&item| item == index))
+        .unwrap_or(0);
+    let mut capacity = ((usable + gap) / (cell_w + gap)).max(1).min(count);
+    let mut start = window_start.min(count.saturating_sub(capacity));
+    for _ in 0..4 {
+        let after = count.saturating_sub(start + capacity.min(count - start));
+        let marker_w = if start > 0 {
+            width_of_text(&format!("\u{2039}{start}")) + 1
+        } else {
+            0
+        } + if after > 0 {
+            width_of_text(&format!(" {after}\u{203a}")) + 1
+        } else {
+            0
+        };
+        let budget = usable.saturating_sub(marker_w);
+        let next_capacity = ((budget + gap) / (cell_w + gap)).max(1).min(count);
+        if next_capacity >= capacity {
+            capacity = next_capacity;
+            break;
+        }
+        capacity = next_capacity;
+        if active_position < start {
+            start = active_position;
+        } else if active_position >= start + capacity {
+            start = active_position + 1 - capacity;
+        }
+        start = start.min(count.saturating_sub(capacity));
+    }
+    if active_position < start {
+        start = active_position;
+    } else if active_position >= start + capacity {
+        start = active_position + 1 - capacity;
+    }
+    start = start.min(count.saturating_sub(capacity));
+    if spec.selection == SessionTabSelection::Center {
+        start = active_position
+            .saturating_sub(capacity / 2)
+            .min(count.saturating_sub(capacity));
+    }
+    let visible = capacity.min(count - start).max(1);
+    let before = start;
+    let after = count.saturating_sub(start + visible);
+    let slots = order
+        .into_iter()
+        .skip(start)
+        .take(visible)
+        .map(|index| (index, cell_w))
+        .collect();
+    (before, after, start, slots)
+}
+
+fn session_tab_slot_x(
+    items: &[Value],
+    active: Option<usize>,
+    width: usize,
+    spec: &SessionTabsSpec,
+    start: usize,
+    target_id: &str,
+) -> Option<(usize, usize)> {
+    let (before, _, _, slots) = session_tab_layout(items, active, width, spec, start);
+    let mut x = 1usize;
+    if before > 0 {
+        x += width_of_text(&format!("\u{2039}{before}")) + 1;
+    }
+    for (index, slot_w) in slots {
+        let item = items.get(index)?;
+        if item.get("id").and_then(Value::as_str) == Some(target_id) {
+            return Some((x, slot_w));
+        }
+        x += slot_w + spec.gap.min(2);
+    }
+    None
+}
+
+/// Cycle width for the active overflowing session tab title, if any.
+///
+/// Hovering no longer drives a marquee: a hovered tab opens the rich card.
 #[must_use]
 pub fn session_tab_marquee_target(
     snapshot: &Value,
@@ -2043,33 +2385,33 @@ pub fn session_tab_marquee_target(
     }
     let active = items
         .iter()
-        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true));
-    let hovered_id = hovered_session_id(view);
-    let target_id = hovered_id.or_else(|| {
-        active
-            .and_then(|index| items.get(index))
-            .and_then(|item| item.get("id").and_then(Value::as_str))
-    })?;
-    let (_, _, slots) = session_tab_layout(items, active, width);
+        .position(|item| item.get("active").and_then(Value::as_bool) == Some(true))?;
+    let target_id = items
+        .get(active)
+        .and_then(|item| item.get("id").and_then(Value::as_str))?;
+    let (_, _, start, slots) = session_tab_layout(
+        items,
+        Some(active),
+        width,
+        &view.session_tabs,
+        view.session_tab_start.get(),
+    );
     for (index, slot) in slots {
-        let item = &items[index];
-        if item.get("id").and_then(Value::as_str) != Some(target_id) {
+        if index != active {
             continue;
         }
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Session");
-        let hovered = hovered_id == Some(target_id);
-        let available = slot.saturating_sub(if hovered { 3 } else { 2 });
-        if width_of_text(title) > available {
-            return Some((target_id.to_owned(), width_of_text(title) + 3));
+        let item = &items[index];
+        let label = session_tab_label(item, index + 1, &view.session_tabs);
+        let available = slot.saturating_sub(2);
+        if width_of_text(&label) > available {
+            return Some((target_id.to_owned(), width_of_text(&label) + 3));
         }
     }
+    let _ = start;
     None
 }
 
-/// Cycle width for the active/hovered overflowing session tab title, if any.
+/// Cycle width for the active overflowing session tab title, if any.
 #[must_use]
 pub fn session_tab_marquee_cycle(
     snapshot: &Value,
@@ -2103,10 +2445,13 @@ fn render_workspace_session_tabs(
         .iter()
         .position(|item| item.get("active").and_then(Value::as_bool) == Some(true));
     let hovered_id = hovered_session_id(view).map(str::to_owned);
-    let (before, after, slots) = session_tab_layout(items, active, width);
+    let tab_spec = &view.session_tabs;
+    let (before, after, start, slots) =
+        session_tab_layout(items, active, width, tab_spec, view.session_tab_start.get());
+    view.session_tab_start.set(start);
     let mut x = 1usize;
     if before > 0 {
-        let marker = format!("‹{before}");
+        let marker = format!("\u{2039}{before}");
         let marker_w = text_width(&marker);
         if x + marker_w < width {
             write_strip(
@@ -2131,10 +2476,6 @@ fn render_workspace_session_tabs(
         if x + slot_w > width.saturating_sub(1) {
             break;
         }
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Session");
         let is_active = active == Some(index);
         let hovered = hovered_id.as_deref() == Some(id);
         let style = if is_active {
@@ -2146,23 +2487,23 @@ fn render_workspace_session_tabs(
         };
         fill(buffer, Rect::new(x, y, slot_w, 1), style);
         let title_w = slot_w.saturating_sub(if hovered { 3 } else { 2 }).max(1);
-        let label =
-            if width_of_text(title) > title_w && (is_active || hovered) && view.marquee_tick > 0 {
-                marquee_text(title, title_w, view.marquee_tick)
-            } else {
-                clip_ellipsis(title, title_w)
-            };
-        write(buffer, x + 1, y, &label, title_w, style);
+        let label = session_tab_label(item, index + 1, tab_spec);
+        let rendered = if width_of_text(&label) > title_w && is_active && view.marquee_tick > 0 {
+            marquee_text(&label, title_w, view.marquee_tick)
+        } else {
+            clip_ellipsis(&label, title_w)
+        };
+        write(buffer, x + 1, y, &rendered, title_w, style);
         regions.push(format!("session:{id}"), Rect::new(x, y, slot_w, 1));
         if hovered && slot_w >= 3 {
             let close_x = x + slot_w.saturating_sub(2);
-            write(buffer, close_x, y, "✕", 1, fg(theme, "text").bold());
+            write(buffer, close_x, y, "\u{2715}", 1, fg(theme, "text").bold());
             regions.push(format!("session-close:{id}"), Rect::new(close_x, y, 1, 1));
         }
-        x += slot_w + 1;
+        x += slot_w + tab_spec.gap.min(2);
     }
     if after > 0 {
-        let marker = format!(" {after}›");
+        let marker = format!(" {after}\u{203a}");
         let marker_w = text_width(&marker);
         if x + marker_w + 6 < width {
             write_strip(
@@ -2191,6 +2532,225 @@ fn render_workspace_session_tabs(
         regions.push("session:new", Rect::new(x, y, label_w, 1));
     }
     let _ = spec;
+}
+
+fn session_tab_row(spec: &StyleSpec) -> usize {
+    if spec.navigation == Navigation::LeftRail && spec.header == HeaderStyle::Fields {
+        3
+    } else {
+        spec.header_height()
+    }
+}
+
+fn hover_card_value(item: &Value, field: &str, workspace: &str) -> String {
+    match field {
+        "id" => text(item, "id").to_owned(),
+        "status" => {
+            let status = text(item, "status");
+            if status.is_empty() {
+                String::from("unknown")
+            } else {
+                status.to_owned()
+            }
+        }
+        "workspace" => item
+            .get("workspace")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(workspace)
+            .to_owned(),
+        "branch" => text(item, "branch").to_owned(),
+        "model" => text(item, "model").to_owned(),
+        "agent" => text(item, "agent").to_owned(),
+        "cells" => item
+            .get("cells")
+            .and_then(Value::as_u64)
+            .map_or_else(String::new, |cells| cells.to_string()),
+        "context" => {
+            let context = item.get("context").unwrap_or(&Value::Null);
+            let percent = context.get("percent").and_then(Value::as_u64);
+            let used = context.get("used").and_then(Value::as_u64);
+            let window = context.get("window").and_then(Value::as_u64);
+            match (used, window, percent) {
+                (Some(used), Some(window), Some(percent)) if window > 0 => {
+                    format!("{used} / {window} tokens ({percent}%)")
+                }
+                (Some(used), Some(window), None) if window > 0 => {
+                    format!("{used} / {window} tokens")
+                }
+                _ => String::from("not measured"),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// Draw the rich full-title hover card beneath a hovered session tab.
+///
+/// The card is an overlay with no hit region, so it can never steal clicks
+/// from tabs, the close button or content underneath.
+fn render_session_tab_hover_card(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    height: usize,
+) {
+    if view.hover_suppressed
+        || view.modal.is_some()
+        || view.kernel_popup.is_some()
+        || view.picker.is_some()
+        || view.theme_editor.is_some()
+    {
+        return;
+    }
+    let hover_spec = &view.session_tabs.hover_card;
+    if !hover_spec.enabled {
+        return;
+    }
+    let Some(hovered_id) = hovered_session_id(view) else {
+        return;
+    };
+    let items = open_session_items(snapshot);
+    let Some(item) = items
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(hovered_id))
+    else {
+        return;
+    };
+    let active = items
+        .iter()
+        .position(|entry| entry.get("active").and_then(Value::as_bool) == Some(true));
+    let tab_spec = &view.session_tabs;
+    let Some((slot_x, _slot_w)) = session_tab_slot_x(
+        items,
+        active,
+        width,
+        tab_spec,
+        view.session_tab_start.get(),
+        hovered_id,
+    ) else {
+        return;
+    };
+    let y = session_tab_row(spec).saturating_add(1);
+    if y + 3 >= height || width < 24 {
+        return;
+    }
+    let card_w = hover_spec
+        .max_width
+        .clamp(24, 80)
+        .min(width.saturating_sub(2))
+        .max(24);
+    if card_w > width {
+        return;
+    }
+    let inner_w = card_w.saturating_sub(4).max(8);
+    let card_x = slot_x.min(width.saturating_sub(card_w));
+    let workspace = snapshot
+        .get("workspace")
+        .and_then(|value| value.get("path").or(Some(value)))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Session");
+    let title_lines: Vec<String> = wrap(title, inner_w)
+        .into_iter()
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut field_rows: Vec<String> = Vec::new();
+    for field in &hover_spec.fields {
+        if !HOVER_CARD_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        let value = hover_card_value(item, field, workspace);
+        if value.is_empty() {
+            continue;
+        }
+        let label = if field == "id" {
+            String::from("id")
+        } else {
+            field.clone()
+        };
+        let prefix = format!("{label}: ");
+        let avail = inner_w.saturating_sub(text_width(&prefix));
+        let mut lines = wrap(&value, avail.max(1)).into_iter();
+        if let Some(first) = lines.next() {
+            field_rows.push(format!("{prefix}{first}"));
+            for continuation in lines {
+                field_rows.push(format!("{}{continuation}", " ".repeat(text_width(&prefix))));
+            }
+        }
+    }
+    let available_rows = height.saturating_sub(y + 2);
+    let total = title_lines.len() + field_rows.len();
+    if total == 0 || available_rows == 0 {
+        return;
+    }
+    let mut rows: Vec<(String, Style)> = Vec::new();
+    let title_style = solid(theme, "surface-raised", "text").bold();
+    let field_style = solid(theme, "surface-raised", "muted");
+    for line in title_lines.into_iter().take(available_rows) {
+        rows.push((line, title_style));
+    }
+    for line in field_rows {
+        if rows.len() >= available_rows {
+            break;
+        }
+        rows.push((line, field_style));
+    }
+    let card_h = rows.len() + 2;
+    let border = solid(theme, "surface-raised", "border");
+    let surface = solid(theme, "surface-raised", "text");
+    fill(
+        buffer,
+        Rect::new(card_x, y, card_w, card_h),
+        solid(theme, "surface-raised", "text"),
+    );
+    let horizontal = "-".repeat(card_w.saturating_sub(2));
+    write(
+        buffer,
+        card_x,
+        y,
+        &format!("+{horizontal}+"),
+        card_w,
+        border,
+    );
+    for (offset, (line, style)) in rows.iter().enumerate() {
+        let row = y + 1 + offset;
+        write(buffer, card_x, row, "|", 1, border);
+        write(buffer, card_x + 1, row, " ", 1, surface);
+        write(buffer, card_x + 2, row, line, inner_w, *style);
+        let used = text_width(line).min(inner_w);
+        let pad = inner_w.saturating_sub(used) + 1;
+        fill(
+            buffer,
+            Rect::new(card_x + 2 + used, row, pad, 1),
+            solid(theme, "surface-raised", "muted"),
+        );
+        write(
+            buffer,
+            card_x + card_w.saturating_sub(1),
+            row,
+            "|",
+            1,
+            border,
+        );
+    }
+    let bottom = y + card_h.saturating_sub(1);
+    write(
+        buffer,
+        card_x,
+        bottom,
+        &format!("+{horizontal}+"),
+        card_w,
+        border,
+    );
 }
 
 fn render_ayu_header(
@@ -2490,6 +3050,72 @@ fn render_orchid_header(
     let _ = rule_y;
 }
 
+fn plugin_security_labels(snapshot: &Value) -> Vec<String> {
+    let Some(plugins) = snapshot
+        .get("plugin_projections")
+        .and_then(|projections| projections.get("plugins"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for plugin in plugins {
+        let name = plugin.get("name").and_then(Value::as_str).unwrap_or("");
+        let trust = plugin
+            .get("trust_label")
+            .and_then(Value::as_str)
+            .unwrap_or("unsigned");
+        let signature = plugin
+            .get("signature")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let isolation = plugin
+            .get("isolation")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let capabilities = plugin
+            .get("declared_capabilities")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        let mut line = format!("plugin {name}: trust {trust} ({signature}) isolation {isolation}");
+        if !capabilities.is_empty() {
+            line.push_str(&format!(" capabilities {capabilities}"));
+        }
+        if let Some(warning) = plugin
+            .get("isolation_warning")
+            .and_then(Value::as_str)
+            .or_else(|| plugin.get("trust_warning").and_then(Value::as_str))
+        {
+            line.push_str(&format!(" | {warning}"));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+fn plugin_security_summary(snapshot: &Value) -> Option<String> {
+    let first = plugin_security_labels(snapshot).into_iter().next()?;
+    Some(
+        first
+            .split_once(": ")
+            .map_or(first.clone(), |(_, rest)| rest.to_owned()),
+    )
+}
+
+fn plugin_footer_label(snapshot: &Value, name: &str) -> String {
+    match plugin_security_summary(snapshot) {
+        Some(summary) => format!("plugin {name} [{summary}]"),
+        None => format!("plugin {name}"),
+    }
+}
+
 fn plugin_display_name(snapshot: &Value) -> Option<String> {
     snapshot
         .get("plugin_pane")
@@ -2521,6 +3147,167 @@ fn sidebar_state_glyph(state: &str) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_range_loop)]
+fn render_custom_pane_sidebar(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    x: usize,
+    mut y: usize,
+    inner_w: usize,
+    bottom: usize,
+) -> usize {
+    let Some(raw) = snapshot
+        .get("plugin_pane")
+        .and_then(|pane| pane.get("custom_pane"))
+    else {
+        return y;
+    };
+    if inner_w == 0 || y >= bottom {
+        return y;
+    }
+    let Ok(spec) = automata_ui::custom_pane::parse_custom_pane(raw) else {
+        write(
+            buffer,
+            x,
+            y,
+            "Custom pane unavailable",
+            inner_w,
+            fg(theme, "muted"),
+        );
+        return y.saturating_add(1);
+    };
+    let title = spec.title.as_str();
+    write(
+        buffer,
+        x,
+        y,
+        &clip_ellipsis(title, inner_w),
+        inner_w,
+        fg(theme, "accent").bold(),
+    );
+    y = y.saturating_add(1);
+    if !spec.supports(UiSurface::Tui) {
+        if y < bottom {
+            write(
+                buffer,
+                x,
+                y,
+                &clip_ellipsis(spec.fallback_text(), inner_w),
+                inner_w,
+                fg(theme, "muted"),
+            );
+            y = y.saturating_add(1);
+        }
+        return y;
+    }
+    match &spec.render {
+        automata_ui::custom_pane::PaneRender::Canvas(canvas) => {
+            for row in &canvas.rows {
+                if y >= bottom {
+                    break;
+                }
+                write(
+                    buffer,
+                    x,
+                    y,
+                    &clip_ellipsis(row, inner_w),
+                    inner_w,
+                    fg(theme, "text"),
+                );
+                y = y.saturating_add(1);
+            }
+        }
+        automata_ui::custom_pane::PaneRender::Scene(scene) => {
+            let width = usize::from(spec.max_width).min(inner_w).max(1);
+            let height = usize::from(spec.max_height)
+                .min(bottom.saturating_sub(y))
+                .max(1);
+            let mut grid = vec![vec![' '; width]; height];
+            for primitive in &scene.primitives {
+                match primitive {
+                    automata_ui::custom_pane::PanePrimitive::Text { x: tx, y: ty, text } => {
+                        let ty = usize::from(*ty);
+                        let mut tx = usize::from(*tx);
+                        if ty < height {
+                            for ch in text.chars() {
+                                if tx >= width {
+                                    break;
+                                }
+                                grid[ty][tx] = ch;
+                                tx += 1;
+                            }
+                        }
+                    }
+                    automata_ui::custom_pane::PanePrimitive::Rect {
+                        x: rx,
+                        y: ry,
+                        width: rw,
+                        height: rh,
+                    } => {
+                        let rx = usize::from(*rx);
+                        let ry = usize::from(*ry);
+                        let rw = usize::from(*rw);
+                        let rh = usize::from(*rh);
+                        for row in ry..ry.saturating_add(rh).min(height) {
+                            for col in rx..rx.saturating_add(rw).min(width) {
+                                let edge_x = col == rx || col + 1 == rx + rw;
+                                let edge_y = row == ry || row + 1 == ry + rh;
+                                grid[row][col] = if edge_x && edge_y {
+                                    '+'
+                                } else if edge_y {
+                                    '-'
+                                } else if edge_x {
+                                    '|'
+                                } else {
+                                    '#'
+                                };
+                            }
+                        }
+                    }
+                    automata_ui::custom_pane::PanePrimitive::Line { x1, y1, x2, y2 } => {
+                        let x1 = usize::from(*x1);
+                        let y1 = usize::from(*y1);
+                        let x2 = usize::from(*x2);
+                        let y2 = usize::from(*y2);
+                        if y1 == y2 && y1 < height {
+                            for col in x1.min(x2)..=x1.max(x2).min(width.saturating_sub(1)) {
+                                grid[y1][col] = '-';
+                            }
+                        } else if x1 == x2 && x1 < width {
+                            for row in y1.min(y2)..=y1.max(y2).min(height.saturating_sub(1)) {
+                                grid[row][x1] = '|';
+                            }
+                        }
+                    }
+                }
+            }
+            for row in grid {
+                if y >= bottom {
+                    break;
+                }
+                let line: String = row.into_iter().collect();
+                write(buffer, x, y, line.trim_end(), inner_w, fg(theme, "text"));
+                y = y.saturating_add(1);
+            }
+        }
+        automata_ui::custom_pane::PaneRender::Html(_) => {
+            if y < bottom {
+                write(
+                    buffer,
+                    x,
+                    y,
+                    &clip_ellipsis(spec.fallback_text(), inner_w),
+                    inner_w,
+                    fg(theme, "muted"),
+                );
+                y = y.saturating_add(1);
+            }
+        }
+    }
+    y.saturating_add(1)
+}
+
 fn render_sidebar(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -2578,6 +3365,15 @@ fn render_sidebar(
     );
     write(buffer, x, y, &branch, inner_w, muted);
     y += 2;
+    y = render_custom_pane_sidebar(
+        buffer,
+        snapshot,
+        theme,
+        x,
+        y,
+        inner_w,
+        height.saturating_sub(6),
+    );
     // Subagents and plugin-contributed sidebar panels, space permitting.
     let bottom_reserved = height.saturating_sub(8);
     if y + 2 < bottom_reserved {
@@ -2750,7 +3546,7 @@ fn render_sidebar(
                     buffer,
                     x,
                     bottom + 4,
-                    &format!("plugin {name}"),
+                    &plugin_footer_label(snapshot, &name),
                     inner_w,
                     fg(theme, "warning"),
                 );
@@ -2887,7 +3683,7 @@ fn render_orchid_rail(
                     buffer,
                     inner_x,
                     box_bottom + 1,
-                    &format!("plugin {name}"),
+                    &plugin_footer_label(snapshot, &name),
                     inner_w,
                     fg(theme, "warning"),
                 );
@@ -2935,7 +3731,7 @@ fn render_inspector(
         let tab = view.tab;
         let summary = match tab {
             Tab::Conversation => "Live transcript · 1 turn · 6 cells · 1 subagent",
-            Tab::Repl => "REPL cells · stdout, results and traceback",
+            Tab::Repl => "Terminals / REPL cells · stdout, results and traceback",
             Tab::Context => "Captured messages sent to the model",
             Tab::Instructions => "Injected prompt fragments and precedence",
             Tab::Symbols => "Annotated definitions replayed with the session",
@@ -3059,7 +3855,7 @@ fn render_inspector(
                 buffer,
                 x,
                 py,
-                &format!("plugin {name}"),
+                &plugin_footer_label(snapshot, &name),
                 inner_w,
                 fg(theme, "warning").bold(),
             );
@@ -4418,11 +5214,60 @@ fn show_table_row(cells: &[String], widths: &[usize]) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct ConversationKey {
     generation: u64,
+    fingerprint: u64,
     width: usize,
     style: String,
     theme: String,
     expanded: Vec<String>,
     transparent: bool,
+}
+
+fn hash_conversation_value<H: std::hash::Hasher>(value: Option<&Value>, state: &mut H) {
+    use std::hash::Hash as _;
+    match value {
+        None | Some(Value::Null) => 0u8.hash(state),
+        Some(Value::Bool(flag)) => {
+            1u8.hash(state);
+            flag.hash(state);
+        }
+        Some(Value::Number(number)) => {
+            2u8.hash(state);
+            if let Some(value) = number.as_i64() {
+                value.hash(state);
+            } else if let Some(value) = number.as_u64() {
+                value.hash(state);
+            } else {
+                number.to_string().hash(state);
+            }
+        }
+        Some(Value::String(text)) => {
+            3u8.hash(state);
+            text.hash(state);
+        }
+        Some(Value::Array(items)) => {
+            4u8.hash(state);
+            items.len().hash(state);
+            for item in items {
+                hash_conversation_value(Some(item), state);
+            }
+        }
+        Some(Value::Object(object)) => {
+            5u8.hash(state);
+            for (key, value) in object {
+                key.hash(state);
+                hash_conversation_value(Some(value), state);
+            }
+        }
+    }
+}
+
+fn conversation_fingerprint(snapshot: &Value) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_conversation_value(snapshot.get("transcript"), &mut hasher);
+    hash_conversation_value(snapshot.get("queue"), &mut hasher);
+    hash_conversation_value(snapshot.get("queue_paused"), &mut hasher);
+    hasher.finish()
 }
 
 /// One clickable region anchored to a rendered conversation line.
@@ -4477,6 +5322,626 @@ fn push_markdown_source(
     }
 }
 
+fn terminal_sanitize(input: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\t' || ch == '\r' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.push('\u{b7}');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.chars().count() <= max_chars {
+        return out;
+    }
+    let keep = max_chars.saturating_sub(14);
+    out.chars().take(keep).collect::<String>() + "… [truncated]"
+}
+
+fn terminal_fallback(event: &Value) -> String {
+    let kind = event
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            payload
+                .get("diff")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    if matches!(
+        kind,
+        "run_started" | "output_delta" | "semantic_cell" | "run_finished" | "terminal_state"
+    ) {
+        if let Some(text) = text {
+            return terminal_sanitize(&text, 4096);
+        }
+    } else if let Some(text) = text {
+        return format!("[{kind}] {}", terminal_sanitize(&text, 4096));
+    }
+    match kind {
+        "run_finished" => format!(
+            "[run finished: {}]",
+            payload
+                .get("run_state")
+                .and_then(Value::as_str)
+                .unwrap_or("done")
+        ),
+        "terminal_state" => format!(
+            "[terminal {}]",
+            payload
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("updated")
+        ),
+        other => format!("[{other}] {}", terminal_sanitize(&payload.to_string(), 512)),
+    }
+}
+
+const MAX_RENDERED_TERMINAL_EVENTS: usize = 512;
+const MAX_RENDERED_JOURNAL_EVENTS: usize = 24;
+
+fn terminal_list(snapshot: &Value) -> Vec<Value> {
+    snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            snapshot
+                .get("terminal_snapshot")
+                .and_then(|value| value.get("terminals"))
+                .and_then(Value::as_array)
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn terminal_tools_executed(terminal: &Value) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    let mut push_tool = |raw: &str| {
+        let name = terminal_sanitize(raw.trim(), 96);
+        if name.is_empty() {
+            return;
+        }
+        if !tools.contains(&name) && tools.len() < 32 {
+            tools.push(name);
+        }
+    };
+    if let Some(items) = terminal.get("tools_executed").and_then(Value::as_array) {
+        for item in items {
+            if let Some(name) = item.as_str() {
+                push_tool(name);
+            }
+        }
+    }
+    for event in terminal
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if matches!(
+            event.get("kind").and_then(Value::as_str),
+            Some("tool_called" | "tool_executed")
+        ) && let Some(name) = event
+            .get("payload")
+            .and_then(|payload| payload.get("tool"))
+            .and_then(Value::as_str)
+        {
+            push_tool(name);
+        }
+    }
+    tools
+}
+
+fn terminal_tools_line(terminal: &Value) -> String {
+    let tools = terminal_tools_executed(terminal);
+    if tools.is_empty() {
+        return String::from("  REPL-Tools: none");
+    }
+    let shown = tools
+        .iter()
+        .take(16)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if tools.len() > 16 {
+        format!(
+            "  REPL-Tools: {shown} (+{} more)",
+            tools.len().saturating_sub(16)
+        )
+    } else {
+        format!("  REPL-Tools: {shown}")
+    }
+}
+
+fn terminal_switcher_lines(
+    terminals: &[Value],
+    theme: &Theme,
+    width: usize,
+    selected: Option<usize>,
+) -> Vec<(String, Style)> {
+    if terminals.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    for (index, terminal) in terminals.iter().enumerate() {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let marker = if selected == Some(index) { "▸ " } else { "" };
+        let mut part = format!("{marker}[{id}] {state}");
+        if unread > 0 {
+            part.push_str(&format!(" {unread} unread"));
+        }
+        parts.push(part);
+    }
+    let line = format!("TERMINALS  {}", parts.join("  ·  "));
+    let style = fg(theme, "accent").bold();
+    wrap(&line, width)
+        .into_iter()
+        .map(|line| (line, style))
+        .collect()
+}
+
+fn replay_journal_lines(
+    snapshot: &Value,
+    terminals: &[Value],
+    theme: &Theme,
+    width: usize,
+) -> Vec<(String, Style)> {
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let revision = snapshot
+        .get("revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut entries: Vec<(String, Vec<(String, Style)>)> = Vec::new();
+    for terminal in terminals {
+        let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let Some(events) = terminal.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut order: Vec<String> = Vec::new();
+        let mut grouped: std::collections::BTreeMap<String, Vec<&Value>> =
+            std::collections::BTreeMap::new();
+        for event in events {
+            if let Some(run_id) = event.get("run_id").and_then(Value::as_str) {
+                if !grouped.contains_key(run_id) {
+                    order.push(run_id.to_owned());
+                }
+                grouped.entry(run_id.to_owned()).or_default().push(event);
+            }
+        }
+        for run_id in order {
+            let Some(run_events) = grouped.get(&run_id) else {
+                continue;
+            };
+            let state = run_events
+                .iter()
+                .rev()
+                .find_map(|event| {
+                    (event.get("kind").and_then(Value::as_str) == Some("run_finished"))
+                        .then(|| {
+                            event
+                                .get("payload")
+                                .and_then(|payload| payload.get("run_state"))
+                                .and_then(Value::as_str)
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
+                    run_events.iter().find_map(|event| {
+                        (event.get("kind").and_then(Value::as_str) == Some("run_started"))
+                            .then(|| {
+                                event
+                                    .get("payload")
+                                    .and_then(|payload| payload.get("state"))
+                                    .and_then(Value::as_str)
+                            })
+                            .flatten()
+                    })
+                })
+                .unwrap_or("running");
+            let mut generations: Vec<String> = Vec::new();
+            for event in run_events {
+                let generation = event
+                    .get("payload")
+                    .and_then(|payload| payload.get("generation"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("snapshot-rev-{revision}"));
+                if !generations.contains(&generation) {
+                    generations.push(generation);
+                }
+            }
+            let changed = generations.len() > 1;
+            let mut lines = Vec::new();
+            let head = format!(
+                "  {run_id} · {terminal_id} · {state} · generation {}{} · {} events",
+                generations.join(", "),
+                if changed {
+                    " (changed generation components)"
+                } else {
+                    ""
+                },
+                run_events.len()
+            );
+            for line in wrap(&head, width) {
+                lines.push((line, fg(theme, "accent").bold()));
+            }
+            let omitted = run_events.len().saturating_sub(MAX_RENDERED_JOURNAL_EVENTS);
+            if omitted > 0 {
+                lines.push((
+                    format!("    {omitted} earlier event(s) omitted (bounded journal)"),
+                    fg(theme, "muted"),
+                ));
+            }
+            for event in &run_events[omitted..] {
+                let seq = event.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                let kind = event
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let cursor = event.get("cursor").and_then(Value::as_str).unwrap_or("c0");
+                let generation = event
+                    .get("payload")
+                    .and_then(|payload| payload.get("generation"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("snapshot");
+                let text = terminal_sanitize(&terminal_fallback(event), 512);
+                let line = format!("    {seq} {kind} {cursor} [{generation}] {text}");
+                for wrapped in wrap(&line, width) {
+                    lines.push((wrapped, fg(theme, "muted")));
+                }
+            }
+            entries.push((run_id, lines));
+        }
+    }
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let note = if observer {
+        "REPLAY & JOURNAL · READ-ONLY · recorded replay exact · fork disabled · live re-execution can diverge"
+    } else {
+        "REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live re-execution can diverge"
+    };
+    for line in wrap(note, width) {
+        out.push((line, fg(theme, "accent").bold()));
+    }
+    for (_, lines) in entries {
+        out.extend(lines);
+    }
+    out
+}
+
+pub(crate) fn terminal_focus_line(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+    selected: usize,
+) -> usize {
+    let terminals = terminal_list(snapshot);
+    let Some(terminal) = terminals.get(selected) else {
+        return 0;
+    };
+    let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+    let marker = format!("[{id}] ");
+    terminal_view_lines_selected(snapshot, theme, width, Some(selected))
+        .iter()
+        .position(|(line, _)| line.starts_with(&marker))
+        .unwrap_or(0)
+}
+
+pub(crate) fn terminal_view_lines(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+) -> Vec<(String, Style)> {
+    terminal_view_lines_selected(snapshot, theme, width, None)
+}
+
+pub(crate) fn terminal_view_lines_selected(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+    selected_terminal: Option<usize>,
+) -> Vec<(String, Style)> {
+    let terminals = terminal_list(snapshot);
+    if terminals.is_empty() {
+        return Vec::new();
+    }
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let fg_style = fg(theme, "text");
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent");
+    let success = fg(theme, "success");
+    let danger = fg(theme, "danger");
+    let warning = fg(theme, "warning");
+    let add_style = fg(theme, "diff-add");
+    let remove_style = fg(theme, "diff-remove");
+    let wrap_w = width.saturating_sub(4).max(16);
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    if observer {
+        lines.push((
+            String::from("OBSERVER · READ-ONLY · no input/run/terminate"),
+            warning.bold(),
+        ));
+    }
+    lines.extend(terminal_switcher_lines(
+        &terminals,
+        theme,
+        width,
+        selected_terminal,
+    ));
+    for terminal in &terminals {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let purpose = terminal
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or("python terminal");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let read_only = observer
+            || terminal
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut header = format!("[{id}] {purpose} · {state}");
+        if unread > 0 {
+            header.push_str(&format!(" · {unread} unread"));
+        }
+        if read_only {
+            header.push_str(" · READ-ONLY");
+        }
+        let state_style = match state {
+            "running" => warning.bold(),
+            "exited" => success.bold(),
+            "interrupted" | "terminated" => danger.bold(),
+            _ => accent.bold(),
+        };
+        lines.push((header, state_style));
+        if selected_terminal.is_some() {
+            for wrapped in wrap(&terminal_tools_line(terminal), wrap_w) {
+                lines.push((wrapped, muted));
+            }
+        }
+        if let Some(events) = terminal.get("events").and_then(Value::as_array) {
+            let start = if events.len() > MAX_RENDERED_TERMINAL_EVENTS {
+                let cutoff = events.len() - MAX_RENDERED_TERMINAL_EVENTS;
+                events[cutoff..]
+                    .iter()
+                    .position(|event| {
+                        event.get("kind").and_then(Value::as_str) == Some("run_started")
+                    })
+                    .map_or(cutoff, |offset| cutoff + offset)
+            } else {
+                0
+            };
+            if start > 0 {
+                lines.push((
+                    format!("  {start} earlier event(s) omitted; bounded transcript rendering"),
+                    muted,
+                ));
+            }
+            for event in &events[start..] {
+                let kind = event
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                match kind {
+                    "run_started" => {
+                        let run_id = payload
+                            .get("run_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("run");
+                        lines.push((format!("  ── run {run_id} ──"), muted));
+                        let code = terminal_sanitize(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            4096,
+                        );
+                        for line in code.lines() {
+                            for wrapped in wrap(line, wrap_w) {
+                                lines.push((format!("  > {wrapped}"), fg_style));
+                            }
+                        }
+                    }
+                    "output_delta" => {
+                        let text = terminal_sanitize(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            8192,
+                        );
+                        for line in text.lines() {
+                            for wrapped in wrap(line, wrap_w) {
+                                lines.push((format!("  {wrapped}"), fg_style));
+                            }
+                        }
+                    }
+                    "semantic_cell" => {
+                        let cell = payload
+                            .get("cell")
+                            .and_then(Value::as_str)
+                            .unwrap_or("semantic");
+                        match cell {
+                            "diff" => {
+                                let path =
+                                    payload.get("path").and_then(Value::as_str).unwrap_or("");
+                                let summary = payload
+                                    .get("summary")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("diff");
+                                lines.push((
+                                    format!("  diff {path} · {}", terminal_sanitize(summary, 120)),
+                                    accent.bold(),
+                                ));
+                                let diff = terminal_sanitize(
+                                    payload.get("diff").and_then(Value::as_str).unwrap_or(""),
+                                    8192,
+                                );
+                                for line in diff.lines() {
+                                    let style = if line.starts_with('+') {
+                                        add_style
+                                    } else if line.starts_with('-') {
+                                        remove_style
+                                    } else {
+                                        muted
+                                    };
+                                    for wrapped in wrap(line, wrap_w) {
+                                        lines.push((format!("  {wrapped}"), style));
+                                    }
+                                }
+                            }
+                            "table" => {
+                                let columns: Vec<String> = payload
+                                    .get("columns")
+                                    .and_then(Value::as_array)
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .take(16)
+                                            .map(|item| terminal_sanitize(&item.to_string(), 64))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                lines.push((
+                                    format!("  table · {}", columns.join(" │ ")),
+                                    accent.bold(),
+                                ));
+                                if let Some(rows) = payload.get("rows").and_then(Value::as_array) {
+                                    for row in rows.iter().take(32) {
+                                        if let Some(cells) = row.as_array() {
+                                            let text = cells
+                                                .iter()
+                                                .take(16)
+                                                .map(|cell| {
+                                                    terminal_sanitize(&cell.to_string(), 64)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" │ ");
+                                            lines.push((format!("  {text}"), fg_style));
+                                        }
+                                    }
+                                }
+                            }
+                            "markdown" => {
+                                let text = terminal_sanitize(
+                                    payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                                    8192,
+                                );
+                                for line in text.lines() {
+                                    for wrapped in wrap(line, wrap_w) {
+                                        lines.push((format!("  {wrapped}"), fg_style));
+                                    }
+                                }
+                            }
+                            _ => {
+                                let text = terminal_sanitize(&payload.to_string(), 512);
+                                lines.push((format!("  [{cell}] {text}"), muted));
+                            }
+                        }
+                    }
+                    "run_finished" => {
+                        let run_state = payload
+                            .get("run_state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("done");
+                        lines.push((format!("  run finished · {run_state}"), muted));
+                        if let Some(exception) = payload
+                            .get("exception")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                        {
+                            for line in terminal_sanitize(exception, 4096).lines() {
+                                for wrapped in wrap(line, wrap_w) {
+                                    lines.push((format!("  {wrapped}"), danger));
+                                }
+                            }
+                        }
+                    }
+                    "terminal_state" => {
+                        lines.push((format!("  {}", terminal_fallback(event)), muted));
+                    }
+                    _ => {
+                        for line in terminal_fallback(event).lines() {
+                            lines.push((format!("  {line}"), muted));
+                        }
+                    }
+                }
+            }
+        }
+        lines.push((String::new(), fg_style));
+    }
+    if selected_terminal.is_some() {
+        lines.extend(replay_journal_lines(
+            snapshot,
+            &terminals,
+            theme,
+            wrap_w.saturating_add(2),
+        ));
+    }
+    lines
+}
+
 thread_local! {
     static CONVERSATION_CACHE: std::cell::RefCell<Option<(ConversationKey, std::rc::Rc<ConversationDocument>)>> =
         const { std::cell::RefCell::new(None) };
@@ -4490,19 +5955,19 @@ fn conversation_document(
     area: Rect,
     style: &str,
 ) -> std::rc::Rc<ConversationDocument> {
-    let key = view.render_generation.and_then(|generation| {
-        if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
-            return None;
-        }
+    let key = if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
+        None
+    } else {
         Some(ConversationKey {
-            generation,
+            generation: view.render_generation.unwrap_or(0),
+            fingerprint: conversation_fingerprint(snapshot),
             width: area.w,
             style: style.to_owned(),
             theme: theme.name.clone(),
             expanded: view.expanded_shows.iter().cloned().collect(),
             transparent: view.transparent_background,
         })
-    });
+    };
     let build = || {
         let glyphs = spec.glyphs();
         let fg_style = fg(theme, "text");
@@ -4523,6 +5988,16 @@ fn conversation_document(
         let mut sources: Vec<String> = Vec::new();
         let wrap_w = area.w.saturating_sub(4).max(16);
         let gutter = if spec.line_numbers { 5 } else { 1 };
+        let has_terminals = snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        if has_terminals {
+            for (line, style) in terminal_view_lines(snapshot, theme, wrap_w) {
+                flow.push(FlowLine::plain(line, style));
+            }
+            flow.push(FlowLine::plain("", fg_style));
+        }
         if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
             // Permission asks stay below every transcript block, including cells
             // that arrive after the ask. Display-only ordering; the original
@@ -4793,6 +6268,7 @@ fn conversation_document(
                             &mut toggle_lines,
                         );
                     }
+                    "cell" if has_terminals => {}
                     "cell" => {
                         let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
                         let state = text(block, "state");
@@ -5439,6 +6915,38 @@ fn render_composer(
     if rect.h < 4 || rect.w < 20 {
         return;
     }
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if observer {
+        let surface = widget_surface(theme, view.transparent_background, "surface", "text");
+        let border = fg(theme, "border");
+        let warning = fg(theme, "warning");
+        fill(buffer, rect, surface);
+        rule(buffer, rect.x, rect.y, rect.w, '─', border);
+        rule(
+            buffer,
+            rect.x,
+            rect.bottom().saturating_sub(1),
+            rect.w,
+            '─',
+            border,
+        );
+        write(
+            buffer,
+            rect.x + 2,
+            rect.y + 1,
+            "Observer view · read-only transcript · input disabled",
+            rect.w.saturating_sub(4),
+            warning.bold(),
+        );
+        return;
+    }
     let glyphs = spec.glyphs();
     let border = fg(theme, "border");
     let boxed = spec.composer == ComposerStyle::Box;
@@ -5773,6 +7281,116 @@ fn render_dock_footer(
             "conversation.jump_current".to_owned(),
             Rect::new(bx, y, jump_w, 1),
         );
+    }
+}
+
+/// Resolve the plugin region overlay over the default region document and
+/// return the replacement/append entries with visible text for TUI drawing.
+fn region_overlay_entries(snapshot: &Value, view: &ViewState) -> Vec<(String, String)> {
+    let Some(overlay) = &view.region_overlay else {
+        return Vec::new();
+    };
+    let Ok(merge) = automata_ui::regions::merge_overlay(overlay) else {
+        return Vec::new();
+    };
+    let Ok(resolved) =
+        automata_ui::regions::resolve_merged_for_surface(&merge, snapshot, UiSurface::Tui)
+    else {
+        return Vec::new();
+    };
+    let mut map = std::collections::BTreeMap::new();
+    collect_region_text(&resolved.root, &mut map);
+    let mut entries = Vec::new();
+    for id in merge.replaced.iter().chain(merge.appended.iter()) {
+        if let Some(text) = map.get(id).filter(|text| !text.is_empty())
+            && !entries
+                .iter()
+                .any(|(seen, _): &(String, String)| seen == id)
+        {
+            entries.push((id.clone(), text.clone()));
+        }
+    }
+    entries
+}
+
+fn collect_region_text(node: &ResolvedNode, map: &mut std::collections::BTreeMap<String, String>) {
+    match node {
+        ResolvedNode::Fallback { id, text, .. } => {
+            map.insert(id.clone(), text.clone());
+        }
+        ResolvedNode::Rendered {
+            id,
+            text,
+            title,
+            children,
+            hints,
+            ..
+        } => {
+            let value = hints
+                .get("tui.label")
+                .cloned()
+                .or_else(|| text.clone())
+                .or_else(|| title.clone())
+                .unwrap_or_default();
+            map.insert(id.clone(), value);
+            for child in children {
+                collect_region_text(child, map);
+            }
+        }
+    }
+}
+
+fn region_anchor(
+    id: &str,
+    width: usize,
+    height: usize,
+    header_y: usize,
+    index: usize,
+) -> (usize, usize) {
+    let max_x = width.saturating_sub(1);
+    let max_y = height.saturating_sub(1);
+    let (x, y) = match id {
+        automata_ui::regions::HEADER => (2, 0),
+        automata_ui::regions::SESSION_TABS => (2, header_y),
+        automata_ui::regions::SESSION_TAB_HOVER => (2, height.saturating_sub(4)),
+        automata_ui::regions::SIDEBAR => (2, header_y.saturating_add(1)),
+        automata_ui::regions::SIDEBAR_PANEL => (2, header_y.saturating_add(2)),
+        automata_ui::regions::TRANSCRIPT => (width / 3, height / 3),
+        automata_ui::regions::VIEW_TABS => (width / 2, header_y),
+        automata_ui::regions::COMPOSER => (width / 3, height.saturating_sub(5)),
+        automata_ui::regions::FOOTER => (2, height.saturating_sub(1)),
+        automata_ui::regions::MODAL => (width / 4, height / 3),
+        automata_ui::regions::PICKER => (width / 4, height / 3 + 1),
+        automata_ui::regions::PALETTE => (width / 4, height / 3 + 2),
+        automata_ui::regions::TOASTS => (width.saturating_sub(24), height.saturating_sub(2)),
+        _ => (width / 2, 2usize.saturating_add(index)),
+    };
+    (x.min(max_x), y.min(max_y))
+}
+
+fn draw_region_overlays(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+) {
+    let entries = region_overlay_entries(snapshot, view);
+    if entries.is_empty() {
+        return;
+    }
+    let width = buffer.width();
+    let height = buffer.height();
+    let header_y = view
+        .style_spec
+        .header_height()
+        .min(height.saturating_sub(1));
+    let style = fg(theme, "accent").bold();
+    for (index, (id, text)) in entries.iter().enumerate() {
+        let (x, y) = region_anchor(id, width, height, header_y, index);
+        if x >= width || y >= height {
+            continue;
+        }
+        write_ellipsis(buffer, x, y, text, width.saturating_sub(x), style);
     }
 }
 
@@ -6529,6 +8147,18 @@ fn draw_modal(
             }
             ("Permission", lines, "Esc close")
         }
+        "session_search" => {
+            let mut lines = vec![format!("› {}▏", view.session_search_query)];
+            lines.push(String::from("Enter search   Esc close"));
+            if view.session_search_hits.is_empty() {
+                lines.push(String::from("No session search results yet."));
+            } else {
+                for hit in &view.session_search_hits {
+                    lines.push(hit.clone());
+                }
+            }
+            ("Search sessions", lines, "Esc close")
+        }
         "search" => (
             "Search transcript",
             vec![
@@ -6936,6 +8566,7 @@ fn draw_modal(
                     "plugin: built-in presets (no UI plugin connected)",
                 ));
             }
+            lines.extend(plugin_security_labels(snapshot));
             let mut style_names: Vec<String> = snapshot
                 .get("plugin_control")
                 .and_then(|control| control.get("styles"))
@@ -7848,5 +9479,462 @@ mod selection_tests {
         assert!(!text.contains("Permission approved"), "{text}");
         assert!(!text.contains("Permission denied"), "{text}");
         assert!(!text.contains("Allow fs.write"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod session_tab_tests {
+    use super::*;
+    use crate::custom::UiCatalogs;
+    use serde_json::json;
+
+    fn tab_session(id: &str, title: &str, active: bool) -> Value {
+        json!({
+            "id": id,
+            "title": title,
+            "status": if active { "permission" } else { "complete" },
+            "cells": 4,
+            "active": active,
+            "updated_at": 7,
+            "branch": "review/stream",
+            "model": "deepseek-flash",
+            "agent": "implementer",
+            "workspace": "/workspace/automata",
+            "context": {
+                "used": 53760,
+                "window": 1048576,
+                "percent": 5,
+                "measured": true
+            }
+        })
+    }
+
+    fn rich_snapshot() -> Value {
+        let long_title = "Review parser patch across every streaming boundary and report stale annotations safely";
+        json!({
+            "status": "permission",
+            "session": {"id": "sess_review", "title": long_title, "status": "permission"},
+            "open_sessions": [
+                tab_session("sess_parser", "Fix streamed parser", false),
+                tab_session("sess_review", long_title, true),
+                tab_session("sess_flaky", "Investigate flaky test", false),
+                tab_session("sess_audit", "Audit symbols", false)
+            ],
+            "sessions": [
+                tab_session("sess_parser", "Fix streamed parser", false),
+                tab_session("sess_review", long_title, true),
+                tab_session("sess_flaky", "Investigate flaky test", false),
+                tab_session("sess_audit", "Audit symbols", false)
+            ],
+            "transcript": [],
+            "context": {"used": 53760, "window": 1048576, "percent": 5, "measured": true, "rounds": []},
+            "workspace": {"name": "automata", "path": "/workspace/automata"}
+        })
+    }
+
+    #[test]
+    fn fixed_width_tab_layout_keeps_positions_until_overflow() {
+        let spec = SessionTabsSpec::default();
+        let items: Vec<Value> = (0..10)
+            .map(|index| {
+                tab_session(
+                    &format!("s{index}"),
+                    &format!("Session {index}"),
+                    index == 0,
+                )
+            })
+            .collect();
+        let (before, after, start, slots) = session_tab_layout(&items, Some(0), 160, &spec, 0);
+        assert_eq!(before, 0);
+        assert_eq!(after, 10 - slots.len());
+        assert_eq!(start, 0);
+        assert!(
+            slots.len() >= 6,
+            "wide terminal must show most tabs: {slots:?}"
+        );
+        let first: Vec<usize> = slots.iter().map(|(index, _)| *index).collect();
+        assert!(slots.iter().all(|(_, width)| *width == spec.width));
+        let (_, _, next_start, next_slots) = session_tab_layout(&items, Some(1), 160, &spec, start);
+        assert_eq!(next_start, 0, "selection inside the window must not scroll");
+        assert_eq!(
+            next_slots
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            first,
+            "selection must not reorder or resize fixed tabs"
+        );
+
+        let (_, _, overflow_start, overflow_slots) =
+            session_tab_layout(&items, Some(9), 100, &spec, 0);
+        assert!(overflow_start > 0, "last tab must scroll into view");
+        assert!(overflow_slots.iter().any(|(index, _)| *index == 9));
+        assert!(
+            overflow_slots.iter().all(|(_, width)| *width == spec.width),
+            "every cell keeps the configured fixed width"
+        );
+        let mut present: Vec<usize> = overflow_slots.iter().map(|(index, _)| *index).collect();
+        let sorted = {
+            let mut copy = present.clone();
+            copy.sort_unstable();
+            copy
+        };
+        assert_eq!(present, sorted, "canonical presentation order preserved");
+        assert_eq!(
+            overflow_slots
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            present
+        );
+        present.sort_unstable();
+        assert_eq!(
+            present,
+            (overflow_start..overflow_start + overflow_slots.len()).collect::<Vec<_>>()
+        );
+
+        let centered = SessionTabsSpec {
+            selection: crate::custom::SessionTabSelection::Center,
+            ..spec
+        };
+        let (_, _, center_start, center_slots) =
+            session_tab_layout(&items, Some(6), 100, &centered, 0);
+        assert!(
+            center_start > 0,
+            "center selection scrolls toward the active tab"
+        );
+        assert!(
+            center_slots.iter().any(|(index, _)| *index == 6),
+            "active tab stays visible with centered selection"
+        );
+    }
+
+    #[test]
+    fn hover_card_shows_full_wrapped_title_and_rich_fields() {
+        let snapshot = rich_snapshot();
+        let mut view = ViewState::default();
+        view.hovered = Some(String::from("session:sess_review"));
+        let (buffer, _regions) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        let title = snapshot["open_sessions"][1]["title"]
+            .as_str()
+            .expect("title");
+        let inner_w = view.session_tabs.hover_card.max_width.clamp(24, 80) - 4;
+        for line in crate::paint::wrap(title, inner_w) {
+            let line = line.trim_end();
+            assert!(!line.is_empty(), "wrapped title line must be non-empty");
+            assert!(
+                text.contains(line),
+                "full wrapped title line missing: {line:?}\n{text}"
+            );
+        }
+        for needle in [
+            "id: sess_review",
+            "status: permission",
+            "workspace: /workspace/automata",
+            "branch: review/stream",
+            "model: deepseek-flash",
+            "agent: implementer",
+            "cells: 4",
+            "context: 53760 / 1048576 tokens (5%)",
+        ] {
+            assert!(
+                text.contains(needle),
+                "rich hover field missing: {needle}\n{text}"
+            );
+        }
+        for y in 0..buffer.height() {
+            assert!(
+                width_of_text(&buffer.row_text(y)) <= buffer.width(),
+                "row {y} overflowed the terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_document_override_changes_tabs_and_hides_or_resizes_hover_card() {
+        let snapshot = rich_snapshot();
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs
+            .apply_plugin_control(&json!({
+                "session_tabs": {
+                    "width": 18,
+                    "title_template": "{index} {title}",
+                    "order": "reverse",
+                    "hover_card": false
+                }
+            }))
+            .expect("override");
+        let mut view = ViewState::default();
+        view.session_tabs = catalogs.session_tabs.clone();
+        view.hovered = Some(String::from("session:sess_review"));
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 140, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(
+            text.contains("4 Audit symbols"),
+            "reverse order and template: {text}"
+        );
+        let row = buffer.row_text(view.style_spec.header_height());
+        let first = row.find("4 Audit symbols").expect("reverse first tab");
+        let last = row.find("1 Fix streamed").expect("reverse last tab");
+        assert!(
+            first < last,
+            "reverse presentation order must show last first: {row}"
+        );
+        assert!(
+            !text.contains("branch:"),
+            "hidden hover card must not render fields: {text}"
+        );
+
+        catalogs
+            .apply_plugin_control(&json!({
+                "session_tabs": {
+                    "hover_card": {"max_width": 32, "fields": ["id"]}
+                }
+            }))
+            .expect("card override");
+        view.session_tabs = catalogs.session_tabs;
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(text.contains("id: sess_review"), "{text}");
+        assert!(
+            !text.contains("branch:"),
+            "unlisted field must be hidden: {text}"
+        );
+        let top = format!("+{}+", "-".repeat(30));
+        assert!(
+            text.contains(&top),
+            "max_width 32 must draw a 30-column rule: {text}"
+        );
+    }
+
+    #[test]
+    fn hover_card_clamps_inside_narrow_terminal_bounds() {
+        let snapshot = rich_snapshot();
+        let mut view = ViewState::default();
+        view.hovered = Some(String::from("session:sess_parser"));
+        let (buffer, _) = render_snapshot_view_frame(&snapshot, 64, 20, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(text.contains("id: sess_parser"), "{text}");
+        for y in 0..buffer.height() {
+            let row = buffer.row_text(y);
+            assert!(
+                width_of_text(&row) <= buffer.width(),
+                "card row {y} escaped terminal width"
+            );
+        }
+    }
+    #[test]
+    fn region_catalog_has_default_and_override_output_for_every_region() {
+        let default = automata_ui::regions::default_document().expect("default regions");
+        for spec in automata_ui::regions::DISPLAYED_REGIONS {
+            assert!(default.root.find(spec.id).is_some(), "missing {}", spec.id);
+        }
+        let snapshot = json!({
+            "status": "idle",
+            "session": {"id": "s1", "title": "Region session", "status": "idle", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s1", "title": "Region session", "active": true}],
+            "open_sessions": [{"id": "s1", "title": "Region session", "status": "idle", "active": true}],
+            "transcript": [{"type": "say", "id": "m1", "say_kind": "text", "title": "", "text": "hello"}],
+            "context": {"rounds": []},
+            "workspace": {"name": "automata", "path": "/workspace/automata"}
+        });
+        for (index, spec) in automata_ui::regions::DISPLAYED_REGIONS.iter().enumerate() {
+            let marker = format!("REGIONMARK{index}");
+            let nodes = json!([{
+                "id": spec.id,
+                "kind": "stack",
+                "title": marker,
+                "text": marker,
+                "fallback": marker
+            }]);
+            let overlay = automata_ui::regions::overlay_from_nodes(&nodes).expect("overlay");
+            let mut view = ViewState::default();
+            view.region_overlay = Some(overlay);
+            let buffer = render_snapshot_view(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+            let text = buffer.as_text();
+            assert!(
+                text.contains(&marker),
+                "region {} replacement did not change output",
+                spec.id
+            );
+        }
+        let append = automata_ui::regions::overlay_from_nodes(&json!([{
+            "id": "plugin.extra_region",
+            "kind": "text",
+            "text": "APPENDEDREGIONMARK",
+            "fallback": "append"
+        }]))
+        .expect("append overlay");
+        let mut view = ViewState::default();
+        view.region_overlay = Some(append);
+        let buffer = render_snapshot_view(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        assert!(buffer.as_text().contains("APPENDEDREGIONMARK"));
+    }
+
+    #[test]
+    fn region_overlay_control_rejects_protected_and_invalid_documents_atomically() {
+        let mut catalogs = UiCatalogs::bundled();
+        // The host draws its default regions itself; a plugin overlay is optional
+        // and must not double-draw the default document.
+        assert_eq!(catalogs.region_overlay, None);
+        let default_document =
+            automata_ui::regions::default_document().expect("default region document");
+        let default_merge =
+            automata_ui::regions::merge_overlay(&default_document).expect("default");
+        assert_eq!(
+            default_merge.replaced.len(),
+            automata_ui::regions::DISPLAYED_REGIONS.len()
+        );
+        assert_eq!(default_merge.appended.len(), 0);
+        assert_eq!(default_merge.document, default_document);
+        let error = catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{"id": "permission.prompt", "kind": "modal", "text": "claimed"}]
+            }))
+            .expect_err("protected region must be refused");
+        assert!(error.contains("protected"), "{error}");
+        assert_eq!(catalogs.region_overlay, None);
+        let error = catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{"id": "header", "kind": "script", "text": "bad"}]
+            }))
+            .expect_err("unknown intrinsic refused");
+        assert!(
+            error.contains("invalid intrinsic") || error.contains("unknown"),
+            "{error}"
+        );
+        assert_eq!(catalogs.region_overlay, None);
+        catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{"id": "header", "kind": "box", "text": "Plugin header override"}]
+            }))
+            .expect("valid region control");
+        assert!(catalogs.region_overlay.is_some());
+        assert!(catalogs.session_tabs == super::SessionTabsSpec::default());
+    }
+    #[test]
+    fn custom_pane_canvas_and_scene_render_and_unsupported_falls_back() {
+        let mut view = ViewState::default();
+        view.style_spec = crate::style::StyleCatalog::bundled()
+            .get("loom")
+            .cloned()
+            .unwrap_or_default();
+        let base = json!({
+            "status": "idle",
+            "session": {"id": "s1", "title": "Pane session", "status": "idle", "model": "m", "agent": "build", "branch": "main"},
+            "sessions": [{"id": "s1", "title": "Pane session", "active": true}],
+            "open_sessions": [{"id": "s1", "title": "Pane session", "status": "idle", "active": true}],
+            "transcript": [{"type": "say", "id": "m1", "say_kind": "text", "title": "", "text": "hello"}],
+            "context": {"rounds": []},
+            "workspace": {"name": "automata", "path": "/workspace/automata"}
+        });
+        let mut canvas = base.clone();
+        canvas["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.chart",
+                "title": "Activity chart",
+                "targets": ["tui", "web", "gui"],
+                "actions": ["focus", "toggle"],
+                "update_rate_hz": 5,
+                "max_width": 24,
+                "max_height": 10,
+                "fallback": "Chart fallback",
+                "render": {"kind": "canvas", "width": 8, "height": 3, "rows": ["  ▃  ▅  ", "  █  █  ", "▁██▁██▁"]}
+            }
+        });
+        let rendered = render_snapshot_view(&canvas, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Activity chart"), "{rendered}");
+        assert!(rendered.contains("▁██▁██▁"), "{rendered}");
+
+        let mut scene = base.clone();
+        scene["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.scene",
+                "title": "Scene pane",
+                "targets": ["tui"],
+                "fallback": "Scene fallback",
+                "max_width": 16,
+                "max_height": 6,
+                "render": {"kind": "scene", "primitives": [
+                    {"kind": "rect", "x": 0, "y": 0, "width": 6, "height": 3},
+                    {"kind": "text", "x": 1, "y": 1, "text": "75%"}
+                ]}
+            }
+        });
+        let rendered = render_snapshot_view(&scene, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Scene pane"), "{rendered}");
+        assert!(rendered.contains("75%"), "{rendered}");
+
+        let mut fallback = base.clone();
+        fallback["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.web",
+                "title": "Web pane",
+                "targets": ["web"],
+                "fallback": "Web fallback",
+                "render": {"kind": "html", "html": "<div>web</div>"}
+            }
+        });
+        let rendered =
+            render_snapshot_view(&fallback, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Web pane"), "{rendered}");
+        assert!(rendered.contains("Web fallback"), "{rendered}");
+
+        let mut hostile = base;
+        hostile["plugin_pane"] = json!({
+            "custom_pane": {
+                "schema_version": 1,
+                "id": "sample.bad",
+                "title": "Bad pane",
+                "targets": ["web"],
+                "fallback": "Bad fallback",
+                "render": {"kind": "html", "html": "<script>alert(1)</script>"}
+            }
+        });
+        let rendered =
+            render_snapshot_view(&hostile, 120, 36, "loom", "ayu-slate", &view).as_text();
+        assert!(rendered.contains("Custom pane unavailable"), "{rendered}");
+        assert!(!rendered.contains("alert(1)"), "{rendered}");
+    }
+    #[test]
+    fn plugin_security_labels_show_trust_isolation_and_capabilities() {
+        let snapshot = json!({
+            "plugin_projections": {
+                "plugins": [
+                    {
+                        "name": "signed",
+                        "trust_label": "signed:acme",
+                        "signature": "verified",
+                        "isolation": "sandbox:landlock",
+                        "declared_capabilities": ["tool:register", "interceptor:register"]
+                    },
+                    {
+                        "name": "loose",
+                        "trust_label": "unsigned",
+                        "signature": "unsigned",
+                        "isolation": "unsandboxed",
+                        "isolation_warning": "runs UNSANDBOXED"
+                    }
+                ]
+            }
+        });
+        let labels = plugin_security_labels(&snapshot);
+        assert_eq!(labels.len(), 2);
+        assert!(labels[0].contains("trust signed:acme"), "{labels:?}");
+        assert!(
+            labels[0].contains("isolation sandbox:landlock"),
+            "{labels:?}"
+        );
+        assert!(labels[0].contains("tool:register"), "{labels:?}");
+        assert!(labels[1].contains("unsigned"), "{labels:?}");
+        assert!(labels[1].contains("runs UNSANDBOXED"), "{labels:?}");
+        assert!(plugin_footer_label(&snapshot, "signed").contains("signed:acme"));
     }
 }

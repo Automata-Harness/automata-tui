@@ -82,11 +82,16 @@ assert(
 await post({ type: 'set_style', style: 'loom' });
 
 await post({ type: 'new_session' });
-text = frame('tui-interaction-new-session.txt');
+const created = await state();
+const createdTabs = created.open_sessions || [];
 assert(
-  text.includes('New session') && (text.includes('● Idle') || text.includes('No messages')),
-  'new session frame',
+  createdTabs.length === 6 &&
+    createdTabs[createdTabs.length - 1].active &&
+    createdTabs[createdTabs.length - 1].id === created.session.id,
+  'new session must append an active tab on the right',
 );
+text = frame('tui-interaction-new-session.txt');
+assert(text.includes('● Idle') && text.includes('automata'), 'new session frame');
 
 await post({ type: 'reset', scenario: 'empty' });
 await post({ type: 'submit', text: 'Compute a cell now' });

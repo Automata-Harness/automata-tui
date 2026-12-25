@@ -1183,7 +1183,7 @@ pub(crate) fn debug_raw_pretty(snapshot: &Value) -> String {
 pub fn tab_footer_hint(tab: Tab) -> &'static str {
     match tab {
         Tab::Conversation => "F1 help   Ctrl-P commands   Enter send",
-        Tab::Repl => "↑↓ cell   o output   r rerun   t raw   wheel scroll   Alt-1..7 tabs",
+        Tab::Repl => "↑↓ terminal/cell   o output   r rerun   f fork   t raw   Alt-1..7 tabs",
         Tab::Context => {
             "↑↓ round   wheel/PgUp/PgDn scroll   Ctrl/Shift-wheel round   Alt-1..7 tabs"
         }

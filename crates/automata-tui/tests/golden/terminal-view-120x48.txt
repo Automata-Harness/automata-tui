@@ -1,0 +1,48 @@
+ ◆ automata / harness                                                                                       ● Complete
+ Conversation REPL Context Instructions Symbols Subagents Debug raw               Alt-1..7 switch tab  Ctrl-P commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Terminal workspace     + new
+                            │ Terminals
+ workspace                  │ Continuous terminal transcript per terminal; run boundaries are protocol metadata.
+ ⑂ main                     │ ─────────────────────────────────────────────────────────────────────────────────────────
+                            │ TERMINALS ▸ [main] idle 2 unread · [worker] running · [build] exited · [retired]
+ Subagents (0)              │ terminated
+  none running              │ [main] primary python · idle · 2 unread
+                            │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff,
+                            │ automata.knowledge.refresh
+                            │   ── run main-run-1 ──
+                            │   > print('main ready')
+                            │   > 21 * 2
+                            │   main ready
+                            │   42
+                            │   diff note.py · Edited note.py
+                            │   --- a/note.py
+                            │   +++ b/note.py
+                            │   @@ -1 +1 @@
+                            │   -old
+                            │   +new
+                            │   table · "file" │ "result"
+                            │   "note.py" │ "ok"
+                            │   **Edited** note.py safely
+                            │   run finished · ok
+                            │   [mystery_event] unknown event fallback
+                            │
+                            │ [worker] worker build · running
+                            │ REPL-Tools: automata.terminal.run, automata.knowledge.search
+                            │   ── run worker-run-1 ──
+                            │   > print('live line')
+                            │   live line
+                            │
+                            │ [build] build program · exited
+                            │ REPL-Tools: automata.terminal.start, automata.terminal.status
+                            │   built
+                            │
+                            │ [retired] retired terminal · terminated
+                            │ REPL-Tools: automata.terminal.run, automata.todo.block_item
+                            │   [terminal terminated]
+ Context                 1% │
+ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │ REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live
+ 10 / 1,000 tokens          │ re-execution can diverge
+ Rust web backend           │ main-run-1 · main · ok · generation snapshot-rev-2 · 6 events
+                            │                                                                 terminal 1/4 · line 1/55
+                            │  ↑↓ terminal/cell   o output   r rerun   f fork   t raw   Alt-1.. /tmp/opencode/workspace
