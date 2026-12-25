@@ -3171,7 +3171,7 @@ def _():
 
                 # Style cycling now reaches every plugin skin without invalid_style.
                 seen = {snapshot().get("style")}
-                for _ in range(17):
+                for _ in range(20):
                     previous = snapshot().get("style")
                     client.keys(sid, keys=["alt+s"])
                     changed = wait_state(
@@ -3180,7 +3180,7 @@ def _():
                     )
                     seen.add(changed.get("style"))
                 assert_true(
-                    len(seen) >= 14, f"style cycles reached only {sorted(seen)}"
+                    len(seen) >= 17, f"style cycles reached only {sorted(seen)}"
                 )
                 assert_clean()
 
