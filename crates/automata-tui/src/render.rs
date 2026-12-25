@@ -1449,6 +1449,32 @@ fn palette_items_with_transparency(
             }
         }
     }
+    if let Some(memory) = snapshot.get("memory") {
+        let enabled = memory
+            .get("policy")
+            .and_then(|policy| policy.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        items.push(PaletteItem {
+            id: String::from("memory_toggle"),
+            label: String::from(if enabled {
+                "Memory: disable persistent memory"
+            } else {
+                "Memory: enable persistent memory"
+            }),
+        });
+        items.push(PaletteItem {
+            id: String::from("memory_clear"),
+            label: String::from("Memory: clear workspace memories"),
+        });
+    }
+    if let Some(search) = snapshot.get("session_search") {
+        let documents = search.get("documents").and_then(Value::as_u64).unwrap_or(0);
+        items.push(PaletteItem {
+            id: String::from("session_search_rebuild"),
+            label: format!("Search: rebuild session index ({documents} documents)"),
+        });
+    }
     if let Some(data) = snapshot.get("notifications") {
         let enabled = data
             .get("enabled")

@@ -5613,6 +5613,42 @@ fn execute_palette(
         }
         return;
     }
+    if id == "memory_toggle" {
+        let enabled = snapshot
+            .get("memory")
+            .and_then(|memory| memory.get("policy"))
+            .and_then(|policy| policy.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if report_action(
+            client,
+            json!({"type": "memory_configure", "enabled": !enabled}),
+            view,
+        ) {
+            view.notice = Some(String::from(if enabled {
+                "Persistent memory disabled"
+            } else {
+                "Persistent memory enabled"
+            }));
+        }
+        return;
+    }
+    if id == "memory_clear" {
+        if report_action(
+            client,
+            json!({"type": "memory_clear", "scope": "workspace"}),
+            view,
+        ) {
+            view.notice = Some(String::from("Workspace memories cleared"));
+        }
+        return;
+    }
+    if id == "session_search_rebuild" {
+        if report_action(client, json!({"type": "session_search_rebuild"}), view) {
+            view.notice = Some(String::from("Session search index rebuilt"));
+        }
+        return;
+    }
     for (prefix, action_type, verb) in [
         (
             "plugin_registry_preview:",
