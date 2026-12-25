@@ -108,6 +108,7 @@ pub fn style_theme(style: &str) -> &str {
         "folio" => "paper",
         "signal" => "signal",
         "loom" => "ayu-dark",
+        "nocturne" => "rose-pine",
         "ansi-dark" | "terminal-native" => "monochrome",
         other => other,
     }

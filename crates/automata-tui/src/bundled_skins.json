@@ -393,7 +393,32 @@
       "code_style": "ruled",
       "line_numbers": false,
       "upper_labels": true
-    }
+    },
+    {
+      "name": "nocturne",
+      "label": "Nocturne",
+      "description": "Plum dusk reading room: centered column, soft pills and quiet rules",
+      "sidebar": false,
+      "sidebar_width": 28,
+      "sidebar_min_width": 100,
+      "footer_hints": false,
+      "navigation": "top-tabs",
+      "inspector": false,
+      "inspector_width": 34,
+      "content_width": 108,
+      "header": "bar",
+      "tabs": "pills",
+      "divider": "hairline",
+      "sidebar_style": "none",
+      "composer": "rule",
+      "footer": "plain",
+      "density": "spacious",
+      "glyph_set": "minimal",
+      "bubble": "left",
+      "code_style": "bare",
+      "line_numbers": false,
+      "upper_labels": false
+      }
   ],
   "themes": [
     {
