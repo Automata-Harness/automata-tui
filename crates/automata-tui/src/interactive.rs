@@ -1650,6 +1650,55 @@ fn handle_modal_key(
             }
             _ => {}
         },
+        "session_search" => match key.code {
+            KeyCode::Enter => {
+                let query = view.session_search_query.trim().to_owned();
+                if !query.is_empty() {
+                    match client.action(&json!({"type": "session_search", "query": query})) {
+                        Ok(value) => {
+                            view.session_search_hits = value
+                                .get("session_search_hits")
+                                .and_then(Value::as_array)
+                                .map(|items| {
+                                    items
+                                        .iter()
+                                        .map(|hit| {
+                                            format!(
+                                                "{} [{}] {}",
+                                                hit.get("source_link")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or(""),
+                                                hit.get("kind")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or(""),
+                                                hit.get("snippet")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("")
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            view.error = None;
+                        }
+                        Err(error) => view.error = Some(error.to_string()),
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                view.session_search_query.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                view.session_search_query.clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                view.session_search_query.push(ch);
+            }
+            _ => {}
+        },
         "search" => match key.code {
             KeyCode::Enter => {
                 let query = view.search_query.trim().to_owned();
@@ -5641,6 +5690,12 @@ fn execute_palette(
         ) {
             view.notice = Some(String::from("Workspace memories cleared"));
         }
+        return;
+    }
+    if id == "session_search_open" {
+        view.modal = Some(String::from("session_search"));
+        view.session_search_query.clear();
+        view.session_search_hits.clear();
         return;
     }
     if id == "session_search_rebuild" {

@@ -419,6 +419,10 @@ pub struct ViewState {
     pub search_selected: usize,
     /// Search input while the search modal is open.
     pub search_query: String,
+    /// Session search query while the session-search modal is open.
+    pub session_search_query: String,
+    /// Formatted session search hits from the last query.
+    pub session_search_hits: Vec<String>,
     /// Rename input while the rename modal is open.
     pub rename_draft: String,
     /// Dismissible error banner.
@@ -576,6 +580,8 @@ impl Default for ViewState {
             search: None,
             search_selected: 0,
             search_query: String::new(),
+            session_search_query: String::new(),
+            session_search_hits: Vec::new(),
             rename_draft: String::new(),
             error: None,
             kernel_popup: None,
@@ -1470,6 +1476,10 @@ fn palette_items_with_transparency(
     }
     if let Some(search) = snapshot.get("session_search") {
         let documents = search.get("documents").and_then(Value::as_u64).unwrap_or(0);
+        items.push(PaletteItem {
+            id: String::from("session_search_open"),
+            label: String::from("Search: search past session history"),
+        });
         items.push(PaletteItem {
             id: String::from("session_search_rebuild"),
             label: format!("Search: rebuild session index ({documents} documents)"),
@@ -7466,6 +7476,18 @@ fn draw_modal(
                 ));
             }
             ("Permission", lines, "Esc close")
+        }
+        "session_search" => {
+            let mut lines = vec![format!("› {}▏", view.session_search_query)];
+            lines.push(String::from("Enter search   Esc close"));
+            if view.session_search_hits.is_empty() {
+                lines.push(String::from("No session search results yet."));
+            } else {
+                for hit in &view.session_search_hits {
+                    lines.push(hit.clone());
+                }
+            }
+            ("Search sessions", lines, "Esc close")
         }
         "search" => (
             "Search transcript",
