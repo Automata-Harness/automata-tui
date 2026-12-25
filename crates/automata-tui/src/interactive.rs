@@ -1042,7 +1042,7 @@ fn handle_key(
         return;
     }
     if keymap.style_cycle.matches(key.code, key.modifiers) {
-        cycle_style(client, style, theme, catalogs, view);
+        cycle_style(client, snapshot, style, theme, catalogs, view);
         return;
     }
     if keymap.theme_picker.matches(key.code, key.modifiers) {
@@ -1351,12 +1351,8 @@ fn handle_tab_key(
             if terminal_len > 0 {
                 let wrap_w = area.w.saturating_sub(4).max(16);
                 match key.code {
-                    KeyCode::Up
-                    | KeyCode::Left
-                    | KeyCode::Char('[')
-                        if plain
-                            || key.code == KeyCode::Up
-                            || key.code == KeyCode::Left =>
+                    KeyCode::Up | KeyCode::Left | KeyCode::Char('[')
+                        if plain || key.code == KeyCode::Up || key.code == KeyCode::Left =>
                     {
                         move_selection(&mut view.repl_selected, terminal_len, -1);
                         view.scroll = crate::render::terminal_focus_line(
@@ -1366,12 +1362,8 @@ fn handle_tab_key(
                             view.repl_selected,
                         );
                     }
-                    KeyCode::Down
-                    | KeyCode::Right
-                    | KeyCode::Char(']')
-                        if plain
-                            || key.code == KeyCode::Down
-                            || key.code == KeyCode::Right =>
+                    KeyCode::Down | KeyCode::Right | KeyCode::Char(']')
+                        if plain || key.code == KeyCode::Down || key.code == KeyCode::Right =>
                     {
                         move_selection(&mut view.repl_selected, terminal_len, 1);
                         view.scroll = crate::render::terminal_focus_line(
@@ -1397,8 +1389,7 @@ fn handle_tab_key(
                     }
                     KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(page),
                     KeyCode::PageDown => {
-                        let limit =
-                            crate::view_blocks::scroll_limit(snapshot, theme, view, area);
+                        let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
                         view.scroll = view.scroll.saturating_add(page).min(limit);
                     }
                     KeyCode::Char('f') if plain => {
@@ -2594,10 +2585,7 @@ fn handle_click(
                 return;
             }
             other if other.starts_with("repl:terminal:") => {
-                if let Ok(index) = other
-                    .trim_start_matches("repl:terminal:")
-                    .parse::<usize>()
-                {
+                if let Ok(index) = other.trim_start_matches("repl:terminal:").parse::<usize>() {
                     let count = snapshot
                         .get("terminals")
                         .and_then(Value::as_array)
@@ -4636,15 +4624,32 @@ fn toggle_all_context_shows(snapshot: &Value, view: &mut ViewState) {
 
 fn cycle_style(
     client: &BackendClient,
+    snapshot: &Value,
     style: &mut String,
-    theme: &str,
+    theme: &mut String,
     catalogs: &UiCatalogs,
     view: &mut ViewState,
 ) {
     let next = catalogs.styles.next(style);
     *style = next.clone();
     view.style_spec = catalogs.resolve_style(&next);
+    if let Some(paired) = crate::render::paired_style_theme(&next) {
+        *theme = paired.to_owned();
+        if let Ok(resolved) = catalogs.themes.get(paired) {
+            view.theme_override = Some(resolved.clone());
+        }
+    }
     let _ = report_action(client, json!({"type": "set_style", "style": next}), view);
+    if snapshot.get("plugin_control").is_some() {
+        let _ = report_action(
+            client,
+            json!({
+                "type": "plugin_control",
+                "action": {"type": "apply", "style": next, "theme": theme}
+            }),
+            view,
+        );
+    }
     persist_preferences(catalogs, style, theme, view);
 }
 
@@ -6191,7 +6196,7 @@ fn execute_palette(
         }
         "next_session" => switch_session(client, snapshot, 1, view),
         "prev_session" => switch_session(client, snapshot, -1, view),
-        "style_cycle" => cycle_style(client, style, theme, catalogs, view),
+        "style_cycle" => cycle_style(client, snapshot, style, theme, catalogs, view),
         "sessions_menu" => {
             view.modal = Some(String::from("sessions"));
             view.sessions_query.clear();

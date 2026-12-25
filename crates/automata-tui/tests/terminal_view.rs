@@ -123,12 +123,18 @@ fn terminal_view_golden_and_states() {
     worker_view.repl_selected = 1;
     let worker_text =
         render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &worker_view).as_text();
-    assert!(worker_text.contains("[worker] worker build"), "{worker_text}");
+    assert!(
+        worker_text.contains("[worker] worker build"),
+        "{worker_text}"
+    );
     assert!(
         worker_text.contains("REPL-Tools: automata.terminal.run, automata.knowledge.search"),
         "{worker_text}"
     );
-    assert!(!worker_text.contains("[main] primary python"), "{worker_text}");
+    assert!(
+        !worker_text.contains("[main] primary python"),
+        "{worker_text}"
+    );
     let mut retired_view = view(Tab::Repl);
     retired_view.repl_selected = 3;
     let retired_text =

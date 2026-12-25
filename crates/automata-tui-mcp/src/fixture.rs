@@ -1087,7 +1087,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
             }
             let effects: Vec<Value> = match id {
                 "ui-panels.cycle-theme" => {
-                    const THEMES: [&str; 14] = [
+                    const THEMES: [&str; 17] = [
                         "ayu-slate",
                         "paper-editorial",
                         "phosphor-lab",
@@ -1102,6 +1102,9 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                         "rose-dusk",
                         "verdant-field",
                         "base16-tomorrow",
+                        "catppuccin-latte",
+                        "ember",
+                        "rose-pine",
                     ];
                     let current = state
                         .get("theme")
@@ -1119,7 +1122,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 }
                 "ui-panels.status" => vec![json!({
                     "type": "notify",
-                    "text": "Go ui-panels plugin active: 14 skins, theme ".to_owned()
+                    "text": "Go ui-panels plugin active: 17 skins, theme ".to_owned()
                         + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
                 })],
                 "ui-panels.open-pane" => vec![json!({"type": "open_pane", "pane": "ui-panels"})],
@@ -1217,7 +1220,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
             let effects: Vec<Value> = match id {
                 "ui-panels.status" => vec![json!({
                     "type": "notify",
-                    "text": "Go ui-panels command active: 14 skins, theme ".to_owned()
+                    "text": "Go ui-panels command active: 17 skins, theme ".to_owned()
                         + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
                 })],
                 other => return Err(format!("unknown plugin command `{other}`")),
@@ -1239,7 +1242,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
         }
         "set_style" => {
             let style = action.get("style").and_then(Value::as_str).unwrap_or("");
-            const STYLES: [&str; 17] = [
+            const STYLES: [&str; 20] = [
                 "loom",
                 "folio",
                 "signal",
@@ -1257,6 +1260,9 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 "rose-dusk",
                 "verdant-field",
                 "base16-tomorrow",
+                "atrium",
+                "foundry",
+                "nocturne",
             ];
             if !STYLES.contains(&style) {
                 return Err(String::from("unknown style"));
@@ -1269,6 +1275,9 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                         "folio" => "paper",
                         "signal" => "signal",
                         "loom" => "ayu-dark",
+                        "atrium" => "catppuccin-latte",
+                        "foundry" => "ember",
+                        "nocturne" => "rose-pine",
                         other => other,
                     }),
                 );
@@ -2327,7 +2336,7 @@ fn showcase() -> Value {
         {"id": "implementer", "label": "Build", "description": "Implement changes with full tools"}
     ]);
     // The fixture projects the Go-generated bundled design system so every
-    // fixture session exercises the same 14 skins as plugin control v2.
+    // fixture session exercises the same 17 skins as plugin control v2.
     state["plugin_control"] =
         serde_json::from_str(include_str!("../../automata-tui/src/bundled_skins.json"))
             .unwrap_or(Value::Null);

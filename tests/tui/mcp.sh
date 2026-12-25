@@ -93,19 +93,19 @@ assert len(pngs) >= coverage['paths_total'], f'expected explorer screenshots, fo
 styles = ('ayu-slate', 'paper-editorial', 'phosphor-lab', 'orchid-blueprint',
           'nord-fjord', 'gruvbox-cabin', 'solarized-daylight', 'tokyo-signal',
           'mono-press', 'ember-atelier', 'cobalt-ledger', 'rose-dusk',
-          'verdant-field', 'base16-tomorrow')
+          'verdant-field', 'base16-tomorrow', 'atrium', 'foundry', 'nocturne')
 views = ('conversation', 'repl', 'context', 'instructions', 'symbols', 'subagents', 'debug')
 styles_dir = artifact / 'styles'
 for style in styles:
     for view in views:
         assert (styles_dir / f'style-{style}-{view}.png').is_file(), (style, view)
         assert (styles_dir / f'style-{style}-{view}.ansi').is_file(), (style, view)
-assert len(list(styles_dir.glob('style-*.png'))) == 98
+assert len(list(styles_dir.glob('style-*.png'))) == 119
 for style in styles:
     assert (styles_dir / f'narrow-{style}-80x24.png').is_file(), style
 assert (styles_dir / 'no-color-paper-editorial.png').is_file()
 assert '38;2;' not in (styles_dir / 'no-color-paper-editorial.ansi').read_text()
 print(f"tui mcp gate: {coverage['paths_passed']}/{coverage['paths_total']} paths, "
       f"{coverage['transitions_total']} transitions, {len(pngs)} explorer screenshots, "
-      f"98 style-matrix screenshots, {len(faults['caught'])} faults caught, {fuzz['seeds']} fuzz seeds")
+      f"119 style-matrix screenshots, {len(faults['caught'])} faults caught, {fuzz['seeds']} fuzz seeds")
 PY

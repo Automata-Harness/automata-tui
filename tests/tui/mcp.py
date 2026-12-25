@@ -627,6 +627,8 @@ def _():
                 "solarized-daylight",
                 "mono-press",
                 "ember-atelier",
+                "foundry",
+                "nocturne",
             }
             for expected in [
                 "paper-editorial",
@@ -642,6 +644,9 @@ def _():
                 "rose-dusk",
                 "verdant-field",
                 "base16-tomorrow",
+                "atrium",
+                "foundry",
+                "nocturne",
                 "loom",
                 "folio",
                 "signal",
@@ -1228,6 +1233,15 @@ STYLE_MATRIX = [
         "129;162;190",
         "29;31;33",
     ),
+    (
+        "atrium",
+        "catppuccin-latte",
+        "automata / harness",
+        "30;102;245",
+        "239;241;245",
+    ),
+    ("foundry", "ember", "automata / harness", "255;157;92", "23;17;14"),
+    ("nocturne", "rose-pine", "automata / harness", "196;167;231", "25;23;36"),
 ]
 
 VIEW_MATRIX = [
@@ -1245,7 +1259,7 @@ VIEW_MATRIX = [
 ]
 
 
-@test("fourteen skins, Ayu Slate default and seven-view screenshot matrix")
+@test("seventeen skins, Ayu Slate default and seven-view screenshot matrix")
 def _():
     styles_dir = ARTIFACTS / "styles"
     if styles_dir.exists():
@@ -1287,6 +1301,8 @@ def _():
                     "mono-press",
                     "ember-atelier",
                     "orchid-blueprint",
+                    "foundry",
+                    "nocturne",
                 ):
                     assert_absent(text, "Subagents (")
                 else:
@@ -1430,8 +1446,8 @@ def _():
 
         matrix = sorted(path.name for path in styles_dir.glob("style-*.png"))
         assert_true(
-            len(matrix) == 14 * 7,
-            f"expected 14 skins x 7 views screenshots, got {len(matrix)}",
+            len(matrix) == 17 * 7,
+            f"expected 17 skins x 7 views screenshots, got {len(matrix)}",
         )
 
 

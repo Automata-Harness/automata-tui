@@ -5095,12 +5095,7 @@ pub fn show_context_entries(snapshot: &Value) -> Vec<(String, String)> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn show_line(
-    flow: &mut Vec<FlowLine>,
-    line: impl Into<String>,
-    style: Style,
-    bg: Option<Style>,
-) {
+fn show_line(flow: &mut Vec<FlowLine>, line: impl Into<String>, style: Style, bg: Option<Style>) {
     flow.push(FlowLine::styled(line, style, bg, FlowAlign::Left));
 }
 
@@ -5159,12 +5154,7 @@ fn push_show_log(
             } else {
                 format!("  {} \u{2502} ", " ".repeat(width))
             };
-            show_spans_line(
-                flow,
-                vec![(prefix, muted), (wrapped_line, base)],
-                base,
-                bg,
-            );
+            show_spans_line(flow, vec![(prefix, muted), (wrapped_line, base)], base, bg);
         }
     }
 }
@@ -5381,9 +5371,7 @@ fn push_show_table(
         widths[index] -= 1;
     }
     let mut visible = columns;
-    while visible > 1
-        && widths[..visible].iter().sum::<usize>() + sep_w * (visible - 1) > avail
-    {
+    while visible > 1 && widths[..visible].iter().sum::<usize>() + sep_w * (visible - 1) > avail {
         visible -= 1;
     }
     let right_aligned: Vec<bool> = (0..visible)
@@ -5476,11 +5464,7 @@ fn push_show_tree_node(
     let node = &nodes[index];
     let mut guide = String::from("  ");
     for ancestor_last in ancestors.iter() {
-        guide.push_str(if *ancestor_last {
-            "   "
-        } else {
-            "\u{2502}  "
-        });
+        guide.push_str(if *ancestor_last { "   " } else { "\u{2502}  " });
     }
     guide.push_str(if last {
         "\u{2514}\u{2500} "
@@ -5664,17 +5648,16 @@ fn push_show_block(
                 push_show_plain(flow, source, wrap_w, accent, surface);
             }
             "log" => {
-                let lines: Vec<String> = if let Some(items) =
-                    value.get("lines").and_then(Value::as_array)
-                {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                } else {
-                    fallback.lines().map(str::to_owned).collect()
-                };
+                let lines: Vec<String> =
+                    if let Some(items) = value.get("lines").and_then(Value::as_array) {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    } else {
+                        fallback.lines().map(str::to_owned).collect()
+                    };
                 show_packet_line(
                     flow,
                     &format!("show \u{00b7} log  {} lines", lines.len()),
@@ -5716,9 +5699,7 @@ fn push_show_block(
                 let start = flow.len();
                 let (columns, rows) =
                     push_show_table(flow, value, wrap_w, base, muted, accent, surface);
-                let header = format!(
-                    "show \u{00b7} table  {columns} cols \u{00b7} {rows} rows"
-                );
+                let header = format!("show \u{00b7} table  {columns} cols \u{00b7} {rows} rows");
                 flow.insert(
                     start,
                     FlowLine::styled(header, header_style, surface, FlowAlign::Left),
@@ -5726,9 +5707,8 @@ fn push_show_block(
             }
             "tree" => {
                 let start = flow.len();
-                let (root, count) = push_show_tree(
-                    flow, value, wrap_w, theme, base, muted, accent, surface,
-                );
+                let (root, count) =
+                    push_show_tree(flow, value, wrap_w, theme, base, muted, accent, surface);
                 let header = if root.is_empty() {
                     format!("show \u{00b7} tree  {count} nodes")
                 } else {
@@ -6361,12 +6341,7 @@ pub(crate) fn terminal_view_lines_selected(
         None => terminals,
     };
     if selected_terminal.is_none() {
-        lines.extend(terminal_switcher_lines(
-            &terminals,
-            theme,
-            width,
-            None,
-        ));
+        lines.extend(terminal_switcher_lines(&terminals, theme, width, None));
     }
     for terminal in &terminals {
         let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
@@ -6634,9 +6609,7 @@ fn conversation_document(
             let terminals = terminal_list(snapshot);
             let running = terminals
                 .iter()
-                .filter(|terminal| {
-                    terminal.get("state").and_then(Value::as_str) == Some("running")
-                })
+                .filter(|terminal| terminal.get("state").and_then(Value::as_str) == Some("running"))
                 .count();
             let unread: u64 = terminals
                 .iter()
