@@ -154,3 +154,154 @@ fn observer_has_no_input_affordance_and_repl_tab_uses_terminal_view() {
         "{repl_text}"
     );
 }
+
+#[test]
+fn terminal_rework_switcher_replay_resize_themes_and_observer() {
+    let owner = snapshot(false);
+    for (width, height, style, theme) in [
+        (120, 48, "ayu-slate", "ayu-slate"),
+        (120, 48, "loom", "ayu-light"),
+        (80, 24, "loom", "ayu-dark"),
+        (60, 16, "loom", "tokyo-night"),
+    ] {
+        let mut view_state = view(Tab::Repl);
+        view_state.theme_override = Some(
+            automata_tui::custom::UiCatalogs::bundled()
+                .themes
+                .get(theme)
+                .expect("theme")
+                .clone(),
+        );
+        let first =
+            render_snapshot_view(&owner, width, height, style, theme, &view_state).as_text();
+        let second =
+            render_snapshot_view(&owner, width, height, style, theme, &view_state).as_text();
+        assert_eq!(first, second, "deterministic {width}x{height} {theme}");
+        assert!(first.contains("TERMINALS"), "switcher missing:\n{first}");
+        assert!(first.contains("[main]"), "main terminal missing:\n{first}");
+        if width >= 120 && height >= 48 {
+            assert!(
+                first.contains("REPLAY & JOURNAL"),
+                "replay browser missing:\n{first}"
+            );
+            assert!(
+                first.contains("main-run-1"),
+                "journal run missing:\n{first}"
+            );
+            assert!(first.contains("generation"), "generation missing:\n{first}");
+            assert!(
+                first.contains("re-execution can diverge"),
+                "divergence note missing:\n{first}"
+            );
+        }
+        if width >= 120 && height >= 48 {
+            assert!(
+                first.contains("diff note.py"),
+                "semantic diff missing:\n{first}"
+            );
+        }
+        assert!(!first.contains('\u{1b}'), "ANSI leaked into plain frame");
+        for row in first.lines() {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(row) <= width,
+                "row overflow at {width}x{height}: {row}"
+            );
+        }
+    }
+    let mut observer_view = view(Tab::Repl);
+    let observer = snapshot(true);
+    let (buffer, hitmap) =
+        render_snapshot_view_frame(&observer, 120, 48, "ayu-slate", "ayu-slate", &observer_view);
+    let text = buffer.as_text();
+    assert!(text.contains("OBSERVER · READ-ONLY"), "{text}");
+    assert!(text.contains("fork disabled"), "{text}");
+    assert!(text.contains("REPLAY & JOURNAL"), "{text}");
+    assert!(!text.contains("fork branches session"), "{text}");
+    assert!(
+        hitmap
+            .regions()
+            .iter()
+            .all(|region| !region.id.starts_with("composer.")),
+        "observer has no composer/input regions"
+    );
+    observer_view.tab = Tab::Conversation;
+    let conversation =
+        render_snapshot_view(&observer, 120, 48, "ayu-slate", "ayu-slate", &observer_view);
+    assert!(conversation.as_text().contains("OBSERVER"));
+    let small = render_snapshot(&owner, 40, 10, "loom").as_text();
+    assert!(small.contains("terminal too small"), "{small}");
+    assert!(small.contains("60x16"), "{small}");
+}
+
+#[test]
+fn terminal_view_bounds_events_and_plugin_region_overlay() {
+    let mut events = Vec::new();
+    for index in 0..600u64 {
+        events.push(json!({
+            "seq": index + 1,
+            "cursor": format!("c0:{}", index + 1),
+            "run_id": format!("run-{}", index / 3),
+            "kind": if index % 3 == 0 { "run_started" } else { "output_delta" },
+            "payload": {"run_id": format!("run-{}", index / 3), "text": "x", "state": "ok"}
+        }));
+    }
+    let bounded = json!({
+        "epoch": 1,
+        "revision": 1,
+        "style": "loom",
+        "theme": "ayu-dark",
+        "session": {"id": "chat", "title": "Bounded"},
+        "terminals": [{
+            "id": "main", "purpose": "bounded", "state": "idle", "unread": 0,
+            "events": events
+        }]
+    });
+    let mut view_state = view(Tab::Repl);
+    view_state.theme_override = Some(
+        automata_tui::custom::UiCatalogs::bundled()
+            .themes
+            .get("ayu-dark")
+            .expect("ayu-dark")
+            .clone(),
+    );
+    let bounded_text =
+        render_snapshot_view(&bounded, 120, 48, "loom", "ayu-dark", &view_state).as_text();
+    assert!(
+        bounded_text.contains("earlier event(s) omitted"),
+        "bounded rendering notice missing:\n{bounded_text}"
+    );
+
+    let owner = snapshot(false);
+    let overlay = automata_ui::regions::overlay_from_nodes(&json!([{
+        "id": "transcript",
+        "kind": "text",
+        "title": "Overlay transcript",
+        "text": "T33 overlay text",
+        "hints": {"tui.token.bg": "surface", "tui.aria-label": "Transcript"}
+    }]))
+    .expect("valid region overlay");
+    let merged = automata_ui::regions::merge_overlay(&overlay).expect("merged overlay");
+    assert!(merged.replaced.contains(&String::from("transcript")));
+    view_state.region_overlay = Some(overlay);
+    let overlay_text =
+        render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &view_state).as_text();
+    assert!(
+        overlay_text.contains("T33 overlay text"),
+        "plugin region overlay missing:\n{overlay_text}"
+    );
+    let protected = automata_ui::regions::overlay_from_nodes(&json!([{
+        "id": "permission.prompt",
+        "kind": "modal",
+        "text": "claimed"
+    }]))
+    .expect_err("protected region overlay must fail closed");
+    assert_eq!(protected.code(), "document.protected_region");
+    let invalid = automata_ui::regions::overlay_from_nodes(&json!([{
+        "id": "transcript",
+        "kind": "text",
+        "text": "bad",
+        "hints": {"tui.token.bg": "#ff0000"}
+    }]))
+    .expect_err("raw colour token override must fail closed");
+    assert_eq!(invalid.code(), "document.invalid_field");
+}

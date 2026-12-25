@@ -3731,7 +3731,7 @@ fn render_inspector(
         let tab = view.tab;
         let summary = match tab {
             Tab::Conversation => "Live transcript · 1 turn · 6 cells · 1 subagent",
-            Tab::Repl => "REPL cells · stdout, results and traceback",
+            Tab::Repl => "Terminals / REPL cells · stdout, results and traceback",
             Tab::Context => "Captured messages sent to the model",
             Tab::Instructions => "Injected prompt fragments and precedence",
             Tab::Symbols => "Annotated definitions replayed with the session",
@@ -5418,12 +5418,11 @@ fn terminal_fallback(event: &Value) -> String {
     }
 }
 
-pub(crate) fn terminal_view_lines(
-    snapshot: &Value,
-    theme: &Theme,
-    width: usize,
-) -> Vec<(String, Style)> {
-    let terminals = snapshot
+const MAX_RENDERED_TERMINAL_EVENTS: usize = 512;
+const MAX_RENDERED_JOURNAL_EVENTS: usize = 24;
+
+fn terminal_list(snapshot: &Value) -> Vec<Value> {
+    snapshot
         .get("terminals")
         .and_then(Value::as_array)
         .or_else(|| {
@@ -5433,7 +5432,212 @@ pub(crate) fn terminal_view_lines(
                 .and_then(Value::as_array)
         })
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn terminal_switcher_lines(
+    terminals: &[Value],
+    theme: &Theme,
+    width: usize,
+    selected: Option<usize>,
+) -> Vec<(String, Style)> {
+    if terminals.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    for (index, terminal) in terminals.iter().enumerate() {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let marker = if selected == Some(index) { "▸ " } else { "" };
+        let mut part = format!("{marker}[{id}] {state}");
+        if unread > 0 {
+            part.push_str(&format!(" {unread} unread"));
+        }
+        parts.push(part);
+    }
+    let line = format!("TERMINALS  {}", parts.join("  ·  "));
+    let style = fg(theme, "accent").bold();
+    wrap(&line, width)
+        .into_iter()
+        .map(|line| (line, style))
+        .collect()
+}
+
+fn replay_journal_lines(
+    snapshot: &Value,
+    terminals: &[Value],
+    theme: &Theme,
+    width: usize,
+) -> Vec<(String, Style)> {
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let revision = snapshot
+        .get("revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut entries: Vec<(String, Vec<(String, Style)>)> = Vec::new();
+    for terminal in terminals {
+        let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let Some(events) = terminal.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut order: Vec<String> = Vec::new();
+        let mut grouped: std::collections::BTreeMap<String, Vec<&Value>> =
+            std::collections::BTreeMap::new();
+        for event in events {
+            if let Some(run_id) = event.get("run_id").and_then(Value::as_str) {
+                if !grouped.contains_key(run_id) {
+                    order.push(run_id.to_owned());
+                }
+                grouped.entry(run_id.to_owned()).or_default().push(event);
+            }
+        }
+        for run_id in order {
+            let Some(run_events) = grouped.get(&run_id) else {
+                continue;
+            };
+            let state = run_events
+                .iter()
+                .rev()
+                .find_map(|event| {
+                    (event.get("kind").and_then(Value::as_str) == Some("run_finished"))
+                        .then(|| {
+                            event
+                                .get("payload")
+                                .and_then(|payload| payload.get("run_state"))
+                                .and_then(Value::as_str)
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
+                    run_events.iter().find_map(|event| {
+                        (event.get("kind").and_then(Value::as_str) == Some("run_started"))
+                            .then(|| {
+                                event
+                                    .get("payload")
+                                    .and_then(|payload| payload.get("state"))
+                                    .and_then(Value::as_str)
+                            })
+                            .flatten()
+                    })
+                })
+                .unwrap_or("running");
+            let mut generations: Vec<String> = Vec::new();
+            for event in run_events {
+                let generation = event
+                    .get("payload")
+                    .and_then(|payload| payload.get("generation"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("snapshot-rev-{revision}"));
+                if !generations.contains(&generation) {
+                    generations.push(generation);
+                }
+            }
+            let changed = generations.len() > 1;
+            let mut lines = Vec::new();
+            let head = format!(
+                "  {run_id} · {terminal_id} · {state} · generation {}{} · {} events",
+                generations.join(", "),
+                if changed {
+                    " (changed generation components)"
+                } else {
+                    ""
+                },
+                run_events.len()
+            );
+            for line in wrap(&head, width) {
+                lines.push((line, fg(theme, "accent").bold()));
+            }
+            let omitted = run_events.len().saturating_sub(MAX_RENDERED_JOURNAL_EVENTS);
+            if omitted > 0 {
+                lines.push((
+                    format!("    {omitted} earlier event(s) omitted (bounded journal)"),
+                    fg(theme, "muted"),
+                ));
+            }
+            for event in &run_events[omitted..] {
+                let seq = event.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                let kind = event
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let cursor = event.get("cursor").and_then(Value::as_str).unwrap_or("c0");
+                let generation = event
+                    .get("payload")
+                    .and_then(|payload| payload.get("generation"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("snapshot");
+                let text = terminal_sanitize(&terminal_fallback(event), 512);
+                let line = format!("    {seq} {kind} {cursor} [{generation}] {text}");
+                for wrapped in wrap(&line, width) {
+                    lines.push((wrapped, fg(theme, "muted")));
+                }
+            }
+            entries.push((run_id, lines));
+        }
+    }
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let note = if observer {
+        "REPLAY & JOURNAL · READ-ONLY · recorded replay exact · fork disabled · live re-execution can diverge"
+    } else {
+        "REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live re-execution can diverge"
+    };
+    for line in wrap(note, width) {
+        out.push((line, fg(theme, "accent").bold()));
+    }
+    for (_, lines) in entries {
+        out.extend(lines);
+    }
+    out
+}
+
+pub(crate) fn terminal_focus_line(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+    selected: usize,
+) -> usize {
+    let terminals = terminal_list(snapshot);
+    let Some(terminal) = terminals.get(selected) else {
+        return 0;
+    };
+    let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+    let marker = format!("[{id}] ");
+    terminal_view_lines_selected(snapshot, theme, width, Some(selected))
+        .iter()
+        .position(|(line, _)| line.starts_with(&marker))
+        .unwrap_or(0)
+}
+
+pub(crate) fn terminal_view_lines(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+) -> Vec<(String, Style)> {
+    terminal_view_lines_selected(snapshot, theme, width, None)
+}
+
+pub(crate) fn terminal_view_lines_selected(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+    selected_terminal: Option<usize>,
+) -> Vec<(String, Style)> {
+    let terminals = terminal_list(snapshot);
     if terminals.is_empty() {
         return Vec::new();
     }
@@ -5461,6 +5665,12 @@ pub(crate) fn terminal_view_lines(
             warning.bold(),
         ));
     }
+    lines.extend(terminal_switcher_lines(
+        &terminals,
+        theme,
+        width,
+        selected_terminal,
+    ));
     for terminal in &terminals {
         let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
         let purpose = terminal
@@ -5492,7 +5702,24 @@ pub(crate) fn terminal_view_lines(
         };
         lines.push((header, state_style));
         if let Some(events) = terminal.get("events").and_then(Value::as_array) {
-            for event in events {
+            let start = if events.len() > MAX_RENDERED_TERMINAL_EVENTS {
+                let cutoff = events.len() - MAX_RENDERED_TERMINAL_EVENTS;
+                events[cutoff..]
+                    .iter()
+                    .position(|event| {
+                        event.get("kind").and_then(Value::as_str) == Some("run_started")
+                    })
+                    .map_or(cutoff, |offset| cutoff + offset)
+            } else {
+                0
+            };
+            if start > 0 {
+                lines.push((
+                    format!("  {start} earlier event(s) omitted; bounded transcript rendering"),
+                    muted,
+                ));
+            }
+            for event in &events[start..] {
                 let kind = event
                     .get("kind")
                     .and_then(Value::as_str)
@@ -5639,6 +5866,14 @@ pub(crate) fn terminal_view_lines(
             }
         }
         lines.push((String::new(), fg_style));
+    }
+    if selected_terminal.is_some() {
+        lines.extend(replay_journal_lines(
+            snapshot,
+            &terminals,
+            theme,
+            wrap_w.saturating_add(2),
+        ));
     }
     lines
 }

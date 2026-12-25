@@ -490,18 +490,22 @@ fn render_terminal_repl(
     } else {
         solid(theme, "bg", "text")
     };
-    let lines: Vec<BlockLine> = crate::render::terminal_view_lines(snapshot, theme, body.w)
-        .into_iter()
-        .map(|(text, style)| BlockLine::text(text, style, bg, 0))
-        .collect();
-    let max_scroll = draw_lines(buffer, &lines, body, view.scroll, bg);
-    let top = view.scroll.min(max_scroll);
     let terminal_count = snapshot
         .get("terminals")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
+    let selected = view.repl_selected.min(terminal_count.saturating_sub(1));
+    let lines: Vec<BlockLine> =
+        crate::render::terminal_view_lines_selected(snapshot, theme, body.w, Some(selected))
+            .into_iter()
+            .map(|(text, style)| BlockLine::text(text, style, bg, 0))
+            .collect();
+    let max_scroll = draw_lines(buffer, &lines, body, view.scroll, bg);
+    let top = view.scroll.min(max_scroll);
     let indicator = format!(
-        "{terminal_count} terminals · line {}/{} ",
+        "terminal {}/{} · line {}/{} ",
+        if terminal_count == 0 { 0 } else { selected + 1 },
+        terminal_count,
         if lines.is_empty() { 0 } else { top + 1 },
         lines.len()
     );

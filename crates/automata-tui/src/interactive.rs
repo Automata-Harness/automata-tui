@@ -1344,6 +1344,66 @@ fn handle_tab_key(
     match view.tab {
         Tab::Conversation => {}
         Tab::Repl => {
+            let terminal_len = snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if terminal_len > 0 {
+                let wrap_w = area.w.saturating_sub(4).max(16);
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {
+                        move_selection(&mut view.repl_selected, terminal_len, -1);
+                        view.scroll = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            view.repl_selected,
+                        );
+                    }
+                    KeyCode::Down | KeyCode::Char(']') if plain || key.code == KeyCode::Down => {
+                        move_selection(&mut view.repl_selected, terminal_len, 1);
+                        view.scroll = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            view.repl_selected,
+                        );
+                    }
+                    KeyCode::Home => {
+                        view.repl_selected = 0;
+                        view.scroll =
+                            crate::render::terminal_focus_line(snapshot, theme, wrap_w, 0);
+                    }
+                    KeyCode::End => {
+                        view.repl_selected = terminal_len.saturating_sub(1);
+                        view.scroll = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            view.repl_selected,
+                        );
+                    }
+                    KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(page),
+                    KeyCode::PageDown => {
+                        let limit = crate::render::terminal_focus_line(
+                            snapshot,
+                            theme,
+                            wrap_w,
+                            terminal_len.saturating_sub(1),
+                        )
+                        .saturating_add(80);
+                        view.scroll = view.scroll.saturating_add(page).min(limit);
+                    }
+                    KeyCode::Char('f') if plain => {
+                        open_rewind_modal(client, view, true, false);
+                    }
+                    KeyCode::Char('t') if plain => {
+                        view.repl_raw = !view.repl_raw;
+                    }
+                    _ => {}
+                }
+                return;
+            }
             let len = crate::views::repl_cells_len(snapshot);
             match key.code {
                 KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {

@@ -1,5 +1,5 @@
   AUTOMATA  // HARNESS │ sess_parser                                                                        ● COMPLETE
- 1 CONVERSATION  2 REPL 5  3 CONTEXT  4 INSTRUCTIONS  5 SYMBOLS  6 SUBAGENTS  7 DEBUG RAW    Alt-1..7 view  Ctrl-P cmd
+ 1 CONVERSATION  2 REPL 5  3 CONTEXT  4 INSTRUCTIONS 2  5 SYMBOLS 2  6 SUBAGENTS 2  7 DEBUG RAW
 ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
   Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
                             │ 069 │DECODER FLOW AFTER THE FIX
@@ -8,13 +8,13 @@
  automata                   │ 072 │Decoder flow after the fix
  branch: fix/streamed-cells │ 073 │
                             │ 074 │Fixed
- // Subagents (0)           │ 075 │Cells now commit only when the block assembler reports a closed, valid input. The
-  none running              │ 076 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
-                            │ 077 │commit_ready stays annotated for compaction. The full patch and test log are
- ▾ Plugin activity          │ 078 │attached.
-  Go ui-panels              │ 079 │diff patch.diff  +4 −2
-  Automata.pty              │ 080 │@@ -186,7 +186,8 @@ def feed(chunk):
-                            │ 081 │-     if guess_kind(entry):
+ // Subagents (2)           │ 075 │Cells now commit only when the block assembler reports a closed, valid input. The
+   · complete · deepseek-f… │ 076 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
+   · running · deepseek-fl… │ 077 │commit_ready stays annotated for compaction. The full patch and test log are
+                            │ 078 │attached.
+ ▾ Plugin activity          │ 079 │diff patch.diff  +4 −2
+  Go ui-panels              │ 080 │@@ -186,7 +186,8 @@ def feed(chunk):
+  Automata.pty              │ 081 │-     if guess_kind(entry):
                             │ 082 │-         commit(entry)
                             │ 083 │+     if block.closed and block.valid:
                             │ 084 │+         dispatch(entry)

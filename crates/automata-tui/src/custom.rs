@@ -404,7 +404,7 @@ impl UiCatalogs {
             control_styles: preset_style_names(),
             control_themes: preset_theme_names(),
             session_tabs: SessionTabsSpec::default(),
-            region_overlay: automata_ui::regions::default_document().ok(),
+            region_overlay: None,
             locked_styles: Vec::new(),
             locked_themes: Vec::new(),
             style_file: None,

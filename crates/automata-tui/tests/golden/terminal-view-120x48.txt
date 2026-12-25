@@ -2,12 +2,14 @@
  Conversation REPL Context Instructions Symbols Subagents Debug raw               Alt-1..7 switch tab  Ctrl-P commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Terminal workspace     + new
-                            │  [main] primary python · idle · 2 unread
- workspace                  │    ── run main-run-1 ──
- ⑂ main                     │    > print('main ready')
-                            │    > 21 * 2
- Subagents (0)              │    main ready
-  none running              │    42
+                            │  TERMINALS [main] idle 2 unread · [worker] running · [build] exited · [retired]
+ workspace                  │  terminated
+ ⑂ main                     │  [main] primary python · idle · 2 unread
+                            │    ── run main-run-1 ──
+ Subagents (0)              │    > print('main ready')
+  none running              │    > 21 * 2
+                            │    main ready
+                            │    42
                             │    diff note.py · Edited note.py
                             │    --- a/note.py
                             │    +++ b/note.py
@@ -34,8 +36,6 @@
                             │
                             │                          You
                             │                          Inspect the terminal transcript.
-                            │
-                            │
                             │
                             │
                             │
