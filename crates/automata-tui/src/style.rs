@@ -719,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_catalogue_has_fourteen_skins() {
+    fn generated_catalogue_has_all_bundled_skins() {
         let catalog = StyleCatalog::bundled();
         let names = catalog.names();
         for skin in [
@@ -737,6 +737,9 @@ mod tests {
             "rose-dusk",
             "verdant-field",
             "base16-tomorrow",
+            "atrium",
+            "foundry",
+            "nocturne",
         ] {
             assert!(names.contains(&skin), "missing skin {skin}");
             assert!(catalog.get(skin).is_some());

@@ -103,7 +103,21 @@ fn context_tokens_label(context: &Value) -> String {
     }
 }
 
+/// Paired palette theme for the reworked visual styles.
+#[must_use]
+pub fn paired_style_theme(style: &str) -> Option<&str> {
+    match style {
+        "atrium" => Some("catppuccin-latte"),
+        "foundry" => Some("ember"),
+        "nocturne" => Some("rose-pine"),
+        _ => None,
+    }
+}
+
 pub fn style_theme(style: &str) -> &str {
+    if let Some(theme) = paired_style_theme(style) {
+        return theme;
+    }
     match style {
         "folio" => "paper",
         "signal" => "signal",
@@ -1195,6 +1209,23 @@ fn palette_items_with_transparency(
             id: format!("tab:{}", tab.label().to_lowercase().replace(' ', "_")),
             label: format!("Go to tab: {}", tab.label()),
         });
+    }
+    if let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) {
+        for (index, terminal) in terminals.iter().enumerate() {
+            let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+            let state = terminal
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let purpose = terminal
+                .get("purpose")
+                .and_then(Value::as_str)
+                .unwrap_or("python terminal");
+            items.push(PaletteItem {
+                id: format!("terminal:{index}"),
+                label: format!("Terminal: {id} \u{00b7} {state} \u{00b7} {purpose}"),
+            });
+        }
     }
     if pending_permission(snapshot) {
         items.insert(
@@ -3308,6 +3339,96 @@ fn render_custom_pane_sidebar(
     y.saturating_add(1)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_sidebar_terminals(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    x: usize,
+    mut y: usize,
+    inner_w: usize,
+    bottom: usize,
+    regions: &mut HitMap,
+) -> usize {
+    let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) else {
+        return y;
+    };
+    if terminals.is_empty() || inner_w < 8 || y + 2 >= bottom {
+        return y;
+    }
+    let title = if spec.sidebar_style == SidebarStyle::Log {
+        "// Terminals"
+    } else {
+        "Terminals"
+    };
+    write(
+        buffer,
+        x,
+        y,
+        &format!("{title} ({})", terminals.len()),
+        inner_w,
+        fg(theme, "faint"),
+    );
+    y += 1;
+    let selected = view.repl_selected.min(terminals.len().saturating_sub(1));
+    let visible = terminals.len().min(bottom.saturating_sub(y).min(6));
+    for (index, terminal) in terminals.iter().take(visible).enumerate() {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let active = view.tab == Tab::Repl && index == selected;
+        if active {
+            fill(
+                buffer,
+                Rect::new(x.saturating_sub(1), y, inner_w.saturating_add(2), 1),
+                solid(theme, "selection", "text"),
+            );
+        }
+        let marker = if active { "\u{25b8}" } else { " " };
+        let mut label = format!("{marker} {id}  {state}");
+        if unread > 0 {
+            label.push_str(&format!("  {unread} unread"));
+        }
+        let style = if active {
+            fg(theme, "text").bold()
+        } else if state == "running" {
+            fg(theme, "warning")
+        } else {
+            fg(theme, "muted")
+        };
+        write(
+            buffer,
+            x,
+            y,
+            &clip_ellipsis(&label, inner_w),
+            inner_w,
+            style,
+        );
+        regions.push(
+            format!("repl:terminal:{index}"),
+            Rect::new(x.saturating_sub(1), y, inner_w.saturating_add(2), 1),
+        );
+        y += 1;
+    }
+    if terminals.len() > visible && y < bottom {
+        write(
+            buffer,
+            x,
+            y,
+            &format!("+{} more", terminals.len() - visible),
+            inner_w,
+            fg(theme, "faint"),
+        );
+        y += 1;
+    }
+    y.saturating_add(1)
+}
+
 fn render_sidebar(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -3365,6 +3486,20 @@ fn render_sidebar(
     );
     write(buffer, x, y, &branch, inner_w, muted);
     y += 2;
+    if y + 2 < height.saturating_sub(6) {
+        y = render_sidebar_terminals(
+            buffer,
+            snapshot,
+            theme,
+            view,
+            spec,
+            x,
+            y,
+            inner_w,
+            height.saturating_sub(6),
+            regions,
+        );
+    }
     y = render_custom_pane_sidebar(
         buffer,
         snapshot,
@@ -3571,6 +3706,7 @@ fn render_orchid_rail(
     content_y: usize,
     height: usize,
     show_context: bool,
+    regions: &mut HitMap,
 ) {
     let glyphs = spec.glyphs();
     if rail_w == 0 || height <= content_y {
@@ -3638,6 +3774,18 @@ fn render_orchid_rail(
     y += 1;
     rule(buffer, inner_x, y, inner_w, '─', fg(theme, "border"));
     y += 1;
+    y = render_sidebar_terminals(
+        buffer,
+        snapshot,
+        theme,
+        view,
+        spec,
+        inner_x,
+        y,
+        inner_w,
+        height.saturating_sub(10),
+        regions,
+    );
     // The inspector owns the context block when it is visible; the rail only
     // shows it in layouts without the inspector so the usage appears once.
     let ctx = snapshot.get("context").unwrap_or(&Value::Null);
@@ -4947,6 +5095,512 @@ pub fn show_context_entries(snapshot: &Value) -> Vec<(String, String)> {
 }
 
 #[allow(clippy::too_many_lines)]
+fn show_line(
+    flow: &mut Vec<FlowLine>,
+    line: impl Into<String>,
+    style: Style,
+    bg: Option<Style>,
+) {
+    flow.push(FlowLine::styled(line, style, bg, FlowAlign::Left));
+}
+
+fn show_spans_line(
+    flow: &mut Vec<FlowLine>,
+    spans: Vec<(String, Style)>,
+    base: Style,
+    bg: Option<Style>,
+) {
+    let text: String = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+    flow.push(FlowLine {
+        text,
+        style: base,
+        spans: Some(spans),
+        bg,
+        align: FlowAlign::Left,
+        source_range: None,
+        source_block: None,
+    });
+}
+
+fn show_packet_line(flow: &mut Vec<FlowLine>, line: &str, style: Style, bg: Option<Style>) {
+    show_line(flow, format!("  {line}"), style, bg);
+}
+
+fn push_show_plain(
+    flow: &mut Vec<FlowLine>,
+    source: &str,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+) {
+    for line in source.lines() {
+        for wrapped in wrap(line, wrap_w.saturating_sub(4)) {
+            show_packet_line(flow, &wrapped, base, bg);
+        }
+    }
+}
+
+fn push_show_log(
+    flow: &mut Vec<FlowLine>,
+    lines: &[String],
+    wrap_w: usize,
+    base: Style,
+    muted: Style,
+    bg: Option<Style>,
+) {
+    let width = lines.len().max(1).to_string().len();
+    for (index, line) in lines.iter().enumerate() {
+        let number = format!("{:>width$}", index + 1);
+        let avail = wrap_w.saturating_sub(width + 7);
+        let wrapped = wrap(line, avail.max(8));
+        for (part, wrapped_line) in wrapped.into_iter().enumerate() {
+            let prefix = if part == 0 {
+                format!("  {number} \u{2502} ")
+            } else {
+                format!("  {} \u{2502} ", " ".repeat(width))
+            };
+            show_spans_line(
+                flow,
+                vec![(prefix, muted), (wrapped_line, base)],
+                base,
+                bg,
+            );
+        }
+    }
+}
+
+fn push_show_json_line(
+    flow: &mut Vec<FlowLine>,
+    line: &str,
+    theme: &Theme,
+    base: Style,
+    muted: Style,
+    bg: Option<Style>,
+) {
+    let key_style = fg(theme, "accent").bold();
+    let string_style = fg(theme, "success");
+    let number_style = fg(theme, "warning");
+    let keyword_style = fg(theme, "danger").bold();
+    let mut spans: Vec<(String, Style)> = vec![(String::from("  "), base)];
+    let chars: Vec<char> = line.chars().collect();
+    let mut index = 0usize;
+    let push = |spans: &mut Vec<(String, Style)>, text: String, style: Style| {
+        if let Some((last, last_style)) = spans.last_mut()
+            && *last_style == style
+        {
+            last.push_str(&text);
+        } else {
+            spans.push((text, style));
+        }
+    };
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '"' {
+            let start = index;
+            index += 1;
+            while index < chars.len() {
+                if chars[index] == '\\' {
+                    index = (index + 2).min(chars.len());
+                    continue;
+                }
+                if chars[index] == '"' {
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            let token: String = chars[start..index].iter().collect();
+            let mut next = index;
+            while next < chars.len() && chars[next].is_whitespace() {
+                next += 1;
+            }
+            let is_key = next < chars.len() && chars[next] == ':';
+            let style = if is_key { key_style } else { string_style };
+            push(&mut spans, token, style);
+        } else if ch.is_ascii_digit()
+            || (ch == '-' && index + 1 < chars.len() && chars[index + 1].is_ascii_digit())
+        {
+            let start = index;
+            index += 1;
+            while index < chars.len()
+                && (chars[index].is_ascii_digit()
+                    || matches!(chars[index], '.' | 'e' | 'E' | '+' | '-'))
+            {
+                index += 1;
+            }
+            push(
+                &mut spans,
+                chars[start..index].iter().collect(),
+                number_style,
+            );
+        } else if ch.is_ascii_alphabetic() {
+            let start = index;
+            index += 1;
+            while index < chars.len() && chars[index].is_ascii_alphabetic() {
+                index += 1;
+            }
+            let token: String = chars[start..index].iter().collect();
+            let style = if matches!(token.as_str(), "true" | "false" | "null") {
+                keyword_style
+            } else {
+                base
+            };
+            push(&mut spans, token, style);
+        } else {
+            let style = if ch.is_whitespace() { base } else { muted };
+            push(&mut spans, ch.to_string(), style);
+            index += 1;
+        }
+    }
+    show_spans_line(flow, spans, base, bg);
+}
+fn push_show_diff(
+    flow: &mut Vec<FlowLine>,
+    value: &Value,
+    theme: &Theme,
+    wrap_w: usize,
+    muted: Style,
+    bg: Option<Style>,
+) -> (String, usize, usize) {
+    let path = text(value, "path");
+    let add_style = fg(theme, "diff-add");
+    let remove_style = fg(theme, "diff-remove");
+    let mut added_total = 0usize;
+    let mut removed_total = 0usize;
+    if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
+        for hunk in hunks {
+            let line_no = hunk.get("line").and_then(Value::as_u64).unwrap_or(0);
+            let removed: Vec<&str> = hunk
+                .get("removed")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let added: Vec<&str> = hunk
+                .get("added")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            removed_total += removed.len();
+            added_total += added.len();
+            show_packet_line(flow, &format!("@@ {line_no} @@"), muted, bg);
+            for line in removed {
+                let parts = wrap(line, wrap_w.saturating_sub(6).max(8));
+                for (part, wrapped) in parts.into_iter().enumerate() {
+                    let prefix = if part == 0 { "  - " } else { "    " };
+                    show_line(flow, format!("{prefix}{wrapped}"), remove_style, bg);
+                }
+            }
+            for line in added {
+                let parts = wrap(line, wrap_w.saturating_sub(6).max(8));
+                for (part, wrapped) in parts.into_iter().enumerate() {
+                    let prefix = if part == 0 { "  + " } else { "    " };
+                    show_line(flow, format!("{prefix}{wrapped}"), add_style, bg);
+                }
+            }
+        }
+    }
+    (path.to_owned(), added_total, removed_total)
+}
+
+fn show_table_pad(text: &str, width: usize, right: bool) -> String {
+    let clipped = clip_ellipsis(text, width);
+    let pad = width.saturating_sub(text_width(&clipped));
+    if right {
+        format!("{}{clipped}", " ".repeat(pad))
+    } else {
+        format!("{clipped}{}", " ".repeat(pad))
+    }
+}
+
+fn push_show_table(
+    flow: &mut Vec<FlowLine>,
+    value: &Value,
+    wrap_w: usize,
+    base: Style,
+    muted: Style,
+    accent: Style,
+    bg: Option<Style>,
+) -> (usize, usize) {
+    let headers: Vec<String> = value
+        .get("headers")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().map(show_cell_text).collect())
+        .unwrap_or_default();
+    let rows: Vec<Vec<String>> = value
+        .get("rows")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_array)
+                .map(|cells| cells.iter().map(show_cell_text).collect())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    while columns > 1
+        && headers.get(columns - 1).map_or(true, String::is_empty)
+        && rows
+            .iter()
+            .all(|row| row.get(columns - 1).map_or(true, String::is_empty))
+    {
+        columns -= 1;
+    }
+    if columns == 0 {
+        return (0, 0);
+    }
+    let sep = " \u{2502} ";
+    let sep_w = text_width(sep);
+    let avail = wrap_w.saturating_sub(2).max(8);
+    let mut widths = vec![1usize; columns];
+    for (col, width) in widths.iter_mut().enumerate() {
+        let mut w = headers.get(col).map_or(0, |cell| text_width(cell));
+        for row in &rows {
+            if let Some(cell) = row.get(col) {
+                w = w.max(text_width(cell));
+            }
+        }
+        *width = w.max(1);
+    }
+    while widths.iter().sum::<usize>() + sep_w * columns.saturating_sub(1) > avail {
+        let widest = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, width)| **width > 4)
+            .max_by_key(|(_, width)| **width)
+            .map(|(index, _)| index);
+        let Some(index) = widest else {
+            break;
+        };
+        widths[index] -= 1;
+    }
+    let mut visible = columns;
+    while visible > 1
+        && widths[..visible].iter().sum::<usize>() + sep_w * (visible - 1) > avail
+    {
+        visible -= 1;
+    }
+    let right_aligned: Vec<bool> = (0..visible)
+        .map(|col| {
+            let mut any = false;
+            for row in &rows {
+                let Some(cell) = row.get(col) else {
+                    continue;
+                };
+                let trimmed = cell.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                any = true;
+                if trimmed.parse::<f64>().is_err() {
+                    return false;
+                }
+            }
+            any
+        })
+        .collect();
+    let format_row = |cells: &[String]| -> String {
+        (0..visible)
+            .map(|col| {
+                let cell = cells.get(col).map_or("", String::as_str);
+                show_table_pad(cell, widths[col], right_aligned[col])
+            })
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    if !headers.is_empty() {
+        show_packet_line(flow, &format_row(&headers), accent.bold(), bg);
+        let rule_line = widths[..visible]
+            .iter()
+            .map(|width| "\u{2500}".repeat(*width))
+            .collect::<Vec<_>>()
+            .join("\u{2500}\u{253c}\u{2500}");
+        show_packet_line(flow, &rule_line, muted, bg);
+    }
+    for row in &rows {
+        show_packet_line(flow, &format_row(row), base, bg);
+    }
+    (visible, rows.len())
+}
+fn show_tree_sort(nodes: &[Value], indices: &mut [usize]) {
+    indices.sort_by_key(|index| text(&nodes[*index], "path").to_ascii_lowercase());
+}
+
+fn show_tree_parent(nodes: &[Value], index: usize) -> Option<usize> {
+    let parent = nodes
+        .get(index)?
+        .get("parent")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())?;
+    (parent < nodes.len() && parent != index).then_some(parent)
+}
+
+fn show_tree_has_cycle(nodes: &[Value], index: usize) -> bool {
+    let mut current = index;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        if !seen.insert(current) {
+            return true;
+        }
+        let Some(parent) = show_tree_parent(nodes, current) else {
+            return false;
+        };
+        if parent == index {
+            return true;
+        }
+        current = parent;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_show_tree_node(
+    flow: &mut Vec<FlowLine>,
+    nodes: &[Value],
+    children: &[Vec<usize>],
+    index: usize,
+    ancestors: &mut Vec<bool>,
+    last: bool,
+    wrap_w: usize,
+    theme: &Theme,
+    base: Style,
+    muted: Style,
+    accent: Style,
+    bg: Option<Style>,
+) {
+    let node = &nodes[index];
+    let mut guide = String::from("  ");
+    for ancestor_last in ancestors.iter() {
+        guide.push_str(if *ancestor_last {
+            "   "
+        } else {
+            "\u{2502}  "
+        });
+    }
+    guide.push_str(if last {
+        "\u{2514}\u{2500} "
+    } else {
+        "\u{251c}\u{2500} "
+    });
+    let path = text(node, "path");
+    let dir = node.get("dir").and_then(Value::as_bool).unwrap_or(false);
+    let mut label_path = path.to_owned();
+    if dir && !label_path.ends_with('/') {
+        label_path.push('/');
+    }
+    let status = text(node, "status");
+    let mut line = format!("{guide}{label_path}");
+    if !status.is_empty() {
+        line.push(' ');
+        line.push_str(status);
+    }
+    if let Some(added) = node.get("added").and_then(Value::as_u64) {
+        line.push_str(&format!(" +{added}"));
+    }
+    if let Some(removed) = node.get("removed").and_then(Value::as_u64) {
+        line.push_str(&format!(" -{removed}"));
+    }
+    let style = match status {
+        "M" | "modified" => fg(theme, "warning").bold(),
+        "A" | "added" | "??" => fg(theme, "success").bold(),
+        "D" | "deleted" => fg(theme, "danger").bold(),
+        "R" | "renamed" => accent.bold(),
+        _ if dir => accent.bold(),
+        _ => base,
+    };
+    let line = if text_width(&line) > wrap_w {
+        clip_ellipsis(&line, wrap_w)
+    } else {
+        line
+    };
+    show_line(flow, line, style, bg);
+    let mut next_ancestors = ancestors.clone();
+    next_ancestors.push(last);
+    let mut kids = children[index].clone();
+    show_tree_sort(nodes, &mut kids);
+    for (child_pos, child) in kids.iter().enumerate() {
+        let child_last = child_pos + 1 == kids.len();
+        push_show_tree_node(
+            flow,
+            nodes,
+            children,
+            *child,
+            &mut next_ancestors,
+            child_last,
+            wrap_w,
+            theme,
+            base,
+            muted,
+            accent,
+            bg,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_show_tree(
+    flow: &mut Vec<FlowLine>,
+    value: &Value,
+    wrap_w: usize,
+    theme: &Theme,
+    base: Style,
+    muted: Style,
+    accent: Style,
+    bg: Option<Style>,
+) -> (String, usize) {
+    let root = text(value, "root");
+    if !root.is_empty() {
+        show_packet_line(flow, root, accent.bold(), bg);
+    }
+    let nodes = value
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let count = nodes.len();
+    let cyclic: Vec<bool> = (0..count)
+        .map(|index| show_tree_has_cycle(&nodes, index))
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut roots = Vec::new();
+    for index in 0..count {
+        if cyclic[index] {
+            roots.push(index);
+            continue;
+        }
+        if let Some(parent) = show_tree_parent(&nodes, index) {
+            children[parent].push(index);
+        } else {
+            roots.push(index);
+        }
+    }
+    show_tree_sort(&nodes, &mut roots);
+    let mut ancestors = Vec::new();
+    for (position, index) in roots.iter().enumerate() {
+        let last = position + 1 == roots.len();
+        push_show_tree_node(
+            flow,
+            &nodes,
+            &children,
+            *index,
+            &mut ancestors,
+            last,
+            wrap_w,
+            theme,
+            base,
+            muted,
+            accent,
+            bg,
+        );
+    }
+    (root.to_owned(), count)
+}
+#[allow(clippy::too_many_lines)]
 fn push_show_block(
     flow: &mut Vec<FlowLine>,
     block: &Value,
@@ -4983,175 +5637,124 @@ fn push_show_block(
     let to_context = targets.iter().any(|target| target == "context");
 
     if to_user {
+        let header_style = accent.bold();
         match show_kind {
+            "plain" => {
+                let source = value.as_str().unwrap_or(fallback);
+                show_packet_line(flow, "show \u{00b7} plain", header_style, surface);
+                push_show_plain(flow, source, wrap_w, base, surface);
+            }
             "markdown" => {
                 let source = value.as_str().unwrap_or(fallback);
+                show_packet_line(flow, "show \u{00b7} markdown", header_style, surface);
                 push_markdown_with_fences(
                     flow,
                     source,
                     theme,
                     wrap_w,
                     base,
-                    None,
+                    surface,
                     FlowAlign::Left,
                     true,
                 );
             }
-            "plain" | "log" => {
-                let lines: Vec<String> = if show_kind == "log" {
-                    value
-                        .get("lines")
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                } else {
-                    value
-                        .as_str()
-                        .unwrap_or(fallback)
-                        .lines()
-                        .map(str::to_owned)
-                        .collect()
-                };
-                for line in lines {
-                    for wrapped in wrap(&line, wrap_w) {
-                        flow.push(FlowLine::plain(wrapped, base));
-                    }
-                }
-            }
             "latex" => {
                 let source = value.as_str().unwrap_or(fallback);
-                flow.push(FlowLine::plain("latex", accent.bold()));
-                for line in wrap(source, wrap_w.saturating_sub(2)) {
-                    flow.push(FlowLine::styled(
-                        format!("  {line}"),
-                        base,
-                        surface,
-                        FlowAlign::Left,
-                    ));
-                }
+                show_packet_line(flow, "show \u{00b7} latex", header_style, surface);
+                push_show_plain(flow, source, wrap_w, accent, surface);
+            }
+            "log" => {
+                let lines: Vec<String> = if let Some(items) =
+                    value.get("lines").and_then(Value::as_array)
+                {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                } else {
+                    fallback.lines().map(str::to_owned).collect()
+                };
+                show_packet_line(
+                    flow,
+                    &format!("show \u{00b7} log  {} lines", lines.len()),
+                    header_style,
+                    surface,
+                );
+                push_show_log(flow, &lines, wrap_w, base, muted, surface);
             }
             "code" => {
                 let source = value.as_str().unwrap_or(fallback);
-                let lines = highlighted_fence_lines(source, "", theme, wrap_w.saturating_sub(2));
-                push_highlighted_block(flow, lines, base, surface, FlowAlign::Left);
+                show_packet_line(
+                    flow,
+                    &format!("show \u{00b7} code  {} lines", source.lines().count()),
+                    header_style,
+                    surface,
+                );
+                let lines = highlighted_fence_lines(source, "", theme, wrap_w.saturating_sub(4));
+                for spans in lines {
+                    let mut prefixed = vec![(String::from("  "), base)];
+                    prefixed.extend(spans);
+                    show_spans_line(flow, prefixed, base, surface);
+                }
             }
             "diff" => {
-                let path = text(value, "path");
-                flow.push(FlowLine::plain(format!("diff {path}"), accent.bold()));
-                let add = fg(theme, "diff-add");
-                let remove = fg(theme, "diff-remove");
-                if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
-                    for hunk in hunks {
-                        let line_no = hunk.get("line").and_then(Value::as_u64).unwrap_or(0);
-                        flow.push(FlowLine::plain(format!("@@ {line_no} @@"), muted));
-                        for removed in hunk
-                            .get("removed")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                        {
-                            flow.push(FlowLine::plain(format!("- {removed}"), remove));
-                        }
-                        for added in hunk
-                            .get("added")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                        {
-                            flow.push(FlowLine::plain(format!("+ {added}"), add));
-                        }
-                    }
-                }
+                let start = flow.len();
+                let (path, added, removed) =
+                    push_show_diff(flow, value, theme, wrap_w, muted, surface);
+                let header = if path.is_empty() {
+                    format!("show \u{00b7} diff  +{added} -{removed}")
+                } else {
+                    format!("show \u{00b7} diff {path}  +{added} -{removed}")
+                };
+                flow.insert(
+                    start,
+                    FlowLine::styled(header, header_style, surface, FlowAlign::Left),
+                );
             }
             "table" => {
-                let headers: Vec<String> = value
-                    .get("headers")
-                    .and_then(Value::as_array)
-                    .map(|items| items.iter().map(show_cell_text).collect())
-                    .unwrap_or_default();
-                let rows: Vec<Vec<String>> = value
-                    .get("rows")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_array)
-                            .map(|cells| cells.iter().map(show_cell_text).collect())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let columns = headers
-                    .len()
-                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-                let mut widths = vec![0usize; columns];
-                for (index, header) in headers.iter().enumerate() {
-                    widths[index] = widths[index].max(header.chars().count());
-                }
-                for row in &rows {
-                    for (index, cell) in row.iter().enumerate() {
-                        widths[index] = widths[index].max(cell.chars().count());
-                    }
-                }
-                for width in &mut widths {
-                    *width = (*width).min(28);
-                }
-                if !headers.is_empty() {
-                    flow.push(FlowLine::plain(
-                        show_table_row(&headers, &widths),
-                        accent.bold(),
-                    ));
-                    let rule = widths
-                        .iter()
-                        .map(|width| "-".repeat(*width))
-                        .collect::<Vec<_>>()
-                        .join("-+-");
-                    flow.push(FlowLine::plain(rule, muted));
-                }
-                for row in rows {
-                    flow.push(FlowLine::plain(show_table_row(&row, &widths), base));
-                }
+                let start = flow.len();
+                let (columns, rows) =
+                    push_show_table(flow, value, wrap_w, base, muted, accent, surface);
+                let header = format!(
+                    "show \u{00b7} table  {columns} cols \u{00b7} {rows} rows"
+                );
+                flow.insert(
+                    start,
+                    FlowLine::styled(header, header_style, surface, FlowAlign::Left),
+                );
             }
             "tree" => {
-                let root = text(value, "root");
-                flow.push(FlowLine::plain(root.to_owned(), accent.bold()));
-                if let Some(nodes) = value.get("nodes").and_then(Value::as_array) {
-                    for node in nodes {
-                        let path = text(node, "path");
-                        let status = text(node, "status");
-                        let mut line = path.to_owned();
-                        if !status.is_empty() {
-                            line.push(' ');
-                            line.push_str(status);
-                        }
-                        if let Some(added) = node.get("added").and_then(Value::as_u64) {
-                            line.push_str(&format!(" +{added}"));
-                        }
-                        if let Some(removed) = node.get("removed").and_then(Value::as_u64) {
-                            line.push_str(&format!(" -{removed}"));
-                        }
-                        flow.push(FlowLine::plain(line, base));
-                    }
-                }
+                let start = flow.len();
+                let (root, count) = push_show_tree(
+                    flow, value, wrap_w, theme, base, muted, accent, surface,
+                );
+                let header = if root.is_empty() {
+                    format!("show \u{00b7} tree  {count} nodes")
+                } else {
+                    format!("show \u{00b7} tree {root}  {count} nodes")
+                };
+                flow.insert(
+                    start,
+                    FlowLine::styled(header, header_style, surface, FlowAlign::Left),
+                );
             }
             "json" => {
                 let pretty =
                     serde_json::to_string_pretty(value).unwrap_or_else(|_| fallback.to_owned());
+                show_packet_line(flow, "show \u{00b7} json", header_style, surface);
                 for line in pretty.lines() {
-                    flow.push(FlowLine::plain(line.to_owned(), base));
+                    push_show_json_line(flow, line, theme, base, muted, surface);
                 }
             }
             _ => {
-                for line in wrap(fallback, wrap_w) {
-                    flow.push(FlowLine::plain(line, base));
-                }
+                show_packet_line(
+                    flow,
+                    &format!("show \u{00b7} {show_kind}"),
+                    header_style,
+                    surface,
+                );
+                push_show_plain(flow, fallback, wrap_w, base, surface);
             }
         }
     }
@@ -5168,12 +5771,12 @@ fn push_show_block(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let chars = fallback.chars().count();
-        let suffix = if keep { " · keep" } else { "" };
-        let glyph = if expanded { "▾" } else { "▸" };
+        let suffix = if keep { " \u{00b7} keep" } else { "" };
+        let glyph = if expanded { "\u{25be}" } else { "\u{25b8}" };
         let prefix = format!("{glyph} context");
         toggle_lines.insert(flow.len(), show_id.to_owned());
         flow.push(FlowLine::plain(
-            format!("{prefix} [{label}] · {show_kind} · {chars} chars{suffix}"),
+            format!("{prefix} [{label}] \u{00b7} {show_kind} \u{00b7} {chars} chars{suffix}"),
             muted,
         ));
         if expanded {
@@ -5196,19 +5799,6 @@ fn show_cell_text(value: &Value) -> String {
         Value::Null => String::from("-"),
         other => other.to_string(),
     }
-}
-
-fn show_table_row(cells: &[String], widths: &[usize]) -> String {
-    widths
-        .iter()
-        .enumerate()
-        .map(|(index, width)| {
-            let cell = cells.get(index).map(String::as_str).unwrap_or("");
-            let clipped: String = cell.chars().take(*width).collect();
-            format!("{clipped:<width$}")
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -5433,6 +6023,57 @@ fn terminal_list(snapshot: &Value) -> Vec<Value> {
         })
         .cloned()
         .unwrap_or_default()
+}
+
+pub(crate) fn terminal_tab_label(
+    index: usize,
+    id: &str,
+    state: &str,
+    unread: u64,
+    numbered: bool,
+) -> String {
+    let mut label = if numbered {
+        format!(" {:02} {id} \u{00b7} {state} ", index + 1)
+    } else {
+        format!(" {id} \u{00b7} {state} ")
+    };
+    if unread > 0 {
+        label.push_str(&format!("\u{00b7} {unread} unread "));
+    }
+    label
+}
+
+/// Lay out terminal tabs for the Terminals view: (index, row, x, width) plus
+/// the number of rows occupied.
+pub(crate) fn terminal_tab_layout(
+    snapshot: &Value,
+    width: usize,
+    numbered: bool,
+) -> (Vec<(usize, usize, usize, usize)>, usize) {
+    let terminals = terminal_list(snapshot);
+    let width = width.max(1);
+    let gap = if numbered { 0usize } else { 1usize };
+    let mut tabs = Vec::new();
+    let mut x = 0usize;
+    let mut row = 0usize;
+    for (index, terminal) in terminals.iter().enumerate() {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let label = terminal_tab_label(index, id, state, unread, numbered);
+        let needed = text_width(&label).max(4).min(width);
+        if x > 0 && x + needed > width {
+            row += 1;
+            x = 0;
+        }
+        tabs.push((index, row, x, needed));
+        x += needed + gap;
+    }
+    let rows = if tabs.is_empty() { 0 } else { row + 1 };
+    (tabs, rows)
 }
 
 fn terminal_tools_executed(terminal: &Value) -> Vec<String> {
@@ -5665,21 +6306,12 @@ fn replay_journal_lines(
 }
 
 pub(crate) fn terminal_focus_line(
-    snapshot: &Value,
-    theme: &Theme,
-    width: usize,
-    selected: usize,
+    _snapshot: &Value,
+    _theme: &Theme,
+    _width: usize,
+    _selected: usize,
 ) -> usize {
-    let terminals = terminal_list(snapshot);
-    let Some(terminal) = terminals.get(selected) else {
-        return 0;
-    };
-    let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
-    let marker = format!("[{id}] ");
-    terminal_view_lines_selected(snapshot, theme, width, Some(selected))
-        .iter()
-        .position(|(line, _)| line.starts_with(&marker))
-        .unwrap_or(0)
+    0
 }
 
 pub(crate) fn terminal_view_lines(
@@ -5724,12 +6356,18 @@ pub(crate) fn terminal_view_lines_selected(
             warning.bold(),
         ));
     }
-    lines.extend(terminal_switcher_lines(
-        &terminals,
-        theme,
-        width,
-        selected_terminal,
-    ));
+    let terminals: Vec<Value> = match selected_terminal {
+        Some(index) => terminals.get(index).cloned().into_iter().collect(),
+        None => terminals,
+    };
+    if selected_terminal.is_none() {
+        lines.extend(terminal_switcher_lines(
+            &terminals,
+            theme,
+            width,
+            None,
+        ));
+    }
     for terminal in &terminals {
         let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
         let purpose = terminal
@@ -5993,8 +6631,70 @@ fn conversation_document(
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty());
         if has_terminals {
-            for (line, style) in terminal_view_lines(snapshot, theme, wrap_w) {
-                flow.push(FlowLine::plain(line, style));
+            let terminals = terminal_list(snapshot);
+            let running = terminals
+                .iter()
+                .filter(|terminal| {
+                    terminal.get("state").and_then(Value::as_str) == Some("running")
+                })
+                .count();
+            let unread: u64 = terminals
+                .iter()
+                .filter_map(|terminal| terminal.get("unread").and_then(Value::as_u64))
+                .sum();
+            let summary_bg = if view.transparent_background {
+                None
+            } else {
+                Some(surface)
+            };
+            let summary_line = flow.len();
+            let observer_label = if snapshot
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || snapshot
+                    .get("observer")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            {
+                " \u{00b7} OBSERVER READ-ONLY"
+            } else {
+                ""
+            };
+            flow.push(FlowLine::styled(
+                format!(
+                    "  {} terminal(s) \u{00b7} {} running \u{00b7} {} unread \u{00b7} open Terminals (Alt-2){observer_label}",
+                    terminals.len(),
+                    running,
+                    unread
+                ),
+                accent.bold(),
+                summary_bg,
+                FlowAlign::Left,
+            ));
+            let ids = terminals
+                .iter()
+                .map(|terminal| {
+                    let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+                    let state = terminal
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("idle");
+                    let marker = if state == "running" { "*" } else { "\u{00b7}" };
+                    format!("{marker}{id} {state}")
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            for line in wrap(&format!("  {ids}"), wrap_w) {
+                flow.push(FlowLine::styled(line, muted, summary_bg, FlowAlign::Left));
+            }
+            for line_index in summary_line..flow.len() {
+                actions.push(ActionRegion {
+                    line: line_index,
+                    x_off: 0,
+                    width: 0,
+                    id: String::from("tab:1"),
+                });
             }
             flow.push(FlowLine::plain("", fg_style));
         }
@@ -7505,6 +8205,7 @@ fn render_snapshot_base(
             layout.content_y,
             height,
             !layout.inspector,
+            regions,
         );
     } else if layout.sidebar {
         render_sidebar(

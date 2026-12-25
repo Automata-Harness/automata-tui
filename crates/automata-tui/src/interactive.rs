@@ -1351,7 +1351,13 @@ fn handle_tab_key(
             if terminal_len > 0 {
                 let wrap_w = area.w.saturating_sub(4).max(16);
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {
+                    KeyCode::Up
+                    | KeyCode::Left
+                    | KeyCode::Char('[')
+                        if plain
+                            || key.code == KeyCode::Up
+                            || key.code == KeyCode::Left =>
+                    {
                         move_selection(&mut view.repl_selected, terminal_len, -1);
                         view.scroll = crate::render::terminal_focus_line(
                             snapshot,
@@ -1360,7 +1366,13 @@ fn handle_tab_key(
                             view.repl_selected,
                         );
                     }
-                    KeyCode::Down | KeyCode::Char(']') if plain || key.code == KeyCode::Down => {
+                    KeyCode::Down
+                    | KeyCode::Right
+                    | KeyCode::Char(']')
+                        if plain
+                            || key.code == KeyCode::Down
+                            || key.code == KeyCode::Right =>
+                    {
                         move_selection(&mut view.repl_selected, terminal_len, 1);
                         view.scroll = crate::render::terminal_focus_line(
                             snapshot,
@@ -1385,13 +1397,8 @@ fn handle_tab_key(
                     }
                     KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(page),
                     KeyCode::PageDown => {
-                        let limit = crate::render::terminal_focus_line(
-                            snapshot,
-                            theme,
-                            wrap_w,
-                            terminal_len.saturating_sub(1),
-                        )
-                        .saturating_add(80);
+                        let limit =
+                            crate::view_blocks::scroll_limit(snapshot, theme, view, area);
                         view.scroll = view.scroll.saturating_add(page).min(limit);
                     }
                     KeyCode::Char('f') if plain => {
@@ -2584,6 +2591,23 @@ fn handle_click(
             }
             other if other.starts_with("show:toggle:") => {
                 toggle_show(view, other.trim_start_matches("show:toggle:"));
+                return;
+            }
+            other if other.starts_with("repl:terminal:") => {
+                if let Ok(index) = other
+                    .trim_start_matches("repl:terminal:")
+                    .parse::<usize>()
+                {
+                    let count = snapshot
+                        .get("terminals")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    if index < count {
+                        view.switch_tab(Tab::Repl);
+                        view.repl_selected = index;
+                        view.scroll = 0;
+                    }
+                }
                 return;
             }
             other if other.starts_with("repl:output:") => {
@@ -4189,6 +4213,12 @@ fn apply_plugin_effects_json(
                 if let Some(name) = effect.get("style").and_then(Value::as_str) {
                     *style = name.to_owned();
                     view.style_spec = catalogs.resolve_style(name);
+                    if let Some(paired) = crate::render::paired_style_theme(name) {
+                        *theme = paired.to_owned();
+                        if let Ok(resolved) = catalogs.themes.get(paired) {
+                            view.theme_override = Some(resolved.clone());
+                        }
+                    }
                     persist_preferences(catalogs, style, theme, view);
                 }
             }
@@ -4986,6 +5016,37 @@ fn skip_group(view: &ViewState, mut index: usize, forward: bool) -> usize {
     index
 }
 
+fn apply_style_choice(
+    client: &BackendClient,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+    id: &str,
+) {
+    *style = id.to_owned();
+    view.style_spec = catalogs.resolve_style(id);
+    if let Some(paired) = crate::render::paired_style_theme(id) {
+        *theme = paired.to_owned();
+        if let Ok(resolved) = catalogs.themes.get(paired) {
+            view.theme_override = Some(resolved.clone());
+        }
+    }
+    let _ = report_action(client, json!({"type": "set_style", "style": id}), view);
+    if snapshot.get("plugin_control").is_some() {
+        let _ = report_action(
+            client,
+            json!({
+                "type": "plugin_control",
+                "action": {"type": "apply", "style": id, "theme": theme}
+            }),
+            view,
+        );
+    }
+    persist_preferences(catalogs, style, theme, view);
+}
+
 fn select_picker(
     client: &BackendClient,
     snapshot: &Value,
@@ -5034,21 +5095,7 @@ fn select_picker(
             reset_picker(view);
         }
         "skin" => {
-            *style = id.clone();
-            view.style_spec = catalogs.resolve_style(&id);
-            let _ = report_action(
-                client,
-                json!({"type": "set_style", "style": id.clone()}),
-                view,
-            );
-            if snapshot.get("plugin_control").is_some() {
-                let _ = report_action(
-                    client,
-                    json!({"type": "plugin_control", "action": {"type": "apply", "style": id}}),
-                    view,
-                );
-            }
-            persist_preferences(catalogs, style, theme, view);
+            apply_style_choice(client, snapshot, style, theme, view, catalogs, &id);
             reset_picker(view);
         }
         "plugin_action" => {
@@ -5699,6 +5746,21 @@ fn execute_palette(
         }
         return;
     }
+    if let Some(index) = id
+        .strip_prefix("terminal:")
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        let count = snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if index < count {
+            view.switch_tab(Tab::Repl);
+            view.repl_selected = index;
+            view.scroll = 0;
+        }
+        return;
+    }
     if id == "tab_next" {
         let tab = view.tab.next();
         view.switch_tab(tab);
@@ -5918,17 +5980,7 @@ fn execute_palette(
         return;
     }
     if let Some(name) = id.strip_prefix("plugin_style:") {
-        *style = name.to_owned();
-        view.style_spec = catalogs.resolve_style(name);
-        let _ = report_action(client, json!({"type": "set_style", "style": name}), view);
-        if snapshot.get("plugin_control").is_some() {
-            let _ = report_action(
-                client,
-                json!({"type": "plugin_control", "action": {"type": "apply", "style": name}}),
-                view,
-            );
-        }
-        persist_preferences(catalogs, style, theme, view);
+        apply_style_choice(client, snapshot, style, theme, view, catalogs, name);
         return;
     }
     if let Some(name) = id.strip_prefix("plugin_theme:") {

@@ -900,7 +900,7 @@ impl UiCatalogs {
             .ok_or_else(|| format!("unknown skin '{name}'"))?;
         let theme = self
             .themes
-            .get(name)
+            .get(crate::render::style_theme(name))
             .cloned()
             .map_err(|_| format!("skin '{name}' has no theme"))?;
         let tokens = serde_json::to_value(&theme.tokens)
