@@ -5,7 +5,7 @@
  VIEWS                     │  ∧ valid → kernel queue → cell result                  │ INSPECTOR
                            │  Decoder flow after the fix                            │ ▸ Conversation
 ▌◆ Conversation            │                                                        │ Live transcript · 1 turn · 6
- ▤ REPL                 5  │  Fixed                                                 │ cells · 1 subagent
+ ▤ Terminals            1  │  Fixed                                                 │ cells · 1 subagent
  ◇ Context                 │  Cells now commit only when the block assembler        │
  § Instructions         2  │  reports a closed, valid input. The split-object       │ CONTEXT WINDOW
  ƒ Symbols              2  │  regression is green, and the focused suite reports    │ usage                 5% · 53,760
@@ -13,8 +13,8 @@
  {} Debug raw              │  commit_ready stays annotated for compaction. The      │ of 1,048,576 tokens
                            │  full patch and test log are attached.                 │
  ───────────────────────── │  diff patch.diff  +4 −2                                │
-                           │  @@ -186,7 +186,8 @@ def feed(chunk):                  │
-                           │  -     if guess_kind(entry):                           │
+ Terminals (1)             │  @@ -186,7 +186,8 @@ def feed(chunk):                  │
+   main  idle              │  -     if guess_kind(entry):                           │
                            │  -         commit(entry)                               │
                            │  +     if block.closed and block.valid:                │
                            │  +         dispatch(entry)                             │

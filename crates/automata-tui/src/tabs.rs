@@ -59,7 +59,7 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Tab::Conversation => "Conversation",
-            Tab::Repl => "REPL",
+            Tab::Repl => "Terminals",
             Tab::Context => "Context",
             Tab::Instructions => "Instructions",
             Tab::Symbols => "Symbols",
@@ -73,7 +73,7 @@ impl Tab {
     pub fn upper(self) -> &'static str {
         match self {
             Tab::Conversation => "CONVERSATION",
-            Tab::Repl => "REPL",
+            Tab::Repl => "TERMINALS",
             Tab::Context => "CONTEXT",
             Tab::Instructions => "INSTRUCTIONS",
             Tab::Symbols => "SYMBOLS",
@@ -86,6 +86,9 @@ impl Tab {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         let normal = name.to_ascii_lowercase().replace(['_', '-', ' '], "");
+        if normal == "repl" || normal == "terminals" {
+            return Some(Tab::Repl);
+        }
         Self::ALL.into_iter().find(|tab| {
             let label = tab
                 .label()
@@ -112,25 +115,34 @@ impl Tab {
     pub fn count(self, snapshot: &Value) -> Option<usize> {
         let count = match self {
             Tab::Conversation | Tab::DebugRaw => return None,
-            Tab::Repl => snapshot
-                .get("repl")
-                .and_then(|repl| repl.get("count"))
-                .and_then(Value::as_u64)
-                .map(|value| value as usize)
-                .or_else(|| {
+            Tab::Repl => {
+                if let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array)
+                    && !terminals.is_empty()
+                {
+                    terminals.len()
+                } else {
                     snapshot
-                        .get("transcript")
-                        .and_then(Value::as_array)
-                        .map(|blocks| {
-                            blocks
-                                .iter()
-                                .filter(|block| {
-                                    block.get("type").and_then(Value::as_str) == Some("cell")
+                        .get("repl")
+                        .and_then(|repl| repl.get("count"))
+                        .and_then(Value::as_u64)
+                        .map(|value| value as usize)
+                        .or_else(|| {
+                            snapshot
+                                .get("transcript")
+                                .and_then(Value::as_array)
+                                .map(|blocks| {
+                                    blocks
+                                        .iter()
+                                        .filter(|block| {
+                                            block.get("type").and_then(Value::as_str)
+                                                == Some("cell")
+                                        })
+                                        .count()
                                 })
-                                .count()
                         })
-                })
-                .unwrap_or(0),
+                        .unwrap_or(0)
+                }
+            }
             Tab::Context => snapshot
                 .get("context")
                 .and_then(|context| context.get("rounds"))
