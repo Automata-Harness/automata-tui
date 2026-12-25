@@ -1351,7 +1351,13 @@ fn handle_tab_key(
             if terminal_len > 0 {
                 let wrap_w = area.w.saturating_sub(4).max(16);
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('[') if plain || key.code == KeyCode::Up => {
+                    KeyCode::Up
+                    | KeyCode::Left
+                    | KeyCode::Char('[')
+                        if plain
+                            || key.code == KeyCode::Up
+                            || key.code == KeyCode::Left =>
+                    {
                         move_selection(&mut view.repl_selected, terminal_len, -1);
                         view.scroll = crate::render::terminal_focus_line(
                             snapshot,
@@ -1360,7 +1366,13 @@ fn handle_tab_key(
                             view.repl_selected,
                         );
                     }
-                    KeyCode::Down | KeyCode::Char(']') if plain || key.code == KeyCode::Down => {
+                    KeyCode::Down
+                    | KeyCode::Right
+                    | KeyCode::Char(']')
+                        if plain
+                            || key.code == KeyCode::Down
+                            || key.code == KeyCode::Right =>
+                    {
                         move_selection(&mut view.repl_selected, terminal_len, 1);
                         view.scroll = crate::render::terminal_focus_line(
                             snapshot,
@@ -1385,13 +1397,8 @@ fn handle_tab_key(
                     }
                     KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(page),
                     KeyCode::PageDown => {
-                        let limit = crate::render::terminal_focus_line(
-                            snapshot,
-                            theme,
-                            wrap_w,
-                            terminal_len.saturating_sub(1),
-                        )
-                        .saturating_add(80);
+                        let limit =
+                            crate::view_blocks::scroll_limit(snapshot, theme, view, area);
                         view.scroll = view.scroll.saturating_add(page).min(limit);
                     }
                     KeyCode::Char('f') if plain => {
@@ -2584,6 +2591,23 @@ fn handle_click(
             }
             other if other.starts_with("show:toggle:") => {
                 toggle_show(view, other.trim_start_matches("show:toggle:"));
+                return;
+            }
+            other if other.starts_with("repl:terminal:") => {
+                if let Ok(index) = other
+                    .trim_start_matches("repl:terminal:")
+                    .parse::<usize>()
+                {
+                    let count = snapshot
+                        .get("terminals")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    if index < count {
+                        view.switch_tab(Tab::Repl);
+                        view.repl_selected = index;
+                        view.scroll = 0;
+                    }
+                }
                 return;
             }
             other if other.starts_with("repl:output:") => {
@@ -5696,6 +5720,21 @@ fn execute_palette(
     if let Some(name) = id.strip_prefix("tab:") {
         if let Some(tab) = Tab::from_name(name) {
             view.switch_tab(tab);
+        }
+        return;
+    }
+    if let Some(index) = id
+        .strip_prefix("terminal:")
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        let count = snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if index < count {
+            view.switch_tab(Tab::Repl);
+            view.repl_selected = index;
+            view.scroll = 0;
         }
         return;
     }

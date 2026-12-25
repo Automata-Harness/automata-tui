@@ -2040,6 +2040,7 @@ pub fn scenario_value(name: &str) -> Option<Value> {
     let mut value = match name {
         "empty" => base_snapshot(),
         "showcase" => showcase(),
+        "studio" => studio(),
         "terminal" => terminal(),
         "terminal_observer" => {
             let mut state = terminal();
@@ -2132,6 +2133,96 @@ fn terminal() -> Value {
         "budget": {"max_chars": 8000, "used_chars": 0, "truncated": false}
     });
     state["terminal_deltas"] = json!([]);
+    state["repl"] = json!({"count": 0, "annotations": [], "cells": []});
+    state
+}
+
+fn studio() -> Value {
+    let mut state = showcase();
+    let terminal_state = terminal();
+    state["terminals"] = terminal_state["terminals"].clone();
+    state["terminal_snapshot"] = terminal_state["terminal_snapshot"].clone();
+    state["terminal_deltas"] = terminal_state["terminal_deltas"].clone();
+    state["session"]["title"] = json!("Fix streamed parser");
+    state["sessions"][0]["cells"] = json!(15);
+    state["transcript"] = json!([
+        {
+            "type": "user",
+            "id": "u-studio",
+            "text": "Inspect the parser terminals, verify the show blocks, and check context retention."
+        },
+        {
+            "type": "show",
+            "id": "show-diff",
+            "show_kind": "diff",
+            "value": {
+                "path": "src/stream/parser.py",
+                "hunks": [
+                    {
+                        "line": 186,
+                        "removed": ["guess_kind(entry)", "commit(entry)"],
+                        "added": ["block.closed and block.valid", "dispatch(entry)"]
+                    }
+                ]
+            },
+            "fallback": "src/stream/parser.py\n@@ 186 @@\n- guess_kind(entry)\n- commit(entry)\n+ block.closed and block.valid\n+ dispatch(entry)",
+            "targets": ["user"]
+        },
+        {
+            "type": "show",
+            "id": "show-table",
+            "show_kind": "table",
+            "value": {
+                "headers": ["gate", "result", "ms"],
+                "rows": [
+                    ["unit", "pass", 12],
+                    ["integration", "pass", 84],
+                    ["utf8 boundary", "pass", 7]
+                ]
+            },
+            "fallback": "gate\tresult\tms\nunit\tpass\t12\nintegration\tpass\t84\nutf8 boundary\tpass\t7",
+            "targets": ["user"]
+        },
+        {
+            "type": "show",
+            "id": "show-markdown",
+            "show_kind": "markdown",
+            "value": "## Verification\n\n**14 passed**, 2 skipped. parser.py now commits only closed and valid blocks.\n\n- chunk boundaries preserved\n- trailing UTF-8 tail retained",
+            "fallback": "## Verification\n\n14 passed, 2 skipped.",
+            "targets": ["user", "context"],
+            "context": {"label": "verification", "keep": true}
+        },
+        {
+            "type": "show",
+            "id": "show-tree",
+            "show_kind": "tree",
+            "value": {
+                "root": "src/stream",
+                "nodes": [
+                    {"path": "decode.rs", "status": "M", "added": 18, "removed": 4},
+                    {"path": "parser.py", "status": "M", "added": 7, "removed": 1},
+                    {"path": "tests", "dir": true, "status": "A"}
+                ]
+            },
+            "fallback": "src/stream\ndecode.rs M +18 -4\nparser.py M +7 -1\ntests A",
+            "targets": ["user"]
+        },
+        {
+            "type": "show",
+            "id": "show-json",
+            "show_kind": "json",
+            "value": {"passed": 14, "skipped": 2, "ok": true, "failures": []},
+            "fallback": "{\"ok\": true, \"passed\": 14, \"skipped\": 2}",
+            "targets": ["user"]
+        },
+        {
+            "type": "say",
+            "id": "say-studio",
+            "say_kind": "markdown",
+            "title": "Fixed",
+            "text": "The decoder now waits for a closed, valid block. Terminals keep the full run trails, and the verification show entry is pinned into context."
+        }
+    ]);
     state["repl"] = json!({"count": 0, "annotations": [], "cells": []});
     state
 }

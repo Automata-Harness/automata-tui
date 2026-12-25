@@ -474,33 +474,75 @@ fn render_terminal_repl(
     theme: &Theme,
     view: &ViewState,
     area: Rect,
+    regions: &mut crate::render::HitMap,
 ) {
     let body_y = heading(
         buffer,
         theme,
         area,
         "Terminals",
-        "Continuous terminal transcript per terminal; run boundaries are protocol metadata.",
+        "LLM-created terminals as separate tabs; select one to inspect its run transcript.",
         None,
     );
     let status_y = area.bottom().saturating_sub(1);
-    let body = Rect::new(area.x, body_y, area.w, status_y.saturating_sub(body_y));
-    let bg = if view.transparent_background {
-        fg(theme, "text")
-    } else {
-        solid(theme, "bg", "text")
-    };
     let terminal_count = snapshot
         .get("terminals")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let selected = view.repl_selected.min(terminal_count.saturating_sub(1));
+    let numbered = view.style_spec.tabs == crate::style::TabStyle::Numbered;
+    let (tabs, tab_rows) = crate::render::terminal_tab_layout(snapshot, area.w, numbered);
+    if let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) {
+        for (index, row, x, w) in tabs {
+            let y = body_y.saturating_add(row);
+            if y >= status_y {
+                break;
+            }
+            let Some(terminal) = terminals.get(index) else {
+                continue;
+            };
+            let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+            let state = terminal
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+            let label = crate::render::terminal_tab_label(index, id, state, unread, numbered);
+            let active = index == selected;
+            let (background, foreground) = if active {
+                (solid(theme, "accent", "bg"), "bg")
+            } else {
+                (solid(theme, "surface-raised", "text"), "muted")
+            };
+            fill(buffer, Rect::new(area.x + x, y, w, 1), background);
+            let mut style = solid(
+                theme,
+                if active { "accent" } else { "surface-raised" },
+                foreground,
+            );
+            if active {
+                style = style.bold();
+            }
+            write(buffer, area.x + x, y, &label, w, style);
+            regions.push(
+                format!("repl:terminal:{index}"),
+                Rect::new(area.x + x, y, w, 1),
+            );
+        }
+    }
+    let pane_y = body_y.saturating_add(tab_rows).saturating_add(1);
+    let pane = Rect::new(area.x, pane_y, area.w, status_y.saturating_sub(pane_y));
+    let bg = if view.transparent_background {
+        fg(theme, "text")
+    } else {
+        solid(theme, "bg", "text")
+    };
     let lines: Vec<BlockLine> =
-        crate::render::terminal_view_lines_selected(snapshot, theme, body.w, Some(selected))
+        crate::render::terminal_view_lines_selected(snapshot, theme, area.w, Some(selected))
             .into_iter()
             .map(|(text, style)| BlockLine::text(text, style, bg, 0))
             .collect();
-    let max_scroll = draw_lines(buffer, &lines, body, view.scroll, bg);
+    let max_scroll = draw_lines(buffer, &lines, pane, view.scroll, bg);
     let top = view.scroll.min(max_scroll);
     let indicator = format!(
         "terminal {}/{} · line {}/{} ",
@@ -534,7 +576,7 @@ pub(crate) fn render_repl(
         .and_then(Value::as_array)
         .is_some_and(|items| !items.is_empty())
     {
-        render_terminal_repl(buffer, snapshot, theme, view, area);
+        render_terminal_repl(buffer, snapshot, theme, view, area, regions);
         return;
     }
     let cells_len = repl_cells_len(snapshot);
@@ -845,7 +887,18 @@ fn body_height(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
     match view.tab {
         crate::tabs::Tab::Repl => {
             let body_y = if area.h > 3 { area.y + 3 } else { area.y + 2 };
-            status_y.saturating_sub(body_y)
+            let has_terminals = snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            if has_terminals {
+                let numbered = view.style_spec.tabs == crate::style::TabStyle::Numbered;
+                let (_, tab_rows) = crate::render::terminal_tab_layout(snapshot, area.w, numbered);
+                let pane_y = body_y.saturating_add(tab_rows).saturating_add(1);
+                status_y.saturating_sub(pane_y)
+            } else {
+                status_y.saturating_sub(body_y)
+            }
         }
         crate::tabs::Tab::Context => {
             let body_y = area.y + 3 + context_summary_height(snapshot);
@@ -929,6 +982,13 @@ pub(crate) fn focus_selected_block(
     let body_h = body_height(snapshot, view, area);
     let (document, selected) = match view.tab {
         crate::tabs::Tab::Repl => {
+            if snapshot
+                .get("terminals")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+            {
+                return 0;
+            }
             let cells_len = repl_cells_len(snapshot);
             if cells_len == 0 {
                 return 0;

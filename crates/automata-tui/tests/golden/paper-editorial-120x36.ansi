@@ -1,7 +1,7 @@
   automata / harness  /  automata  /  ⑂ fix/streamed-cells                                        Rename  Clear  Delete
   Fix streamed parser   automata
   ● Complete
- Conversation  REPL 5  Context  Instructions 2  Symbols 2  Subagents 2  Debug raw
+ Conversation  Terminals 1  Context  Instructions 2  Symbols 2  Subagents 2  Debug raw
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
          DECODER FLOW AFTER THE FIX
