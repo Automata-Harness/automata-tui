@@ -1,19 +1,19 @@
  ◆ automata / harness                                                                                       ● Complete
- Conversation REPL Context Instructions Symbols Subagents Debug raw               Alt-1..7 switch tab  Ctrl-P commands
+ Conversation Terminals 4 Context Instructions Symbols Subagents Debug raw        Alt-1..7 switch tab  Ctrl-P commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Terminal workspace     + new
                             │ Terminals
- workspace                  │ Continuous terminal transcript per terminal; run boundaries are protocol metadata.
+ workspace                  │ LLM-created terminals as separate tabs; select one to inspect its run transcript.
  ⑂ main                     │ ─────────────────────────────────────────────────────────────────────────────────────────
-                            │ TERMINALS ▸ [main] idle 2 unread · [worker] running · [build] exited · [retired]
- Subagents (0)              │ terminated
-  none running              │ [main] primary python · idle · 2 unread
-                            │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff,
-                            │ automata.knowledge.refresh
-                            │   ── run main-run-1 ──
+                            │  main · idle · 2 unread   worker · running   build · exited   retired · terminated
+ Terminals (4)              │
+ ▸ main  idle  2 unread     │ [main] primary python · idle · 2 unread
+   worker  running          │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff,
+   build  exited            │ automata.knowledge.refresh
+   retired  terminated      │   ── run main-run-1 ──
                             │   > print('main ready')
-                            │   > 21 * 2
-                            │   main ready
+ Subagents (0)              │   > 21 * 2
+  none running              │   main ready
                             │   42
                             │   diff note.py · Edited note.py
                             │   --- a/note.py
@@ -27,22 +27,22 @@
                             │   run finished · ok
                             │   [mystery_event] unknown event fallback
                             │
-                            │ [worker] worker build · running
-                            │ REPL-Tools: automata.terminal.run, automata.knowledge.search
-                            │   ── run worker-run-1 ──
-                            │   > print('live line')
-                            │   live line
+                            │ REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live
+                            │ re-execution can diverge
+                            │ main-run-1 · main · ok · generation snapshot-rev-2 · 6 events
+                            │ 1 run_started c0:1 [snapshot] print('main ready')
+                            │ 21 * 2
+                            │ 2 output_delta c0:2 [snapshot] main ready
+                            │ 42
+                            │ 3 semantic_cell c0:3 [snapshot] Edited note.py
+                            │ 4 semantic_cell c0:4 [snapshot] [semantic_cell]
+                            │ {"cell":"table","columns":["file","result"],"rows":[["note.py","ok"]]}
+                            │ 5 semantic_cell c0:5 [snapshot] **Edited** note.py safely
+                            │ 6 run_finished c0:6 [snapshot] [run finished: ok]
                             │
-                            │ [build] build program · exited
-                            │ REPL-Tools: automata.terminal.start, automata.terminal.status
-                            │   built
-                            │
-                            │ [retired] retired terminal · terminated
-                            │ REPL-Tools: automata.terminal.run, automata.todo.block_item
-                            │   [terminal terminated]
  Context                 1% │
- ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │ REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live
- 10 / 1,000 tokens          │ re-execution can diverge
- Rust web backend           │ main-run-1 · main · ok · generation snapshot-rev-2 · 6 events
-                            │                                                                 terminal 1/4 · line 1/55
-                            │  ↑↓ terminal/cell   o output   r rerun   f fork   t raw   Alt-1.. /tmp/opencode/workspace
+ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │
+ 10 / 1,000 tokens          │
+ Rust web backend           │
+                            │                                                                 terminal 1/4 · line 1/32
+                            │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..7  /tmp/opencode/workspace

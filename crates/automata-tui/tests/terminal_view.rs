@@ -102,29 +102,42 @@ fn terminal_view_golden_and_states() {
     let repl_text =
         render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &repl).as_text();
     for marker in [
-        "TERMINALS",
-        "[main]",
-        "primary python",
-        "[worker]",
-        "worker build",
-        "running",
-        "[build]",
-        "exited",
-        "[retired]",
-        "terminated",
+        "Terminals",
+        "main \u{00b7} idle \u{00b7} 2 unread",
+        "worker \u{00b7} running",
+        "build \u{00b7} exited",
+        "retired \u{00b7} terminated",
+        "[main] primary python",
+        "REPL-Tools: automata.terminal.run, automata.fs.edit",
         "diff note.py",
         "+new",
         "table",
         "unknown event fallback",
-        "REPL-Tools: automata.terminal.run, automata.fs.edit",
-        "REPL-Tools: automata.terminal.run, automata.knowledge.search",
-        "REPL-Tools: automata.terminal.start, automata.terminal.status",
     ] {
         assert!(
             repl_text.contains(marker),
             "missing {marker} in:\n{repl_text}"
         );
     }
+    let mut worker_view = view(Tab::Repl);
+    worker_view.repl_selected = 1;
+    let worker_text =
+        render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &worker_view).as_text();
+    assert!(worker_text.contains("[worker] worker build"), "{worker_text}");
+    assert!(
+        worker_text.contains("REPL-Tools: automata.terminal.run, automata.knowledge.search"),
+        "{worker_text}"
+    );
+    assert!(!worker_text.contains("[main] primary python"), "{worker_text}");
+    let mut retired_view = view(Tab::Repl);
+    retired_view.repl_selected = 3;
+    let retired_text =
+        render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &retired_view).as_text();
+    assert!(
+        retired_text.contains("[retired] retired terminal"),
+        "{retired_text}"
+    );
+    assert!(retired_text.contains("terminated"), "{retired_text}");
     assert!(!repl_text.contains("REPL cell"), "{repl_text}");
     assert!(
         !repl_text.contains("legacy cell must not render"),
@@ -197,7 +210,11 @@ fn terminal_rework_switcher_replay_resize_themes_and_observer() {
         let second =
             render_snapshot_view(&owner, width, height, style, theme, &view_state).as_text();
         assert_eq!(first, second, "deterministic {width}x{height} {theme}");
-        assert!(first.contains("TERMINALS"), "switcher missing:\n{first}");
+        assert!(first.contains("Terminals"), "switcher missing:\n{first}");
+        assert!(
+            first.contains("main \u{00b7} idle"),
+            "terminal tabs missing:\n{first}"
+        );
         assert!(first.contains("[main]"), "main terminal missing:\n{first}");
         if width >= 120 && height >= 48 {
             assert!(

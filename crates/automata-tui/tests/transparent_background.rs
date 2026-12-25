@@ -133,7 +133,11 @@ fn transparent_background_applies_to_all_four_header_styles() {
 
 #[test]
 fn transparent_background_clears_repl_and_context_collapsible_boxes() {
-    let snapshot = showcase();
+    let mut snapshot = showcase();
+    if let Some(object) = snapshot.as_object_mut() {
+        object.remove("terminals");
+        object.remove("terminal_snapshot");
+    }
     let mut view = view_for("ayu-slate", "ayu-slate", true);
     view.tab = automata_tui::tabs::Tab::Repl;
     let repl = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", "ayu-slate", &view);

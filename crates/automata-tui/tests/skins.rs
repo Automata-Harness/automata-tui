@@ -161,10 +161,11 @@ fn every_skin_renders_with_only_its_palette_colours() {
     let snapshot = showcase();
     let catalogs = UiCatalogs::bundled();
     for style in bundled_skins() {
+        let theme_name = automata_tui::style_theme(&style.name);
         let theme = catalogs
             .themes
-            .get(&style.name)
-            .unwrap_or_else(|_| panic!("skin {} has no bundled theme", style.name));
+            .get(theme_name)
+            .unwrap_or_else(|_| panic!("skin {} has no bundled theme {theme_name}", style.name));
         let allowed = palette_of(&theme);
         for (width, height) in [(160, 44), (80, 24)] {
             let mut view = ViewState::default();
@@ -206,10 +207,11 @@ fn every_skin_keeps_tabs_dock_and_width_inside_the_viewport() {
     let snapshot = showcase();
     let catalogs = UiCatalogs::bundled();
     for style in bundled_skins() {
+        let theme_name = automata_tui::style_theme(&style.name);
         let theme = catalogs
             .themes
-            .get(&style.name)
-            .unwrap_or_else(|_| panic!("skin {} has no bundled theme", style.name));
+            .get(theme_name)
+            .unwrap_or_else(|_| panic!("skin {} has no bundled theme {theme_name}", style.name));
         for (width, height) in [(160, 44), (120, 36), (80, 24)] {
             let mut view = ViewState::default();
             view.style_spec = style.clone();
