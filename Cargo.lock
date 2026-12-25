@@ -140,7 +140,7 @@ dependencies = [
 [[package]]
 name = "automata-cli"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=fc2a5e4d631c90c7972329821da7b75e6dc7a937#fc2a5e4d631c90c7972329821da7b75e6dc7a937"
+source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=4e6764bec8f18197543d7f514bc745b5067fd5ff#4e6764bec8f18197543d7f514bc745b5067fd5ff"
 dependencies = [
  "automata-addons",
  "automata-agent",
@@ -884,7 +884,7 @@ dependencies = [
 [[package]]
 name = "automata-web"
 version = "0.1.0"
-source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=fc2a5e4d631c90c7972329821da7b75e6dc7a937#fc2a5e4d631c90c7972329821da7b75e6dc7a937"
+source = "git+https://github.com/Automata-Harness/automata-daemon.git?rev=4e6764bec8f18197543d7f514bc745b5067fd5ff#4e6764bec8f18197543d7f514bc745b5067fd5ff"
 dependencies = [
  "automata-cli",
  "automata-config",
