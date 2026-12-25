@@ -1,41 +1,81 @@
 # Contributing
 
-All repositories in this project are **private**. Do not publish source, packages, release assets, or mirrors publicly.
+All repositories in this project are **private**. Do not publish source,
+packages, release assets, mirrors or documentation publicly without owner
+approval. Follow [GOVERNANCE.md](GOVERNANCE.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+and [SECURITY.md](SECURITY.md).
 
-## Branches
+## Dev bootstrap and architecture map
 
-- Pre-production: `main` is the default/active branch; push directly to `main`. History is one squashed root commit `chore: init v0.1` per repository.
-- Production readiness later activates the PR/release-gated `dev` -> `main` flow, branch protections and required `ci-required` enforcement.
+From a checkout with the pinned toolchains (Rust 1.100, Python 3.14, optional
+Go 1.22, Node 22 for web tests):
 
-## Commits (Angular format)
+    AUTOMATA_SUBMODULE_TOKEN=<read-only-token> bash scripts/ci/checkout-submodules.sh
+    bash scripts/bootstrap-dev.sh
+
+The umbrella owns docs, examples, release pins and integration tests. Component
+source lives in pinned submodules: <code>components/base</code> (headless engine,
+protocol, permissions, plugin host), <code>components/daemon</code> (CLI,
+daemon, web backend), <code>components/tui</code>, <code>components/gui</code>,
+Go plugin SDK/plugins under <code>plugins/</code> and Python REPL-Tools under
+<code>repl-tools/</code>. See the umbrella docs/architecture.md and
+[README.md](README.md). Never duplicate component source in the umbrella.
+
+## Gates and checks
+
+The shared gate contract is exit 0 clean, 1 violation, 2 cannot-run. A missing
+tool is never green. Never use <code>--no-verify</code>.
+
+- Umbrella code gate: <code>bash scripts/ci/gates.sh</code>; config/metadata:
+  <code>bash scripts/gates/config.sh</code>; integration:
+  <code>bash scripts/ci/integration_gate.sh</code>; install smoke:
+  <code>bash packaging/install_smoke_test.sh</code>.
+- Targeted checks are acceptable during iteration, but the relevant repository
+  gates must pass before review/release.
+- Formatting: cargo fmt, taplo, shfmt, gofmt, ruff, and prettier (generated
+  reference pages are prettier-ignored).
+- Run <code>bash scripts/install-hooks.sh</code> in a repository to install the
+  commit-message hook. A missing hook is not a reason to bypass checks.
+
+## Commits, DCO and PRs
 
 Use Angular commit messages, not conventional-commit shorthand:
 
-```
-type(scope): lowercase imperative description
-```
+    type(scope): lowercase imperative description
 
-Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`. Subject <= 72 chars, body lines <= 80 chars. Breaking changes use the `BREAKING CHANGE: <summary>` footer; `type!:` is refused. PR titles use the same checker because squash merge carries the title.
+Allowed types: <code>build</code>, <code>chore</code>, <code>ci</code>,
+<code>docs</code>, <code>feat</code>, <code>fix</code>, <code>perf</code>,
+<code>refactor</code>, <code>revert</code>, <code>style</code>,
+<code>test</code>. Subject <=72 chars, body lines <=80. Use
+<code>BREAKING CHANGE:</code> for breaks; <code>type!:</code> is refused.
 
-Every commit must carry a DCO sign-off:
+Every commit needs a DCO trailer:
 
-```
-Signed-off-by: Your Name <you@example.com>
-```
+    Signed-off-by: Your Name <you@example.com>
 
-Use `git commit -s`. Run `scripts/check-commit-msg --stdin --require-signoff < message` locally if needed.
+Use <code>git commit -s</code> and check with <code>scripts/check-commit-msg
+--message "..." --require-signoff</code>. Pre-production <code>main</code>
+allows direct pushes; production activates the <code>dev</code> -> <code>main</code>
+PR flow, <code>ci-required</code>, rulesets and owner review. Keep PRs scoped,
+link evidence, and never commit secrets, sessions, runtime state or binaries.
 
-## Local gates
+## Plugin and documentation contributions
 
-The same commands CI runs are available locally; see `scripts/ci/` and the repository README/AGENTS.md. A missing tool is exit 2 (cannot run), never green. A gate that cannot run is fixed, not skipped. Never use `--no-verify` to bypass a hook.
-
-## Pull requests
-
-- Keep PRs scoped and explain what changed and how it was tested.
-- A PR is mergeable only when `ci-required` is green and required reviews are present.
-- Keep PRs draft until local checks and CI are green.
-- Never commit secrets, tokens, sessions, runtime state, or built binaries.
-
-## Security
-
-Report vulnerabilities privately via GitHub private vulnerability reporting or the owner contact in `SECURITY.md`; do not open public issues for exploitable defects.
+- Plugin authoring: the umbrella docs/plugin-authoring.md and
+  the umbrella docs/extensions.md. Go plugins use manifest v2 typed
+  capabilities; Python REPL-Tools are Python-only and MCP servers are declarative.
+- Docs style: start with the user outcome and quickstart; distinguish current
+  behavior from proposed/owner-gated behavior; keep examples executable and
+  links relative; run <code>python3 scripts/ci/check_docs_links.py</code> and
+  the docs site checks in the umbrella docs/docs-site.md.
+- Ownership/review: CODEOWNERS defaults to <code>@Automata-Harness/owners</code>.
+  Maintainer rotation, triage cadence and response targets are in
+  [MAINTAINERS.md](MAINTAINERS.md) and the umbrella docs/community/triage.md.
+- Release process: component tag -> umbrella pin update/lockfiles -> release
+  dry-run/sign/verify -> install smoke -> rollback rehearsal; see
+  the umbrella docs/runbooks/release-component.md,
+  the umbrella docs/runbooks/release-umbrella.md and
+  [ROADMAP.md](ROADMAP.md). No public publication while private.
+- Start with issues labelled <code>good first issue</code>,
+  <code>help wanted</code> or <code>documentation</code>; templates in
+  <code>.github/ISSUE_TEMPLATE/</code> capture reproduction and diagnostics.
