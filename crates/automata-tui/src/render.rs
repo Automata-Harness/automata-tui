@@ -9652,24 +9652,26 @@ mod session_tab_tests {
     #[test]
     fn region_overlay_control_rejects_protected_and_invalid_documents_atomically() {
         let mut catalogs = UiCatalogs::bundled();
-        let default_overlay = catalogs
-            .region_overlay
-            .clone()
-            .expect("bundled catalogs carry the default region document");
-        let default_merge = automata_ui::regions::merge_overlay(&default_overlay).expect("default");
+        // The host draws its default regions itself; a plugin overlay is optional
+        // and must not double-draw the default document.
+        assert_eq!(catalogs.region_overlay, None);
+        let default_document =
+            automata_ui::regions::default_document().expect("default region document");
+        let default_merge =
+            automata_ui::regions::merge_overlay(&default_document).expect("default");
         assert_eq!(
             default_merge.replaced.len(),
             automata_ui::regions::DISPLAYED_REGIONS.len()
         );
         assert_eq!(default_merge.appended.len(), 0);
-        assert_eq!(default_merge.document, default_overlay);
+        assert_eq!(default_merge.document, default_document);
         let error = catalogs
             .apply_plugin_control(&json!({
                 "regions": [{"id": "permission.prompt", "kind": "modal", "text": "claimed"}]
             }))
             .expect_err("protected region must be refused");
         assert!(error.contains("protected"), "{error}");
-        assert_eq!(catalogs.region_overlay.as_ref(), Some(&default_overlay));
+        assert_eq!(catalogs.region_overlay, None);
         let error = catalogs
             .apply_plugin_control(&json!({
                 "regions": [{"id": "header", "kind": "script", "text": "bad"}]
@@ -9679,7 +9681,7 @@ mod session_tab_tests {
             error.contains("invalid intrinsic") || error.contains("unknown"),
             "{error}"
         );
-        assert_eq!(catalogs.region_overlay.as_ref(), Some(&default_overlay));
+        assert_eq!(catalogs.region_overlay, None);
         catalogs
             .apply_plugin_control(&json!({
                 "regions": [{"id": "header", "kind": "box", "text": "Plugin header override"}]
