@@ -5139,7 +5139,7 @@ fn theme_editor_seed(editor: &crate::ThemeEditorState) -> String {
             .theme
             .tokens
             .role(&role)
-            .unwrap_or("#000000")
+            .unwrap_or(&editor.theme.tokens.text)
             .to_owned()
     }
 }

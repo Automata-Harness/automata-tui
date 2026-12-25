@@ -35,7 +35,7 @@ fn colour(value: &str) -> Colour {
 }
 
 fn style_for_theme(theme: &Theme, role: &str) -> Style {
-    let colour_value = theme.tokens.role(role).unwrap_or("#bfbdb6");
+    let colour_value = theme.tokens.role(role).unwrap_or(&theme.tokens.text);
     Style::default().fg(colour(colour_value))
 }
 
