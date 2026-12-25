@@ -21,7 +21,7 @@ vt100 = "0.18.1"
 unicode-width = "0.2.0"
 png = "0.17"
 font8x8 = { version = "0.3.1", features = ["unicode"] }
-automata-mcp = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "ecc94cbf5c989d59157e6eba4de92783cf1ee58f" }
+automata-mcp = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "be5024ccdc68dbfaf95075034b431a6a76e00c9e" }
 
 [lints]
 workspace = true
