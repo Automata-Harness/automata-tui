@@ -5435,6 +5435,65 @@ fn terminal_list(snapshot: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn terminal_tools_executed(terminal: &Value) -> Vec<String> {
+    let mut tools: Vec<String> = Vec::new();
+    let mut push_tool = |raw: &str| {
+        let name = terminal_sanitize(raw.trim(), 96);
+        if name.is_empty() {
+            return;
+        }
+        if !tools.contains(&name) && tools.len() < 32 {
+            tools.push(name);
+        }
+    };
+    if let Some(items) = terminal.get("tools_executed").and_then(Value::as_array) {
+        for item in items {
+            if let Some(name) = item.as_str() {
+                push_tool(name);
+            }
+        }
+    }
+    for event in terminal
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if matches!(
+            event.get("kind").and_then(Value::as_str),
+            Some("tool_called" | "tool_executed")
+        ) && let Some(name) = event
+            .get("payload")
+            .and_then(|payload| payload.get("tool"))
+            .and_then(Value::as_str)
+        {
+            push_tool(name);
+        }
+    }
+    tools
+}
+
+fn terminal_tools_line(terminal: &Value) -> String {
+    let tools = terminal_tools_executed(terminal);
+    if tools.is_empty() {
+        return String::from("  REPL-Tools: none");
+    }
+    let shown = tools
+        .iter()
+        .take(16)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if tools.len() > 16 {
+        format!(
+            "  REPL-Tools: {shown} (+{} more)",
+            tools.len().saturating_sub(16)
+        )
+    } else {
+        format!("  REPL-Tools: {shown}")
+    }
+}
+
 fn terminal_switcher_lines(
     terminals: &[Value],
     theme: &Theme,
@@ -5701,6 +5760,11 @@ pub(crate) fn terminal_view_lines_selected(
             _ => accent.bold(),
         };
         lines.push((header, state_style));
+        if selected_terminal.is_some() {
+            for wrapped in wrap(&terminal_tools_line(terminal), wrap_w) {
+                lines.push((wrapped, muted));
+            }
+        }
         if let Some(events) = terminal.get("events").and_then(Value::as_array) {
             let start = if events.len() > MAX_RENDERED_TERMINAL_EVENTS {
                 let cutoff = events.len() - MAX_RENDERED_TERMINAL_EVENTS;

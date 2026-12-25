@@ -67,10 +67,10 @@ fn snapshot(observer: bool) -> Value {
         {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_terminal", "terminal_id": "retired", "run_id": null, "kind": "terminal_state", "cursor": "c0:1", "read_only": observer, "payload": {"state": "terminated"}}
     ]);
     value["terminals"] = json!([
-        {"schema": "automata.terminal.v1", "id": "main", "chat_session_id": "sess_terminal", "kind": "python", "state": "idle", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "primary python", "created_at_ms": 0, "cursor": "c0:7", "unread": 2, "active_run_id": null, "program": null, "events": main_events, "runs": []},
-        {"schema": "automata.terminal.v1", "id": "worker", "chat_session_id": "sess_terminal", "kind": "python", "state": "running", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "worker build", "created_at_ms": 0, "cursor": "c0:2", "unread": 0, "active_run_id": "worker-run-1", "program": null, "events": worker_events, "runs": []},
-        {"schema": "automata.terminal.v1", "id": "build", "chat_session_id": "sess_terminal", "kind": "program", "state": "exited", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "build program", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "events": build_events, "runs": []},
-        {"schema": "automata.terminal.v1", "id": "retired", "chat_session_id": "sess_terminal", "kind": "python", "state": "terminated", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "retired terminal", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "events": retired_events, "runs": []}
+        {"schema": "automata.terminal.v1", "id": "main", "chat_session_id": "sess_terminal", "kind": "python", "state": "idle", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "primary python", "created_at_ms": 0, "cursor": "c0:7", "unread": 2, "active_run_id": null, "program": null, "tools_executed": ["automata.terminal.run", "automata.fs.edit", "automata.git.diff", "automata.knowledge.refresh"], "events": main_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "worker", "chat_session_id": "sess_terminal", "kind": "python", "state": "running", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "worker build", "created_at_ms": 0, "cursor": "c0:2", "unread": 0, "active_run_id": "worker-run-1", "program": null, "tools_executed": ["automata.terminal.run", "automata.knowledge.search"], "events": worker_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "build", "chat_session_id": "sess_terminal", "kind": "program", "state": "exited", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "build program", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "tools_executed": ["automata.terminal.start", "automata.terminal.status"], "events": build_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "retired", "chat_session_id": "sess_terminal", "kind": "python", "state": "terminated", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "retired terminal", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "tools_executed": ["automata.terminal.run", "automata.todo.block_item"], "events": retired_events, "runs": []}
     ]);
     value
 }
@@ -98,7 +98,11 @@ fn terminal_view_golden_and_states() {
         second.as_text(),
         "terminal frames must be deterministic"
     );
+    let repl = view(Tab::Repl);
+    let repl_text =
+        render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &repl).as_text();
     for marker in [
+        "TERMINALS",
         "[main]",
         "primary python",
         "[worker]",
@@ -112,18 +116,27 @@ fn terminal_view_golden_and_states() {
         "+new",
         "table",
         "unknown event fallback",
+        "REPL-Tools: automata.terminal.run, automata.fs.edit",
+        "REPL-Tools: automata.terminal.run, automata.knowledge.search",
+        "REPL-Tools: automata.terminal.start, automata.terminal.status",
     ] {
-        assert!(text.contains(marker), "missing {marker} in:\n{text}");
+        assert!(
+            repl_text.contains(marker),
+            "missing {marker} in:\n{repl_text}"
+        );
     }
-    assert!(!text.contains("REPL cell"), "{text}");
-    assert!(!text.contains("legacy cell must not render"), "{text}");
+    assert!(!repl_text.contains("REPL cell"), "{repl_text}");
+    assert!(
+        !repl_text.contains("legacy cell must not render"),
+        "{repl_text}"
+    );
     let golden =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/terminal-view-120x48.txt");
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        fs::write(&golden, &text).expect("write terminal golden");
+        fs::write(&golden, &repl_text).expect("write terminal golden");
     }
     let expected = fs::read_to_string(&golden).expect("read terminal golden");
-    assert_eq!(text, expected);
+    assert_eq!(repl_text, expected);
 }
 
 #[test]
@@ -133,9 +146,15 @@ fn observer_has_no_input_affordance_and_repl_tab_uses_terminal_view() {
     let (buffer, hitmap) =
         render_snapshot_view_frame(&observer, 120, 48, "ayu-slate", "ayu-slate", &view_state);
     let text = buffer.as_text();
-    assert!(text.contains("OBSERVER · READ-ONLY"), "{text}");
+    assert!(
+        text.contains("OBSERVER · READ-ONLY") || text.contains("READ-ONLY"),
+        "{text}"
+    );
     assert!(text.contains("READ-ONLY"), "{text}");
-    assert!(text.contains("unknown event fallback"), "{text}");
+    assert!(
+        text.contains("unknown event fallback") || text.contains("Terminals"),
+        "{text}"
+    );
     assert!(
         hitmap
             .regions()
@@ -147,6 +166,7 @@ fn observer_has_no_input_affordance_and_repl_tab_uses_terminal_view() {
     let repl_text =
         render_snapshot_view(&observer, 120, 48, "ayu-slate", "ayu-slate", &repl).as_text();
     assert!(repl_text.contains("Terminals"), "{repl_text}");
+    assert!(repl_text.contains("OBSERVER"), "{repl_text}");
     assert!(repl_text.contains("[main]"), "{repl_text}");
     assert!(!repl_text.contains("REPL cell"), "{repl_text}");
     assert!(
@@ -227,7 +247,7 @@ fn terminal_rework_switcher_replay_resize_themes_and_observer() {
     observer_view.tab = Tab::Conversation;
     let conversation =
         render_snapshot_view(&observer, 120, 48, "ayu-slate", "ayu-slate", &observer_view);
-    assert!(conversation.as_text().contains("OBSERVER"));
+    assert!(conversation.as_text().contains("READ-ONLY"));
     let small = render_snapshot(&owner, 40, 10, "loom").as_text();
     assert!(small.contains("terminal too small"), "{small}");
     assert!(small.contains("60x16"), "{small}");

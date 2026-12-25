@@ -33,6 +33,8 @@ def main() -> int:
         )
         try:
             client.wait(session, text="[main]", timeout_ms=4000)
+            client.keys(session, keys=["alt+2"])
+            client.wait(session, text="TERMINALS", timeout_ms=4000)
             screen = client.screen(session)
             text = screen["text"]
             for marker in (
@@ -48,6 +50,9 @@ def main() -> int:
                 "diff note.py",
                 "+new",
                 "unknown event fallback",
+                "REPL-Tools: automata.terminal.run, automata.fs.edit",
+                "REPL-Tools: automata.terminal.run, automata.knowledge.search",
+                "REPL-Tools: automata.terminal.start, automata.terminal.status",
             ):
                 require(marker in text, f"missing {marker!r} in terminal view:\n{text}")
             require("REPL cell" not in text, f"legacy REPL cell card rendered:\n{text}")
@@ -57,7 +62,6 @@ def main() -> int:
             )
             require("TERMINALS" in text, f"terminal switcher missing:\n{text}")
             client.screenshot(session, "terminal-view", str(ARTIFACTS))
-            client.keys(session, keys=["alt+2"])
             client.wait(session, text="REPLAY & JOURNAL", timeout_ms=4000)
             repl = client.screen(session)["text"]
             for marker in ("REPLAY & JOURNAL", "main-run-1", "generation", "re-execution can diverge"):
@@ -115,6 +119,8 @@ def main() -> int:
             observer_repl = client.screen(observer)["text"]
             require("fork branches session" not in observer_repl, observer_repl)
             require("fork disabled" in observer_repl, observer_repl)
+            require("REPL-Tools: automata.terminal.run" in observer_repl, observer_repl)
+            require("TERMINALS" in observer_repl, observer_repl)
             client.resize(observer, 80, 24)
             narrow = client.screen(observer)["text"]
             require("terminal too small" not in narrow, narrow)
