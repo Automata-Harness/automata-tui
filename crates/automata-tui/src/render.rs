@@ -4524,8 +4524,20 @@ fn conversation_document(
         let wrap_w = area.w.saturating_sub(4).max(16);
         let gutter = if spec.line_numbers { 5 } else { 1 };
         if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
-            for (block_index, block) in blocks.iter().enumerate() {
+            // Permission asks stay below every transcript block, including cells
+            // that arrive after the ask. Display-only ordering; the original
+            // block index is preserved for actions, selection and rewind.
+            let mut order: Vec<usize> = (0..blocks.len()).collect();
+            order.sort_by_key(|&index| (text(&blocks[index], "type") == "permission", index));
+            for block_index in order {
+                let block = &blocks[block_index];
                 let block_kind = text(block, "type");
+                if block_kind == "permission"
+                    && text(block, "action") != "operator.ask"
+                    && text(block, "state") != "pending"
+                {
+                    continue;
+                }
                 let block_start = flow.len();
                 match block_kind {
                     "user" => {
@@ -4923,14 +4935,9 @@ fn conversation_document(
                             }
                             flow.push(FlowLine::plain("", fg_style));
                         } else {
-                            let (state_label, state_style) = match state {
-                                "approved" => ("Permission approved", success.bold()),
-                                "denied" => ("Permission denied", danger.bold()),
-                                _ => ("Permission pending", warning.bold()),
-                            };
                             flow.push(FlowLine::plain(
-                                format!("{} {state_label}", glyphs.permission),
-                                state_style,
+                                format!("{} Permission pending", glyphs.permission),
+                                warning.bold(),
                             ));
                             for line in wrap(text(block, "ask"), wrap_w) {
                                 flow.push(FlowLine::plain(line, fg_style));
@@ -6485,7 +6492,7 @@ fn draw_modal(
                             if state == "pending" {
                                 pending_question = Some((block, options.clone()));
                             }
-                        } else {
+                        } else if state == "pending" {
                             lines.push(format!("{}  {}", action, text(block, "resource")));
                             lines.push(format!("state: {state}"));
                             lines.push(text(block, "ask").to_owned());
@@ -7786,5 +7793,60 @@ mod selection_tests {
             },
         };
         assert_eq!(selected_text(&resized, selection), "alpha");
+    }
+
+    #[test]
+    fn permission_blocks_render_after_cells_even_when_cells_arrive_later() {
+        use super::render_snapshot_view_frame;
+        use crate::ViewState;
+        let snapshot = serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [
+                {"type": "cell", "n": 1, "code": "first = 1", "state": "ok", "stdout": "", "result": "", "duration": "1 ms"},
+                {"type": "permission", "id": "perm_1", "action": "fs.write", "resource": "a.txt", "ask": "Allow fs.write on a.txt?", "state": "pending"},
+                {"type": "cell", "n": 2, "code": "second = 2", "state": "ok", "stdout": "", "result": "", "duration": "1 ms"}
+            ],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let view = ViewState::default();
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        let first = text.find("REPL cell 1").expect("first cell rendered");
+        let second = text.find("REPL cell 2").expect("later cell rendered");
+        let permission = text
+            .find("Permission pending")
+            .expect("permission rendered");
+        assert!(
+            first < second && second < permission,
+            "permission must render after later cells: first={first} second={second} permission={permission}\n{text}"
+        );
+    }
+
+    #[test]
+    fn answered_permission_blocks_are_not_displayed() {
+        use super::render_snapshot_view_frame;
+        use crate::ViewState;
+        let snapshot = serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [
+                {"type": "permission", "id": "perm_ok", "action": "fs.write", "resource": "a.txt", "ask": "Allow fs.write on a.txt?", "state": "approved"},
+                {"type": "permission", "id": "perm_no", "action": "fs.write", "resource": "b.txt", "ask": "Allow fs.write on b.txt?", "state": "denied"}
+            ],
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let view = ViewState::default();
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text = buffer.as_text();
+        assert!(!text.contains("Permission approved"), "{text}");
+        assert!(!text.contains("Permission denied"), "{text}");
+        assert!(!text.contains("Allow fs.write"), "{text}");
     }
 }

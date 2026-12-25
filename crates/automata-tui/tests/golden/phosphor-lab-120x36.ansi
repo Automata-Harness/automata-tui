@@ -2,33 +2,33 @@
  1 CONVERSATION  2 REPL 5  3 CONTEXT  4 INSTRUCTIONS  5 SYMBOLS  6 SUBAGENTS  7 DEBUG RAW    Alt-1..7 view  Ctrl-P cmd
 ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
   Fix streamed parser              New session          Review parser pa…   Investigate flak…   Audit symbols
-                            │ 069 │DECODER FLOW AFTER THE FIX
- // WORKSPACE               │ 070 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
-                            │ 071 │result
- automata                   │ 072 │Decoder flow after the fix
- branch: fix/streamed-cells │ 073 │
-                            │ 074 │Fixed
- // Subagents (0)           │ 075 │Cells now commit only when the block assembler reports a closed, valid input. The
-  none running              │ 076 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
-                            │ 077 │commit_ready stays annotated for compaction. The full patch and test log are
- ▾ Plugin activity          │ 078 │attached.
-  Go ui-panels              │ 079 │diff patch.diff  +4 −2
-  Automata.pty              │ 080 │@@ -186,7 +186,8 @@ def feed(chunk):
-                            │ 081 │-     if guess_kind(entry):
-                            │ 082 │-         commit(entry)
-                            │ 083 │+     if block.closed and block.valid:
-                            │ 084 │+         dispatch(entry)
-                            │ 085 │+     else:
-                            │ 086 │+         assembler.queue(entry)
-                            │ 087 │
-                            │ 088 │diff test-report.txt  14 passed · 2 skipped
+                            │ 065 │DECODER FLOW AFTER THE FIX
+ // WORKSPACE               │ 066 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
+                            │ 067 │result
+ automata                   │ 068 │Decoder flow after the fix
+ branch: fix/streamed-cells │ 069 │
+                            │ 070 │Fixed
+ // Subagents (0)           │ 071 │Cells now commit only when the block assembler reports a closed, valid input. The
+  none running              │ 072 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
+                            │ 073 │commit_ready stays annotated for compaction. The full patch and test log are
+ ▾ Plugin activity          │ 074 │attached.
+  Go ui-panels              │ 075 │diff patch.diff  +4 −2
+  Automata.pty              │ 076 │@@ -186,7 +186,8 @@ def feed(chunk):
+                            │ 077 │-     if guess_kind(entry):
+                            │ 078 │-         commit(entry)
+                            │ 079 │+     if block.closed and block.valid:
+                            │ 080 │+         dispatch(entry)
+                            │ 081 │+     else:
+                            │ 082 │+         assembler.queue(entry)
+                            │ 083 │
+                            │ 084 │diff test-report.txt  14 passed · 2 skipped
                             │      14 passed, 2 skipped in 1.42s
                             │
                             │      stream/parser.py::test_split_object_across_chunks PASSED
                             │      stream/parser.py::test_trailing_partial_object PASSED
                             │
-                            │ 094 │
-                            │ 095 │
+                            │ 090 │
+                            │ 091 │
                             │ ═════════════════════════════════════════════════════════════════════════════════════════
  // Context              5% │  ❯ Message the agent…
  ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │   deepseek-flash ▾   effort low ▾   build ▾                                    [ Send ]

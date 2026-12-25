@@ -141,19 +141,16 @@ fn every_block_kind_reaches_the_frame_at_120x36() {
     let snapshot = showcase();
     let buffer = render_snapshot(&snapshot, 140, 120, "loom");
     let text = buffer.as_text();
-    for needle in [
-        "You",
-        "Thinking summary",
-        "REPL cell",
-        "Permission approved",
-        "action: fs.write",
-        "patch",
-    ] {
+    for needle in ["You", "Thinking summary", "REPL cell", "patch"] {
         assert!(
             text.contains(needle),
             "missing `{needle}` in frame:\n{text}"
         );
     }
+    assert!(
+        !text.contains("Permission approved"),
+        "an answered permission is not displayed:\n{text}"
+    );
 }
 
 #[test]
@@ -241,7 +238,20 @@ fn layout_styles_are_distinct_and_fit() {
 
 #[test]
 fn modal_overlays_render_and_keep_width() {
-    let snapshot = showcase();
+    let mut snapshot = showcase();
+    if let Some(transcript) = snapshot
+        .get_mut("transcript")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        transcript.push(serde_json::json!({
+            "type": "permission",
+            "id": "perm_modal",
+            "action": "fs.write",
+            "resource": "src/stream/parser.py",
+            "ask": "Allow fs.write on src/stream/**?",
+            "state": "pending"
+        }));
+    }
     for (modal, expected) in [
         ("help", "Keyboard shortcuts"),
         ("palette", "Command palette"),

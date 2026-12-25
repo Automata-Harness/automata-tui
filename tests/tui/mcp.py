@@ -471,7 +471,8 @@ def _():
 
             client.keys(session, keys=["alt+p"])
             permission_modal = client.wait(session, text="┌ Permission")
-            assert_contains(permission_modal["text"], "state: approved")
+            assert_contains(permission_modal["text"], "No permission requests.")
+            assert_absent(permission_modal["text"], "Permission approved")
             assert_absent(permission_modal["text"], "[ Approve once ]")
             client.keys(session, keys=["esc"])
             client.wait(session, absent="┌ Permission")
@@ -530,8 +531,9 @@ def _():
             pending = client.screen(session)["text"]
             assert_contains(pending, "Alt-A/D permission")
             client.keys(session, keys=["alt+a"])
-            client.wait(session, text="Permission approved")
+            client.wait(session, absent="Permission pending")
             assert_true(client.actions(session)[-1]["decision"] == "once")
+            assert_true("Permission approved" not in client.screen(session)["text"])
             client.screenshot(session, "permission-approved")
         finally:
             client.close(session)
@@ -539,8 +541,9 @@ def _():
         session = client.open("permission")
         try:
             client.keys(session, keys=["alt+d"])
-            client.wait(session, text="Permission denied")
+            client.wait(session, absent="Permission pending")
             assert_true(client.actions(session)[-1]["decision"] == "deny")
+            assert_true("Permission denied" not in client.screen(session)["text"])
         finally:
             client.close(session)
 
@@ -549,8 +552,9 @@ def _():
             text = client.screen(session)["text"]
             col, row = token_position(text, "[ Deny ]")
             client.mouse(session, "click", col + 1, row + 1)
-            client.wait(session, text="Permission denied")
+            client.wait(session, absent="Permission pending")
             assert_true(client.actions(session)[-1]["decision"] == "deny")
+            assert_true("Permission denied" not in client.screen(session)["text"])
         finally:
             client.close(session)
 
@@ -560,8 +564,9 @@ def _():
             modal = client.wait(session, text="[ Approve once ]")
             col, row = token_position(modal["text"], "[ Approve once ]")
             client.mouse(session, "click", col + 3, row + 1)
-            client.wait(session, text="Permission approved")
+            client.wait(session, absent="Permission pending")
             assert_true(client.actions(session)[-1]["decision"] == "once")
+            assert_true("Permission approved" not in client.screen(session)["text"])
             client.screenshot(session, "permission-modal-approved")
         finally:
             client.close(session)
@@ -770,8 +775,9 @@ def _():
                 assert_contains(top["text"], needle)
             client.keys(session, keys=["end"])
             bottom = client.wait(session, text="FIXED")
-            for needle in ["Permission approved", "FIXED", "Go ui-panels"]:
+            for needle in ["FIXED", "Go ui-panels"]:
                 assert_contains(bottom["text"], needle)
+            assert_true("Permission approved" not in bottom["text"])
             client.resize(session, 40, 10)
             small = client.wait(session, text="terminal too small")
             assert_contains(small["text"], "60x16")

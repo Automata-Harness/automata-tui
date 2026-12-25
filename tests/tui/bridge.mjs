@@ -93,7 +93,8 @@ try {
     action: { type: 'permission_answer', permission: 'perm_demo', decision: 'once' },
   });
   const approved = await waitStatus('complete');
-  assert(approved.text.includes('Permission approved'), 'permission approved frame');
+  assert(!approved.text.includes('Permission approved'), 'permission answer shows no result');
+  assert(!approved.text.includes('Permission pending'), 'permission prompt is removed');
 
   const invalid = await call('unknown-method', {});
   assert(typeof invalid.error === 'string', 'unknown method error');

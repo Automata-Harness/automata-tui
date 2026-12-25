@@ -590,8 +590,8 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                     if lower_permission {
                         transcript.push(json!({
                             "type": "permission", "id": "perm_demo", "action": "fs.write",
-                            "resource": "allowed.txt", "ask": "Allow fs.write on allowed.txt?",
-                            "state": "pending"
+                            "resource": "allowed.txt", "pattern": "*",
+                            "ask": "Allow fs.write on *?", "state": "pending"
                         }));
                     } else {
                         transcript.push(json!({
@@ -617,19 +617,18 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
             }
             set_status(state, "stopped");
             if let Some(transcript) = state.get_mut("transcript").and_then(Value::as_array_mut) {
-                for block in transcript {
+                for block in &mut *transcript {
                     if block.get("type") == Some(&json!("cell"))
                         && block.get("state") == Some(&json!("running"))
                     {
                         block["state"] = json!("cancelled");
                         block["stdout"] = json!("interrupted by user\n");
                     }
-                    if block.get("type") == Some(&json!("permission"))
-                        && block.get("state") == Some(&json!("pending"))
-                    {
-                        block["state"] = json!("denied");
-                    }
                 }
+                transcript.retain(|block| {
+                    !(block.get("type") == Some(&json!("permission"))
+                        && block.get("state") == Some(&json!("pending")))
+                });
             }
         }
         "permission_answer" => {
@@ -638,36 +637,29 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let decision = action.get("decision").and_then(Value::as_str).unwrap_or("");
-            let new_state = match decision {
+            let approved = match decision {
                 "approve" | "approved" | "allow" | "once" | "session" | "workspace" | "global" => {
-                    "approved"
+                    true
                 }
-                "deny" | "denied" => "denied",
+                "deny" | "denied" => false,
                 _ => return Err(format!("unknown permission decision `{decision}`")),
             };
             let mut found = false;
             if let Some(transcript) = state.get_mut("transcript").and_then(Value::as_array_mut) {
-                for block in transcript {
-                    if block.get("type") == Some(&json!("permission"))
+                transcript.retain(|block| {
+                    let hit = block.get("type") == Some(&json!("permission"))
                         && (permission.is_empty()
-                            || block.get("id").and_then(Value::as_str) == Some(permission))
-                    {
-                        block["state"] = json!(new_state);
+                            || block.get("id").and_then(Value::as_str) == Some(permission));
+                    if hit {
                         found = true;
                     }
-                }
+                    !hit
+                });
             }
             if !found {
                 return Err(String::from("unknown permission"));
             }
-            set_status(
-                state,
-                if new_state == "approved" {
-                    "complete"
-                } else {
-                    "stopped"
-                },
-            );
+            set_status(state, if approved { "complete" } else { "stopped" });
         }
         "new_session" => {
             let revision = state.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
@@ -1988,7 +1980,7 @@ fn permission() -> Value {
     ]);
     state["transcript"] = json!([
         {"type": "user", "id": "u-perm", "text": "Apply the parser patch with permission."},
-        {"type": "permission", "id": "perm_demo", "action": "fs.write", "resource": "src/stream/parser.py", "ask": "Apply the parser patch to src/stream/parser.py?", "state": "pending"}
+        {"type": "permission", "id": "perm_demo", "action": "fs.write", "resource": "src/stream/parser.py", "pattern": "src/stream/**", "ask": "Allow fs.write on src/stream/**?", "state": "pending"}
     ]);
     state
 }

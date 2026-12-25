@@ -695,7 +695,7 @@
         },
         {
           "op": "wait",
-          "text": "Permission approved"
+          "absent": "Permission pending"
         }
       ],
       "expect": [
@@ -718,7 +718,7 @@
         },
         {
           "op": "wait",
-          "text": "Permission denied"
+          "absent": "Permission pending"
         }
       ],
       "expect": [
@@ -741,7 +741,7 @@
         },
         {
           "op": "wait",
-          "text": "Permission approved"
+          "absent": "Permission pending"
         }
       ],
       "expect": [
@@ -1022,9 +1022,6 @@
         }
       ],
       "expect": [
-        {
-          "text": "Permission approved"
-        },
         {
           "text": "FIXED"
         },
