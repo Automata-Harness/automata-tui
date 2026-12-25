@@ -1390,6 +1390,65 @@ fn palette_items_with_transparency(
             }
         }
     }
+    if let Some(registry) = snapshot.get("plugin_registry") {
+        let installed = registry
+            .get("state")
+            .and_then(|state| state.get("packages"))
+            .and_then(Value::as_object);
+        if let Some(packages) = registry.get("packages").and_then(Value::as_array) {
+            for package in packages {
+                let Some(name) = package.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                items.push(PaletteItem {
+                    id: format!("plugin_registry_preview:{name}"),
+                    label: format!("Registry: preview {name}"),
+                });
+                items.push(PaletteItem {
+                    id: format!("plugin_registry_install:{name}"),
+                    label: format!("Registry: install {name}"),
+                });
+            }
+        }
+        if let Some(packages) = installed {
+            for (name, package) in packages {
+                let version = package
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let disabled = package
+                    .get("disabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                items.push(PaletteItem {
+                    id: format!(
+                        "plugin_registry_{}:{name}",
+                        if disabled { "enable" } else { "disable" }
+                    ),
+                    label: format!(
+                        "Registry: {} {name} {version}",
+                        if disabled { "enable" } else { "disable" }
+                    ),
+                });
+                if !disabled {
+                    items.push(PaletteItem {
+                        id: format!("plugin_registry_update:{name}"),
+                        label: format!("Registry: update {name} (installed {version})"),
+                    });
+                    if package
+                        .get("history")
+                        .and_then(Value::as_array)
+                        .is_some_and(|history| !history.is_empty())
+                    {
+                        items.push(PaletteItem {
+                            id: format!("plugin_registry_rollback:{name}"),
+                            label: format!("Registry: rollback {name} from {version}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
     if let Some(data) = snapshot.get("notifications") {
         let enabled = data
             .get("enabled")

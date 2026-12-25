@@ -5613,6 +5613,49 @@ fn execute_palette(
         }
         return;
     }
+    for (prefix, action_type, verb) in [
+        (
+            "plugin_registry_preview:",
+            "plugin_registry_preview",
+            "preview",
+        ),
+        (
+            "plugin_registry_install:",
+            "plugin_registry_install",
+            "install",
+        ),
+        (
+            "plugin_registry_update:",
+            "plugin_registry_update",
+            "update",
+        ),
+        (
+            "plugin_registry_disable:",
+            "plugin_registry_disable",
+            "disable",
+        ),
+        (
+            "plugin_registry_enable:",
+            "plugin_registry_enable",
+            "enable",
+        ),
+        (
+            "plugin_registry_rollback:",
+            "plugin_registry_rollback",
+            "rollback",
+        ),
+    ] {
+        if let Some(package) = id.strip_prefix(prefix) {
+            if report_action(
+                client,
+                json!({"type": action_type, "package": package}),
+                view,
+            ) {
+                view.notice = Some(format!("Registry {verb}: {package}"));
+            }
+            return;
+        }
+    }
     if id == "automation_pause" {
         if report_action(client, json!({"type": "automation_pause"}), view) {
             view.notice = Some(String::from("Automation scheduler paused"));
