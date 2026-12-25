@@ -5322,6 +5322,327 @@ fn push_markdown_source(
     }
 }
 
+fn terminal_sanitize(input: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\t' || ch == '\r' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.push('\u{b7}');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.chars().count() <= max_chars {
+        return out;
+    }
+    let keep = max_chars.saturating_sub(14);
+    out.chars().take(keep).collect::<String>() + "… [truncated]"
+}
+
+fn terminal_fallback(event: &Value) -> String {
+    let kind = event
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            payload
+                .get("diff")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    if matches!(
+        kind,
+        "run_started" | "output_delta" | "semantic_cell" | "run_finished" | "terminal_state"
+    ) {
+        if let Some(text) = text {
+            return terminal_sanitize(&text, 4096);
+        }
+    } else if let Some(text) = text {
+        return format!("[{kind}] {}", terminal_sanitize(&text, 4096));
+    }
+    match kind {
+        "run_finished" => format!(
+            "[run finished: {}]",
+            payload
+                .get("run_state")
+                .and_then(Value::as_str)
+                .unwrap_or("done")
+        ),
+        "terminal_state" => format!(
+            "[terminal {}]",
+            payload
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("updated")
+        ),
+        other => format!("[{other}] {}", terminal_sanitize(&payload.to_string(), 512)),
+    }
+}
+
+pub(crate) fn terminal_view_lines(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+) -> Vec<(String, Style)> {
+    let terminals = snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            snapshot
+                .get("terminal_snapshot")
+                .and_then(|value| value.get("terminals"))
+                .and_then(Value::as_array)
+        })
+        .cloned()
+        .unwrap_or_default();
+    if terminals.is_empty() {
+        return Vec::new();
+    }
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let fg_style = fg(theme, "text");
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent");
+    let success = fg(theme, "success");
+    let danger = fg(theme, "danger");
+    let warning = fg(theme, "warning");
+    let add_style = fg(theme, "diff-add");
+    let remove_style = fg(theme, "diff-remove");
+    let wrap_w = width.saturating_sub(4).max(16);
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    if observer {
+        lines.push((
+            String::from("OBSERVER · READ-ONLY · no input/run/terminate"),
+            warning.bold(),
+        ));
+    }
+    for terminal in &terminals {
+        let id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+        let purpose = terminal
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or("python terminal");
+        let state = terminal
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+        let read_only = observer
+            || terminal
+                .get("read_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut header = format!("[{id}] {purpose} · {state}");
+        if unread > 0 {
+            header.push_str(&format!(" · {unread} unread"));
+        }
+        if read_only {
+            header.push_str(" · READ-ONLY");
+        }
+        let state_style = match state {
+            "running" => warning.bold(),
+            "exited" => success.bold(),
+            "interrupted" | "terminated" => danger.bold(),
+            _ => accent.bold(),
+        };
+        lines.push((header, state_style));
+        if let Some(events) = terminal.get("events").and_then(Value::as_array) {
+            for event in events {
+                let kind = event
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                match kind {
+                    "run_started" => {
+                        let run_id = payload
+                            .get("run_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("run");
+                        lines.push((format!("  ── run {run_id} ──"), muted));
+                        let code = terminal_sanitize(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            4096,
+                        );
+                        for line in code.lines() {
+                            for wrapped in wrap(line, wrap_w) {
+                                lines.push((format!("  > {wrapped}"), fg_style));
+                            }
+                        }
+                    }
+                    "output_delta" => {
+                        let text = terminal_sanitize(
+                            payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                            8192,
+                        );
+                        for line in text.lines() {
+                            for wrapped in wrap(line, wrap_w) {
+                                lines.push((format!("  {wrapped}"), fg_style));
+                            }
+                        }
+                    }
+                    "semantic_cell" => {
+                        let cell = payload
+                            .get("cell")
+                            .and_then(Value::as_str)
+                            .unwrap_or("semantic");
+                        match cell {
+                            "diff" => {
+                                let path =
+                                    payload.get("path").and_then(Value::as_str).unwrap_or("");
+                                let summary = payload
+                                    .get("summary")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("diff");
+                                lines.push((
+                                    format!("  diff {path} · {}", terminal_sanitize(summary, 120)),
+                                    accent.bold(),
+                                ));
+                                let diff = terminal_sanitize(
+                                    payload.get("diff").and_then(Value::as_str).unwrap_or(""),
+                                    8192,
+                                );
+                                for line in diff.lines() {
+                                    let style = if line.starts_with('+') {
+                                        add_style
+                                    } else if line.starts_with('-') {
+                                        remove_style
+                                    } else {
+                                        muted
+                                    };
+                                    for wrapped in wrap(line, wrap_w) {
+                                        lines.push((format!("  {wrapped}"), style));
+                                    }
+                                }
+                            }
+                            "table" => {
+                                let columns: Vec<String> = payload
+                                    .get("columns")
+                                    .and_then(Value::as_array)
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .take(16)
+                                            .map(|item| terminal_sanitize(&item.to_string(), 64))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                lines.push((
+                                    format!("  table · {}", columns.join(" │ ")),
+                                    accent.bold(),
+                                ));
+                                if let Some(rows) = payload.get("rows").and_then(Value::as_array) {
+                                    for row in rows.iter().take(32) {
+                                        if let Some(cells) = row.as_array() {
+                                            let text = cells
+                                                .iter()
+                                                .take(16)
+                                                .map(|cell| {
+                                                    terminal_sanitize(&cell.to_string(), 64)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" │ ");
+                                            lines.push((format!("  {text}"), fg_style));
+                                        }
+                                    }
+                                }
+                            }
+                            "markdown" => {
+                                let text = terminal_sanitize(
+                                    payload.get("text").and_then(Value::as_str).unwrap_or(""),
+                                    8192,
+                                );
+                                for line in text.lines() {
+                                    for wrapped in wrap(line, wrap_w) {
+                                        lines.push((format!("  {wrapped}"), fg_style));
+                                    }
+                                }
+                            }
+                            _ => {
+                                let text = terminal_sanitize(&payload.to_string(), 512);
+                                lines.push((format!("  [{cell}] {text}"), muted));
+                            }
+                        }
+                    }
+                    "run_finished" => {
+                        let run_state = payload
+                            .get("run_state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("done");
+                        lines.push((format!("  run finished · {run_state}"), muted));
+                        if let Some(exception) = payload
+                            .get("exception")
+                            .and_then(Value::as_str)
+                            .filter(|value| !value.is_empty())
+                        {
+                            for line in terminal_sanitize(exception, 4096).lines() {
+                                for wrapped in wrap(line, wrap_w) {
+                                    lines.push((format!("  {wrapped}"), danger));
+                                }
+                            }
+                        }
+                    }
+                    "terminal_state" => {
+                        lines.push((format!("  {}", terminal_fallback(event)), muted));
+                    }
+                    _ => {
+                        for line in terminal_fallback(event).lines() {
+                            lines.push((format!("  {line}"), muted));
+                        }
+                    }
+                }
+            }
+        }
+        lines.push((String::new(), fg_style));
+    }
+    lines
+}
+
 thread_local! {
     static CONVERSATION_CACHE: std::cell::RefCell<Option<(ConversationKey, std::rc::Rc<ConversationDocument>)>> =
         const { std::cell::RefCell::new(None) };
@@ -5368,6 +5689,16 @@ fn conversation_document(
         let mut sources: Vec<String> = Vec::new();
         let wrap_w = area.w.saturating_sub(4).max(16);
         let gutter = if spec.line_numbers { 5 } else { 1 };
+        let has_terminals = snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        if has_terminals {
+            for (line, style) in terminal_view_lines(snapshot, theme, wrap_w) {
+                flow.push(FlowLine::plain(line, style));
+            }
+            flow.push(FlowLine::plain("", fg_style));
+        }
         if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
             for (block_index, block) in blocks.iter().enumerate() {
                 let block_kind = text(block, "type");
@@ -5626,6 +5957,7 @@ fn conversation_document(
                             &mut toggle_lines,
                         );
                     }
+                    "cell" if has_terminals => {}
                     "cell" => {
                         let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
                         let state = text(block, "state");
@@ -6275,6 +6607,38 @@ fn render_composer(
     regions: &mut HitMap,
 ) {
     if rect.h < 4 || rect.w < 20 {
+        return;
+    }
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if observer {
+        let surface = widget_surface(theme, view.transparent_background, "surface", "text");
+        let border = fg(theme, "border");
+        let warning = fg(theme, "warning");
+        fill(buffer, rect, surface);
+        rule(buffer, rect.x, rect.y, rect.w, '─', border);
+        rule(
+            buffer,
+            rect.x,
+            rect.bottom().saturating_sub(1),
+            rect.w,
+            '─',
+            border,
+        );
+        write(
+            buffer,
+            rect.x + 2,
+            rect.y + 1,
+            "Observer view · read-only transcript · input disabled",
+            rect.w.saturating_sub(4),
+            warning.bold(),
+        );
         return;
     }
     let glyphs = spec.glyphs();

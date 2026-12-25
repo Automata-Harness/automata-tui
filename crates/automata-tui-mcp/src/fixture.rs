@@ -2048,6 +2048,29 @@ pub fn scenario_value(name: &str) -> Option<Value> {
     let mut value = match name {
         "empty" => base_snapshot(),
         "showcase" => showcase(),
+        "terminal" => terminal(),
+        "terminal_observer" => {
+            let mut state = terminal();
+            state["read_only"] = json!(true);
+            state["observer"] = json!(true);
+            if let Some(terminals) = state.get_mut("terminals").and_then(Value::as_array_mut) {
+                for terminal in terminals {
+                    terminal["read_only"] = json!(true);
+                    if let Some(events) = terminal.get_mut("events").and_then(Value::as_array_mut) {
+                        for event in events {
+                            event["read_only"] = json!(true);
+                        }
+                    }
+                }
+            }
+            if let Some(envelope) = state
+                .get_mut("terminal_snapshot")
+                .and_then(Value::as_object_mut)
+            {
+                envelope.insert(String::from("read_only"), json!(true));
+            }
+            state
+        }
         "permission" => permission(),
         "streaming" => streaming(),
         "long" => long(),
@@ -2061,6 +2084,64 @@ pub fn scenario_value(name: &str) -> Option<Value> {
     }
     sync_open_sessions(&mut value);
     Some(value)
+}
+
+fn terminal() -> Value {
+    let mut state = base_snapshot();
+    state["status"] = json!("complete");
+    state["style"] = json!("ayu-slate");
+    state["theme"] = json!("ayu-slate");
+    state["session"]["title"] = json!("Terminal workspace");
+    state["session"]["status"] = json!("complete");
+    state["sessions"] = json!([
+        {"id": "sess_fixture", "title": "Terminal workspace", "status": "complete", "cells": 2, "active": true}
+    ]);
+    state["transcript"] = json!([
+        {"type": "user", "id": "u-terminal", "text": "Inspect the terminal transcript and run a live probe."},
+        {"type": "cell", "id": "cell-legacy", "n": 0, "terminal_id": "main", "code": "print('legacy cell must not render as a REPL card')", "state": "ok", "stdout": "legacy\n", "result": "", "annotations": []}
+    ]);
+    let main_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "run_started", "cursor": "c0:1", "read_only": false, "payload": {"run_id": "main-run-1", "kind": "run_boundary", "state": "ok", "text": "print('main ready')\n21 * 2"}},
+        {"schema": "automata.terminal-event.v1", "seq": 2, "ts_ms": 2000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "output_delta", "cursor": "c0:2", "read_only": false, "payload": {"text": "main ready\n42", "stream": "stdout"}},
+        {"schema": "automata.terminal-event.v1", "seq": 3, "ts_ms": 3000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:3", "read_only": false, "payload": {"cell": "diff", "path": "note.py", "summary": "Edited note.py", "diff": "--- a/note.py\n+++ b/note.py\n@@ -1 +1 @@\n-old\n+new\n"}},
+        {"schema": "automata.terminal-event.v1", "seq": 4, "ts_ms": 4000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:4", "read_only": false, "payload": {"cell": "table", "columns": ["file", "result"], "rows": [["note.py", "ok"]]}},
+        {"schema": "automata.terminal-event.v1", "seq": 5, "ts_ms": 5000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:5", "read_only": false, "payload": {"cell": "markdown", "text": "**Edited** note.py safely"}},
+        {"schema": "automata.terminal-event.v1", "seq": 6, "ts_ms": 6000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": "main-run-1", "kind": "run_finished", "cursor": "c0:6", "read_only": false, "payload": {"run_state": "ok", "exception": null}},
+        {"schema": "automata.terminal-event.v1", "seq": 7, "ts_ms": 7000, "chat_session_id": "sess_fixture", "terminal_id": "main", "run_id": null, "kind": "mystery_event", "cursor": "c0:7", "read_only": false, "payload": {"text": "unknown event fallback"}}
+    ]);
+    let worker_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "worker", "run_id": "worker-run-1", "kind": "run_started", "cursor": "c0:1", "read_only": false, "payload": {"run_id": "worker-run-1", "kind": "run_boundary", "state": "running", "text": "print('live line')"}},
+        {"schema": "automata.terminal-event.v1", "seq": 2, "ts_ms": 2000, "chat_session_id": "sess_fixture", "terminal_id": "worker", "run_id": "worker-run-1", "kind": "output_delta", "cursor": "c0:2", "read_only": false, "payload": {"text": "live line\n", "stream": "stdout"}}
+    ]);
+    let build_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "build", "run_id": "build-run-1", "kind": "output_delta", "cursor": "c0:1", "read_only": false, "payload": {"text": "built\n"}}
+    ]);
+    let retired_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_fixture", "terminal_id": "retired", "run_id": null, "kind": "terminal_state", "cursor": "c0:1", "read_only": false, "payload": {"state": "terminated"}}
+    ]);
+    state["terminals"] = json!([
+        {"schema": "automata.terminal.v1", "id": "main", "chat_session_id": "sess_fixture", "kind": "python", "state": "idle", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "primary python", "created_at_ms": 0, "cursor": "c0:7", "unread": 2, "active_run_id": null, "program": null, "events": main_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "worker", "chat_session_id": "sess_fixture", "kind": "python", "state": "running", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "worker build", "created_at_ms": 0, "cursor": "c0:2", "unread": 0, "active_run_id": "worker-run-1", "program": null, "events": worker_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "build", "chat_session_id": "sess_fixture", "kind": "program", "state": "exited", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "build program", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "events": build_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "retired", "chat_session_id": "sess_fixture", "kind": "python", "state": "terminated", "owner_chat_session_id": "sess_fixture", "read_only": false, "purpose": "retired terminal", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "events": retired_events, "runs": []}
+    ]);
+    state["terminal_snapshot"] = json!({
+        "schema": "automata.terminal-snapshot.v1",
+        "chat_session_id": "sess_fixture",
+        "caller_chat_session_id": "sess_fixture",
+        "generated_at_ms": 1000,
+        "read_only": false,
+        "generated_from": "registry",
+        "sequence": 10,
+        "terminals": state["terminals"],
+        "tombstones": [],
+        "subscriptions": [],
+        "pending_notifications": [],
+        "budget": {"max_chars": 8000, "used_chars": 0, "truncated": false}
+    });
+    state["terminal_deltas"] = json!([]);
+    state["repl"] = json!({"count": 0, "annotations": [], "cells": []});
+    state
 }
 
 fn showcase() -> Value {

@@ -468,6 +468,55 @@ fn cell_state_label(state: &str) -> &'static str {
     }
 }
 
+fn render_terminal_repl(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    area: Rect,
+) {
+    let body_y = heading(
+        buffer,
+        theme,
+        area,
+        "Terminals",
+        "Continuous terminal transcript per terminal; run boundaries are protocol metadata.",
+        None,
+    );
+    let status_y = area.bottom().saturating_sub(1);
+    let body = Rect::new(area.x, body_y, area.w, status_y.saturating_sub(body_y));
+    let bg = if view.transparent_background {
+        fg(theme, "text")
+    } else {
+        solid(theme, "bg", "text")
+    };
+    let lines: Vec<BlockLine> = crate::render::terminal_view_lines(snapshot, theme, body.w)
+        .into_iter()
+        .map(|(text, style)| BlockLine::text(text, style, bg, 0))
+        .collect();
+    let max_scroll = draw_lines(buffer, &lines, body, view.scroll, bg);
+    let top = view.scroll.min(max_scroll);
+    let terminal_count = snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let indicator = format!(
+        "{terminal_count} terminals · line {}/{} ",
+        if lines.is_empty() { 0 } else { top + 1 },
+        lines.len()
+    );
+    if status_y < area.bottom() {
+        write_right(
+            buffer,
+            area.x,
+            status_y,
+            area.w,
+            &indicator,
+            fg(theme, "muted"),
+        );
+    }
+}
+
 pub(crate) fn render_repl(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -476,6 +525,14 @@ pub(crate) fn render_repl(
     area: Rect,
     regions: &mut crate::render::HitMap,
 ) {
+    if snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+    {
+        render_terminal_repl(buffer, snapshot, theme, view, area);
+        return;
+    }
     let cells_len = repl_cells_len(snapshot);
     let action = if view.repl_raw {
         "[ Rendered ]"

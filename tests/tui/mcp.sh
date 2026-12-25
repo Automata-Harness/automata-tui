@@ -66,6 +66,7 @@ PLUGIN_ENTRY
     (cd "$src" && go build -o "$GATE_BUNDLE/$name/$entry" .)
 done
 python3 tests/tui/mcp.py
+python3 tests/tui/mcp_terminal.py
 python3 tests/tui/mcp_complete.py
 python3 tests/tui/explore.py
 python3 tests/tui/fuzz.py 8 18

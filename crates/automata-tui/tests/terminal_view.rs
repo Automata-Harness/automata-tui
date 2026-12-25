@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! T-13 TUI terminal view state/golden tests.
+
+#![allow(clippy::expect_used, clippy::field_reassign_with_default)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use automata_tui::tabs::Tab;
+use automata_tui::{ViewState, render_snapshot, render_snapshot_view, render_snapshot_view_frame};
+use serde_json::{Value, json};
+
+fn snapshot(observer: bool) -> Value {
+    let mut value = json!({
+        "epoch": 1,
+        "revision": 2,
+        "status": "complete",
+        "style": "ayu-slate",
+        "theme": "ayu-slate",
+        "read_only": observer,
+        "observer": observer,
+        "session": {
+            "id": "sess_terminal", "title": "Terminal workspace", "branch": "main",
+            "model": "deepseek-v4.1-flash-1214", "provider": "refuseless",
+            "agent": "implementer", "status": "complete", "effort": "medium"
+        },
+        "sessions": [
+            {"id": "sess_terminal", "title": "Terminal workspace", "status": "complete", "cells": 2, "active": true, "updated_at": 2}
+        ],
+        "open_sessions": [
+            {"id": "sess_terminal", "title": "Terminal workspace", "status": "complete", "cells": 2, "active": true, "updated_at": 2}
+        ],
+        "workspace": {"name": "workspace", "path": "/tmp/opencode/workspace"},
+        "transcript": [
+            {"type": "user", "id": "u-terminal", "text": "Inspect the terminal transcript."},
+            {"type": "cell", "id": "legacy-cell", "n": 0, "terminal_id": "main", "code": "print('legacy cell must not render as a REPL card')", "state": "ok", "stdout": "legacy\n", "result": "", "annotations": []}
+        ],
+        "context": {"used": 10, "window": 1000, "percent": 1, "rounds": []},
+        "repl": {"count": 0, "annotations": [], "cells": []},
+        "instructions": [],
+        "symbols": [],
+        "subagents": [],
+        "models": [],
+        "agents": [],
+        "provider": {"name": "refuseless", "auth": "present", "status": "ready"},
+        "plugins": [],
+        "run": {"model": "m", "turns": 0, "events": []},
+        "effort": {"level": "medium", "model": "deepseek-v4.1-flash-1214", "offered": ["low", "medium"]}
+    });
+    let main_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": "main-run-1", "kind": "run_started", "cursor": "c0:1", "read_only": observer, "payload": {"run_id": "main-run-1", "kind": "run_boundary", "state": "ok", "text": "print('main ready')\n21 * 2"}},
+        {"schema": "automata.terminal-event.v1", "seq": 2, "ts_ms": 2000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": "main-run-1", "kind": "output_delta", "cursor": "c0:2", "read_only": observer, "payload": {"text": "main ready\n42", "stream": "stdout"}},
+        {"schema": "automata.terminal-event.v1", "seq": 3, "ts_ms": 3000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:3", "read_only": observer, "payload": {"cell": "diff", "path": "note.py", "summary": "Edited note.py", "diff": "--- a/note.py\n+++ b/note.py\n@@ -1 +1 @@\n-old\n+new\n"}},
+        {"schema": "automata.terminal-event.v1", "seq": 4, "ts_ms": 4000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:4", "read_only": observer, "payload": {"cell": "table", "columns": ["file", "result"], "rows": [["note.py", "ok"]]}},
+        {"schema": "automata.terminal-event.v1", "seq": 5, "ts_ms": 5000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": "main-run-1", "kind": "semantic_cell", "cursor": "c0:5", "read_only": observer, "payload": {"cell": "markdown", "text": "**Edited** note.py safely"}},
+        {"schema": "automata.terminal-event.v1", "seq": 6, "ts_ms": 6000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": "main-run-1", "kind": "run_finished", "cursor": "c0:6", "read_only": observer, "payload": {"run_state": "ok", "exception": null}},
+        {"schema": "automata.terminal-event.v1", "seq": 7, "ts_ms": 7000, "chat_session_id": "sess_terminal", "terminal_id": "main", "run_id": null, "kind": "mystery_event", "cursor": "c0:7", "read_only": observer, "payload": {"text": "unknown event fallback"}}
+    ]);
+    let worker_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_terminal", "terminal_id": "worker", "run_id": "worker-run-1", "kind": "run_started", "cursor": "c0:1", "read_only": observer, "payload": {"run_id": "worker-run-1", "kind": "run_boundary", "state": "running", "text": "print('live line')"}},
+        {"schema": "automata.terminal-event.v1", "seq": 2, "ts_ms": 2000, "chat_session_id": "sess_terminal", "terminal_id": "worker", "run_id": "worker-run-1", "kind": "output_delta", "cursor": "c0:2", "read_only": observer, "payload": {"text": "live line\n", "stream": "stdout"}}
+    ]);
+    let build_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_terminal", "terminal_id": "build", "run_id": "build-run-1", "kind": "output_delta", "cursor": "c0:1", "read_only": observer, "payload": {"text": "built\n"}}
+    ]);
+    let retired_events = json!([
+        {"schema": "automata.terminal-event.v1", "seq": 1, "ts_ms": 1000, "chat_session_id": "sess_terminal", "terminal_id": "retired", "run_id": null, "kind": "terminal_state", "cursor": "c0:1", "read_only": observer, "payload": {"state": "terminated"}}
+    ]);
+    value["terminals"] = json!([
+        {"schema": "automata.terminal.v1", "id": "main", "chat_session_id": "sess_terminal", "kind": "python", "state": "idle", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "primary python", "created_at_ms": 0, "cursor": "c0:7", "unread": 2, "active_run_id": null, "program": null, "events": main_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "worker", "chat_session_id": "sess_terminal", "kind": "python", "state": "running", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "worker build", "created_at_ms": 0, "cursor": "c0:2", "unread": 0, "active_run_id": "worker-run-1", "program": null, "events": worker_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "build", "chat_session_id": "sess_terminal", "kind": "program", "state": "exited", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "build program", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "events": build_events, "runs": []},
+        {"schema": "automata.terminal.v1", "id": "retired", "chat_session_id": "sess_terminal", "kind": "python", "state": "terminated", "owner_chat_session_id": "sess_terminal", "read_only": observer, "purpose": "retired terminal", "created_at_ms": 0, "cursor": "c0:1", "unread": 0, "active_run_id": null, "program": null, "events": retired_events, "runs": []}
+    ]);
+    value
+}
+
+fn view(tab: Tab) -> ViewState {
+    let mut view = ViewState::default();
+    view.tab = tab;
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.theme_override = automata_tui::custom::UiCatalogs::bundled()
+        .themes
+        .get("ayu-slate")
+        .ok()
+        .cloned();
+    view
+}
+
+#[test]
+fn terminal_view_golden_and_states() {
+    let owner = snapshot(false);
+    let first = render_snapshot(&owner, 120, 48, "ayu-slate");
+    let second = render_snapshot(&owner, 120, 48, "ayu-slate");
+    let text = first.as_text();
+    assert_eq!(
+        text,
+        second.as_text(),
+        "terminal frames must be deterministic"
+    );
+    for marker in [
+        "[main]",
+        "primary python",
+        "[worker]",
+        "worker build",
+        "running",
+        "[build]",
+        "exited",
+        "[retired]",
+        "terminated",
+        "diff note.py",
+        "+new",
+        "table",
+        "unknown event fallback",
+    ] {
+        assert!(text.contains(marker), "missing {marker} in:\n{text}");
+    }
+    assert!(!text.contains("REPL cell"), "{text}");
+    assert!(!text.contains("legacy cell must not render"), "{text}");
+    let golden =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/terminal-view-120x48.txt");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::write(&golden, &text).expect("write terminal golden");
+    }
+    let expected = fs::read_to_string(&golden).expect("read terminal golden");
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn observer_has_no_input_affordance_and_repl_tab_uses_terminal_view() {
+    let observer = snapshot(true);
+    let view_state = view(Tab::Conversation);
+    let (buffer, hitmap) =
+        render_snapshot_view_frame(&observer, 120, 48, "ayu-slate", "ayu-slate", &view_state);
+    let text = buffer.as_text();
+    assert!(text.contains("OBSERVER · READ-ONLY"), "{text}");
+    assert!(text.contains("READ-ONLY"), "{text}");
+    assert!(text.contains("unknown event fallback"), "{text}");
+    assert!(
+        hitmap
+            .regions()
+            .iter()
+            .all(|region| !region.id.starts_with("composer.")),
+        "observer must not expose composer/input regions"
+    );
+    let repl = view(Tab::Repl);
+    let repl_text =
+        render_snapshot_view(&observer, 120, 48, "ayu-slate", "ayu-slate", &repl).as_text();
+    assert!(repl_text.contains("Terminals"), "{repl_text}");
+    assert!(repl_text.contains("[main]"), "{repl_text}");
+    assert!(!repl_text.contains("REPL cell"), "{repl_text}");
+    assert!(
+        !repl_text.contains("legacy cell must not render"),
+        "{repl_text}"
+    );
+}

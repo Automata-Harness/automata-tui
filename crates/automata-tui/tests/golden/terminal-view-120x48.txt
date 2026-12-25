@@ -1,0 +1,48 @@
+ ◆ automata / harness                                                                                       ● Complete
+ Conversation REPL Context Instructions Symbols Subagents Debug raw               Alt-1..7 switch tab  Ctrl-P commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Terminal workspace     + new
+                            │  [main] primary python · idle · 2 unread
+ workspace                  │    ── run main-run-1 ──
+ ⑂ main                     │    > print('main ready')
+                            │    > 21 * 2
+ Subagents (0)              │    main ready
+  none running              │    42
+                            │    diff note.py · Edited note.py
+                            │    --- a/note.py
+                            │    +++ b/note.py
+                            │    @@ -1 +1 @@
+                            │    -old
+                            │    +new
+                            │    table · "file" │ "result"
+                            │    "note.py" │ "ok"
+                            │    **Edited** note.py safely
+                            │    run finished · ok
+                            │    [mystery_event] unknown event fallback
+                            │
+                            │  [worker] worker build · running
+                            │    ── run worker-run-1 ──
+                            │    > print('live line')
+                            │    live line
+                            │
+                            │  [build] build program · exited
+                            │    built
+                            │
+                            │  [retired] retired terminal · terminated
+                            │    [terminal terminated]
+                            │
+                            │
+                            │                          You
+                            │                          Inspect the terminal transcript.
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+ Context                 1% │
+ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │ ┌───────────────────────────────────────────────────────────────────────────────────────┐
+ 10 / 1,000 tokens          │ │ ❯ Message the agent…                                                                  │
+ Rust web backend           │ │  deepseek-v4.1-flash-1214 ▾   effort medium ▾   build ▾                      [ Send ] │
+                            │ └───────────────────────────────────────────────────────────────────────────────────────┘
+                            │  F1 help   Ctrl-P commands   Shift-Tab agent   Ctrl-T effort      /tmp/opencode/workspace
