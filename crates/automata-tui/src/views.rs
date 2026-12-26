@@ -975,7 +975,6 @@ struct DebugRawKey {
 
 struct DebugRawDoc {
     plain_lines: Vec<String>,
-    highlighted: Vec<Vec<(String, Style)>>,
     line_no_width: usize,
     show_line_numbers: bool,
     text_w: usize,
@@ -1013,11 +1012,8 @@ fn debug_raw_document(
         let gutter = line_no_width + 2;
         let text_w = body_width.saturating_sub(if show_line_numbers { gutter + 1 } else { 0 });
         let prefix_w = if searching { 2 } else { 0 };
-        let code_width = text_w.saturating_sub(prefix_w).max(1);
-        let highlighted = highlighted_code_lines_for(&pretty, Language::Json, theme, code_width);
         DebugRawDoc {
             plain_lines,
-            highlighted,
             line_no_width,
             show_line_numbers,
             text_w,
@@ -1077,7 +1073,6 @@ fn render_debug_raw(
     let text_x = body.x + if show_line_numbers { gutter + 1 } else { 0 };
     let text_w = document.text_w;
     let prefix_w = document.prefix_w;
-    let highlighted = &document.highlighted;
     let visible: Vec<usize> = if let Some(term) = search {
         let needle = term.to_lowercase();
         plain_lines
@@ -1135,10 +1130,12 @@ fn render_debug_raw(
             }
             let x = text_x + prefix_w;
             let width = text_w.saturating_sub(prefix_w);
-            if let Some(spans) = highlighted.get(*line_index) {
-                write_spans(buffer, x, y, spans, width);
-            } else if let Some(line) = plain_lines.get(*line_index) {
-                write(buffer, x, y, line, width, fg(theme, "text"));
+            if let Some(line) = plain_lines.get(*line_index) {
+                // Highlight only the visible viewport rows: previously a cold
+                // DebugRaw frame parsed and coloured the entire snapshot even
+                // though at most a few dozen rows can be shown.
+                let spans = debug_raw_json_line_spans(line, theme);
+                write_spans(buffer, x, y, &spans, width);
             }
         }
     }
@@ -1179,6 +1176,70 @@ fn render_debug_raw(
         body.w.saturating_sub(2),
         fg(theme, "muted"),
     );
+}
+
+/// Syntax-style one pretty-printed JSON line without invoking the whole-document
+/// tree-sitter pass. Keys are classified as variables, values as strings,
+/// numbers and constants, matching the highlighter's JSON roles.
+fn debug_raw_json_line_spans(line: &str, theme: &Theme) -> Vec<(String, crate::buffer::Style)> {
+    use crate::highlighter::SyntaxRole;
+    use crate::paint::syntax_style;
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let start = index;
+        let byte = bytes[index];
+        let role = if byte == b'"' {
+            index += 1;
+            while index < bytes.len() {
+                match bytes[index] {
+                    b'\\' => index = (index + 2).min(bytes.len()),
+                    b'"' => {
+                        index += 1;
+                        break;
+                    }
+                    _ => index += 1,
+                }
+            }
+            let mut probe = index;
+            while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
+                probe += 1;
+            }
+            if probe < bytes.len() && bytes[probe] == b':' {
+                SyntaxRole::Variable
+            } else {
+                SyntaxRole::String
+            }
+        } else if byte.is_ascii_digit()
+            || (byte == b'-' && index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit())
+        {
+            index += 1;
+            while index < bytes.len()
+                && (bytes[index].is_ascii_digit()
+                    || matches!(bytes[index], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                index += 1;
+            }
+            SyntaxRole::Number
+        } else if byte.is_ascii_alphabetic() {
+            index += 1;
+            while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+                index += 1;
+            }
+            let word = &line[start..index];
+            if matches!(word, "true" | "false" | "null") {
+                SyntaxRole::Constant
+            } else {
+                SyntaxRole::Punctuation
+            }
+        } else {
+            index += 1;
+            SyntaxRole::Punctuation
+        };
+        spans.push((line[start..index].to_owned(), syntax_style(theme, role)));
+    }
+    spans
 }
 
 pub(crate) fn debug_raw_pretty(snapshot: &Value) -> String {

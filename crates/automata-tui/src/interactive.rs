@@ -107,6 +107,7 @@ pub fn run_interactive(
         .unwrap_or(50);
     while !quit {
         let loop_started = Instant::now();
+        let mut wait_time = std::time::Duration::ZERO;
         let mut fetch_time = std::time::Duration::ZERO;
         let mut render_time = std::time::Duration::ZERO;
         if view.style_spec.name != *style {
@@ -232,7 +233,10 @@ pub fn run_interactive(
             } else {
                 Duration::ZERO
             };
-            if !event::poll(timeout).map_err(|error| error.to_string())? {
+            let wait_started = Instant::now();
+            let polled = event::poll(timeout).map_err(|error| error.to_string())?;
+            wait_time += wait_started.elapsed();
+            if !polled {
                 break;
             }
             handled = true;
@@ -691,7 +695,9 @@ pub fn run_interactive(
             dirty = true;
         }
         if let Some(path) = &profile_log {
-            let total = loop_started.elapsed();
+            // Intentional poll waits are not UI work; exclude them so idle
+            // frames stay near zero and only real blocking trips the watchdog.
+            let total = loop_started.elapsed().saturating_sub(wait_time);
             if profile_all || total.as_millis() >= profile_stall_ms {
                 use std::io::Write as _;
                 if let Ok(mut file) = std::fs::OpenOptions::new()
