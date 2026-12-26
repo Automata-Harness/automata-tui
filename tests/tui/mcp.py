@@ -51,6 +51,9 @@ failures = []
 def test(name):
     def decorator(fn):
         global passed
+        wanted = os.environ.get("AUTOMATA_TUI_TEST_FILTER")
+        if wanted and wanted.lower() not in name.lower():
+            return fn
         previous_config = os.environ.get("XDG_CONFIG_HOME")
         previous_home = os.environ.get("AUTOMATA_HOME")
         config_root = Path(
@@ -415,7 +418,7 @@ def _():
             actions = client.actions(session)
             assert_true(
                 actions[-1]
-                == {"type": "submit", "text": "line1\nline2", "mode": "queue"},
+                == {"type": "submit", "text": "line1\nline2", "mode": "next_round"},
                 str(actions[-1]),
             )
             # History recall.
@@ -849,7 +852,7 @@ def _():
                 assert_contains(top["text"], needle)
             client.keys(session, keys=["end"])
             bottom = client.wait(session, text="FIXED")
-            for needle in ["FIXED", "automata-ui"]:
+            for needle in ["FIXED", "automata-tui-panel"]:
                 assert_contains(bottom["text"], needle)
             assert_true("Permission approved" not in bottom["text"])
             client.resize(session, 40, 10)
@@ -2248,8 +2251,10 @@ def _():
             client.wait(session, text="Command palette")
             client.keys(session, text="sessions")
             client.keys(session, keys=["enter"])
-            grouped = client.wait(session, text="── Today ──")
-            assert_contains(grouped["text"], "── Yesterday ──")
+            grouped = client.wait(
+                session, regex=r"── Today(?: - [0-9]{4}-[0-9]{2}-[0-9]{2})? ──"
+            )
+            assert_contains(grouped["text"], "── Yesterday")
             client.keys(session, keys=["/"])
             client.keys(session, text="flaky")
             client.wait(session, text="Filter: flaky")
@@ -2262,12 +2267,12 @@ def _():
             client.keys(session, keys=["enter"])
             client.wait(session, text="Selected session: Investigate flaky test")
             client.screenshot(session, "palette-sessions-menu")
-            client.wait(session, text="── Today ──", timeout_ms=1) if False else None
+            client.wait(session, text="── Today", timeout_ms=1) if False else None
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
             client.keys(session, text="sessions")
             client.keys(session, keys=["enter"])
-            client.wait(session, text="── Today ──")
+            client.wait(session, regex=r"── Today(?: - [0-9]{4}-[0-9]{2}-[0-9]{2})? ──")
             client.keys(session, keys=["/"])
             client.keys(session, text="review")
             client.wait(session, text="Filter: review")
@@ -2291,15 +2296,13 @@ def _():
             client.wait(session, text="Command palette")
             client.keys(session, text="sessions")
             client.keys(session, keys=["enter"])
-            client.wait(session, text="── Today ──")
+            client.wait(session, regex=r"── Today(?: - [0-9]{4}-[0-9]{2}-[0-9]{2})? ──")
             client.keys(session, keys=["n"])
             wait_action(client, session, "new_session")
             snapshot = client.fixture(session, "snapshot")["snapshot"]
             title = snapshot["session"]["title"]
             assert_true(
-                re.search(
-                    r"automata-workspace D\d{3} @ \d{2}:\d{2} - New session", title
-                ),
+                re.search(r"automata-workspace - New session", title),
                 title,
             )
 
@@ -2943,7 +2946,7 @@ def _():
                 initial = state()["session"]["title"]
                 assert_true(
                     re.match(
-                        rf"^{re.escape(workspace_name)} D\d{{3}} @ \d{{2}}:\d{{2}} - New session$",
+                        rf"^{re.escape(workspace_name)} - New session$",
                         initial,
                     ),
                     initial,
@@ -2952,7 +2955,7 @@ def _():
                 client.wait(sid, text="fix flaky parser test")
                 client.keys(sid, keys=["enter"])
                 default_title = wait_title(
-                    rf"^{re.escape(workspace_name)} D\d{{3}} @ \d{{2}}:\d{{2}} - Parser Regression Triage$"
+                    rf"^{re.escape(workspace_name)} - Parser Regression Triage$"
                 )
                 assert_true(server.title_requests == 1, server.title_requests)
 
@@ -3060,7 +3063,17 @@ def _():
                         if predicate(last):
                             return last
                         time.sleep(0.06)
-                    raise AssertionError(f"{label}: {json.dumps(last)[:500]}")
+                    detail = {
+                        "status": last.get("status"),
+                        "paused": last.get("paused"),
+                        "queue": last.get("queue"),
+                        "users": [
+                            block.get("text")
+                            for block in last.get("transcript", [])
+                            if block.get("type") == "user"
+                        ],
+                    }
+                    raise AssertionError(f"{label}: {json.dumps(detail)[:1600]}")
 
                 def assert_clean():
                     text = client.screen(sid)["text"]
@@ -3130,7 +3143,7 @@ def _():
                 client.wait(sid, text="Command palette")
                 client.keys(sid, text="sessions")
                 client.keys(sid, keys=["enter"])
-                client.wait(sid, text="── Today ──")
+                client.wait(sid, regex=r"── Today(?: - [0-9]{4}-[0-9]{2}-[0-9]{2})? ──")
                 client.keys(sid, keys=["/"])
                 client.keys(sid, text="Alpha")
                 client.wait(sid, text="Filter: Alpha")
@@ -3332,7 +3345,7 @@ def _():
                     ),
                     "prompt queued while paused",
                 )
-                client.wait(sid, text="You · queued · next turn")
+                client.wait(sid, text="You · queued · next model round")
                 client.wait(sid, text="queued while paused")
                 assert_clean()
                 # Switching session tabs and back keeps both the transcript and
@@ -3359,17 +3372,17 @@ def _():
                 client.keys(sid, text="/resume")
                 client.keys(sid, keys=["enter"])
                 client.wait(sid, absent="Harness paused")
+                # A next-round item stays queued until a later model round
+                # consumes it; resuming the harness alone does not start a run.
                 wait_state(
                     lambda d: (
                         d.get("paused") is False
-                        and d.get("status") == "complete"
                         and any(
-                            block.get("type") == "user"
-                            and block.get("text") == "queued while paused"
-                            for block in d.get("transcript", [])
+                            item.get("text") == "queued while paused"
+                            for item in d.get("queue", [])
                         )
                     ),
-                    "queued prompt dispatched after resume",
+                    "queued prompt retained after resume",
                     timeout=12.0,
                 )
                 assert_clean()
