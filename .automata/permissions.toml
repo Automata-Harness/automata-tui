@@ -1,0 +1,14 @@
+# Automata permission policy — generated minimal skeleton.
+# Policies compose by intersection across layers: a narrower layer can only
+# deny/ask more, never widen a wider layer's deny/ask. Manifests declare needs;
+# only broker rules grant. Credentials are references, never values.
+schema_version = 1
+
+# [permissions]
+# mode = "ask"
+# allow = []
+# ask = []
+# deny = []
+
+[permissions]
+allow = ["vault.write:internal/harness-observations.md", "fs.edit:*", "fs.edit:scripts/ci/**", "proc.exec:/home/fluffy/.local/share/uv/tools/ruff/bin/ruff **", "fs.write:scripts/ci/**", "fs.edit:scripts/gates/**", "proc.exec:/usr/bin/shfmt **"]
