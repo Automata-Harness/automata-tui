@@ -110,7 +110,10 @@ assert(
 await post({ type: 'permission_answer', permission: 'perm_demo', decision: 'once' });
 await wait((s) => s.status === 'complete');
 text = frame('tui-interaction-permission-approved.txt');
-assert(!text.includes('Permission approved') && !text.includes('Permission pending'), 'permission answer shows no result');
+assert(
+  !text.includes('Permission approved') && !text.includes('Permission pending'),
+  'permission answer shows no result',
+);
 
 await post({ type: 'reset', scenario: 'showcase' });
 await post({ type: 'rerun', cell: 0 });

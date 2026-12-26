@@ -1034,23 +1034,20 @@
       "category": "tabs",
       "scenario": "showcase",
       "steps": [
-        {"op": "keys", "keys": ["alt+2"]},
-        {"op": "wait", "text": "Live repl.py cells"},
-        {"op": "keys", "keys": ["alt+3"]},
-        {"op": "wait", "text": "Exact messages sent to the model"},
-        {"op": "keys", "keys": ["alt+4"]},
-        {"op": "wait", "text": "decode_chunk"},
-        {"op": "keys", "keys": ["alt+5"]},
-        {"op": "wait", "text": "Find UTF-8 split edge cases"},
-        {"op": "keys", "keys": ["alt+6"]},
-        {"op": "wait", "text": "Raw session snapshot"},
-        {"op": "keys", "keys": ["alt+1"]},
-        {"op": "wait", "text": "Message the agent"}
+        { "op": "keys", "keys": ["alt+2"] },
+        { "op": "wait", "text": "Live repl.py cells" },
+        { "op": "keys", "keys": ["alt+3"] },
+        { "op": "wait", "text": "Exact messages sent to the model" },
+        { "op": "keys", "keys": ["alt+4"] },
+        { "op": "wait", "text": "decode_chunk" },
+        { "op": "keys", "keys": ["alt+5"] },
+        { "op": "wait", "text": "Find UTF-8 split edge cases" },
+        { "op": "keys", "keys": ["alt+6"] },
+        { "op": "wait", "text": "Raw session snapshot" },
+        { "op": "keys", "keys": ["alt+1"] },
+        { "op": "wait", "text": "Message the agent" }
       ],
-      "expect": [
-        {"text": "Conversation"},
-        {"text": "Alt-1..6 switch tab"}
-      ]
+      "expect": [{ "text": "Conversation" }, { "text": "Alt-1..6 switch tab" }]
     },
     {
       "id": "tabs-cycle",
@@ -1153,14 +1150,12 @@
       "category": "tabs",
       "scenario": "showcase",
       "steps": [
-        {"op": "click_token", "token": "Symbols"},
-        {"op": "wait", "text": "Symbols register automatically from REPL cells"},
-        {"op": "click_token", "token": "Debug raw"},
-        {"op": "wait", "text": "Raw session snapshot"}
+        { "op": "click_token", "token": "Symbols" },
+        { "op": "wait", "text": "Symbols register automatically from REPL cells" },
+        { "op": "click_token", "token": "Debug raw" },
+        { "op": "wait", "text": "Raw session snapshot" }
       ],
-      "expect": [
-        {"text": "Raw session snapshot"}
-      ]
+      "expect": [{ "text": "Raw session snapshot" }]
     },
     {
       "id": "view-repl",
@@ -1221,22 +1216,22 @@
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        {"op": "keys", "keys": ["alt+3"]},
-        {"op": "wait", "text": "Exact messages sent to the model"},
-        {"op": "keys", "keys": ["down"]},
-        {"op": "wait", "text": "2/11 Tool surface"},
-        {"op": "click_token", "token": "Agent context"},
-        {"op": "wait", "text": "5/11 Agent context"},
-        {"op": "click_token", "token": "AGENTS.md"},
-        {"op": "wait", "text": "precedence 1"},
-        {"op": "screenshot", "name": "explorer-view-context"}
+        { "op": "keys", "keys": ["alt+3"] },
+        { "op": "wait", "text": "Exact messages sent to the model" },
+        { "op": "keys", "keys": ["down"] },
+        { "op": "wait", "text": "2/11 Tool surface" },
+        { "op": "click_token", "token": "Agent context" },
+        { "op": "wait", "text": "5/11 Agent context" },
+        { "op": "click_token", "token": "AGENTS.md" },
+        { "op": "wait", "text": "precedence 1" },
+        { "op": "screenshot", "name": "explorer-view-context" }
       ],
       "expect": [
-        {"text": "System instructions"},
-        {"text": "REPL-Tools"},
-        {"text": "User context"},
-        {"text": "precedence 1"},
-        {"text": "1,840 tok"}
+        { "text": "System instructions" },
+        { "text": "REPL-Tools" },
+        { "text": "User context" },
+        { "text": "precedence 1" },
+        { "text": "1,840 tok" }
       ]
     },
     {
@@ -1244,20 +1239,20 @@
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        {"op": "keys", "keys": ["alt+3"]},
-        {"op": "wait", "text": "Exact messages sent to the model"},
-        {"op": "keys", "keys": ["right"]},
-        {"op": "wait", "text": "round 2/2"},
-        {"op": "keys", "keys": ["left"]},
-        {"op": "wait", "text": "round 1/2"},
-        {"op": "keys", "keys": ["down"]},
-        {"op": "wait", "text": "2/11 Tool surface"},
-        {"op": "screenshot", "name": "explorer-view-context-labels"}
+        { "op": "keys", "keys": ["alt+3"] },
+        { "op": "wait", "text": "Exact messages sent to the model" },
+        { "op": "keys", "keys": ["right"] },
+        { "op": "wait", "text": "round 2/2" },
+        { "op": "keys", "keys": ["left"] },
+        { "op": "wait", "text": "round 1/2" },
+        { "op": "keys", "keys": ["down"] },
+        { "op": "wait", "text": "2/11 Tool surface" },
+        { "op": "screenshot", "name": "explorer-view-context-labels" }
       ],
       "expect": [
-        {"text": "System instructions"},
-        {"text": "2/11 Tool surface"},
-        {"text": "AGENTS.md"}
+        { "text": "System instructions" },
+        { "text": "2/11 Tool surface" },
+        { "text": "AGENTS.md" }
       ]
     },
     {
@@ -1265,38 +1260,33 @@
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        {"op": "keys", "keys": ["alt+4"]},
-        {"op": "wait", "text": "Symbols register automatically from REPL cells"},
-        {"op": "keys", "keys": ["down"]},
-        {"op": "wait", "text": "class StreamDecoder:"},
-        {"op": "keys", "keys": ["right"]},
-        {"op": "wait", "text": "terminal 2/2"},
-        {"op": "wait", "text": "split_utf8"},
-        {"op": "screenshot", "name": "explorer-view-symbols"}
+        { "op": "keys", "keys": ["alt+4"] },
+        { "op": "wait", "text": "Symbols register automatically from REPL cells" },
+        { "op": "keys", "keys": ["down"] },
+        { "op": "wait", "text": "class StreamDecoder:" },
+        { "op": "keys", "keys": ["right"] },
+        { "op": "wait", "text": "terminal 2/2" },
+        { "op": "wait", "text": "split_utf8" },
+        { "op": "screenshot", "name": "explorer-view-symbols" }
       ],
-      "expect": [
-        {"text": "boundaries"},
-        {"text": "SIZE"}
-      ]
+      "expect": [{ "text": "boundaries" }, { "text": "SIZE" }]
     },
     {
       "id": "view-subagents",
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        {"op": "keys", "keys": ["alt+5"]},
-        {"op": "wait", "text": "Find UTF-8 split edge cases"},
-        {"op": "keys", "keys": ["enter"]},
-        {"op": "wait", "text": "trace:"},
-        {"op": "wait", "text": "read crates/automata-events/src/decode.rs"},
-        {"op": "screenshot", "name": "explorer-view-subagents"},
-        {"op": "keys", "keys": ["s"]},
-        {"op": "wait_action", "type": "stop_subagent"},
-        {"op": "wait", "text": "stopped"}
+        { "op": "keys", "keys": ["alt+5"] },
+        { "op": "wait", "text": "Find UTF-8 split edge cases" },
+        { "op": "keys", "keys": ["enter"] },
+        { "op": "wait", "text": "trace:" },
+        { "op": "wait", "text": "read crates/automata-events/src/decode.rs" },
+        { "op": "screenshot", "name": "explorer-view-subagents" },
+        { "op": "keys", "keys": ["s"] },
+        { "op": "wait_action", "type": "stop_subagent" },
+        { "op": "wait", "text": "stopped" }
       ],
-      "expect": [
-        {"action": {"type": "stop_subagent", "id": "sess_child_1"}}
-      ]
+      "expect": [{ "action": { "type": "stop_subagent", "id": "sess_child_1" } }]
     },
     {
       "id": "view-debug",
@@ -1363,22 +1353,20 @@
       "category": "views",
       "scenario": "empty",
       "steps": [
-        {"op": "keys", "keys": ["alt+2"]},
-        {"op": "wait", "text": "No REPL cells yet"},
-        {"op": "keys", "keys": ["alt+3"]},
-        {"op": "wait", "text": "No context rounds captured yet"},
-        {"op": "keys", "keys": ["alt+4"]},
-        {"op": "wait", "text": "No symbols in terminal main yet"},
-        {"op": "keys", "keys": ["alt+5"]},
-        {"op": "wait", "text": "No subagents in this session"},
-        {"op": "keys", "keys": ["alt+6"]},
-        {"op": "wait", "text": "Raw session snapshot"},
-        {"op": "keys", "keys": ["alt+1"]},
-        {"op": "wait", "text": "Message the agent"}
+        { "op": "keys", "keys": ["alt+2"] },
+        { "op": "wait", "text": "No REPL cells yet" },
+        { "op": "keys", "keys": ["alt+3"] },
+        { "op": "wait", "text": "No context rounds captured yet" },
+        { "op": "keys", "keys": ["alt+4"] },
+        { "op": "wait", "text": "No symbols in terminal main yet" },
+        { "op": "keys", "keys": ["alt+5"] },
+        { "op": "wait", "text": "No subagents in this session" },
+        { "op": "keys", "keys": ["alt+6"] },
+        { "op": "wait", "text": "Raw session snapshot" },
+        { "op": "keys", "keys": ["alt+1"] },
+        { "op": "wait", "text": "Message the agent" }
       ],
-      "expect": [
-        {"text": "Message the agent"}
-      ]
+      "expect": [{ "text": "Message the agent" }]
     },
     {
       "id": "style-ayu-slate",

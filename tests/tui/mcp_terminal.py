@@ -121,7 +121,9 @@ def main() -> int:
             screen = client.screen(observer)
             text = screen["text"]
             require("OBSERVER" in text and "READ-ONLY" in text, text)
-            require("Message the agent" not in text, f"observer composer present:\n{text}")
+            require(
+                "Message the agent" not in text, f"observer composer present:\n{text}"
+            )
             require("REPL cell" not in text, text)
             client.keys(observer, keys=["alt+2"])
             client.wait(observer, text="fork disabled", timeout_ms=4000)

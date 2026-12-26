@@ -33,10 +33,7 @@
   "sidebar": [
     {
       "id": "plugin.activity",
-      "items": [
-        "automata-ui",
-        "Automata.pty"
-      ],
+      "items": ["automata-ui", "Automata.pty"],
       "title": "Plugin activity"
     },
     {

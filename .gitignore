@@ -21,3 +21,5 @@ tests/tui/artifacts/
 tests/gui/artifacts/
 dist/
 /.cargo/
+
+**/.automata/state/

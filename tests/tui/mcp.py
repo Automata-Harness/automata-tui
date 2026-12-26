@@ -654,15 +654,17 @@ def _():
             ]:
                 client.keys(session, keys=["alt+s"])
                 wait_until(
-                    lambda expected=expected: next(
-                        (
-                            a.get("style")
-                            for a in reversed(client.actions(session))
-                            if a.get("type") == "set_style"
-                        ),
-                        None,
-                    )
-                    == expected,
+                    lambda expected=expected: (
+                        next(
+                            (
+                                a.get("style")
+                                for a in reversed(client.actions(session))
+                                if a.get("type") == "set_style"
+                            ),
+                            None,
+                        )
+                        == expected
+                    ),
                     4,
                     f"style {expected}",
                 )
@@ -1505,9 +1507,7 @@ def _():
 
             # Context: labels, keyboard jump, mouse jump and round switching.
             client.keys(session, keys=["ctrl+tab"])
-            context = client.wait(
-                session, text="Exact messages sent to the model"
-            )
+            context = client.wait(session, text="Exact messages sent to the model")
             for label in [
                 "System instructions",
                 "Tool surface",
@@ -1539,9 +1539,7 @@ def _():
             # Symbols: per-terminal lists, selection details, terminal switch,
             # and Enter jumps to the owning REPL cell.
             client.keys(session, keys=["alt+4"])
-            client.wait(
-                session, text="Symbols register automatically from REPL cells"
-            )
+            client.wait(session, text="Symbols register automatically from REPL cells")
             symbols = client.screen(session)["text"]
             assert_contains(symbols, "main 4")
             assert_contains(symbols, "worker 2")
@@ -1575,9 +1573,7 @@ def _():
                 4,
                 "stop_subagent action",
             )
-            assert_true(
-                stopped.get("id") == "sess_child_1", f"stop action: {stopped}"
-            )
+            assert_true(stopped.get("id") == "sess_child_1", f"stop action: {stopped}")
             client.wait(session, text="stopped")
 
             # Debug raw: top-anchored, scrolling changes the screen, search filters.
@@ -1621,9 +1617,7 @@ def _():
             symbols = client.wait(session, text="Context 2")
             col, row = token_position(symbols["text"], "Symbols")
             client.mouse(session, "click", col + 1, row + 1)
-            client.wait(
-                session, text="Symbols register automatically from REPL cells"
-            )
+            client.wait(session, text="Symbols register automatically from REPL cells")
             after_symbols = client.screen(session)["text"]
             col, row = token_position(after_symbols, "Debug raw")
             client.mouse(session, "click", col + 1, row + 1)
@@ -2867,8 +2861,7 @@ def _():
     global_home = Path(os.environ["AUTOMATA_HOME"])
     global_home.mkdir(parents=True, exist_ok=True)
     (global_home / "permissions.toml").write_text(
-        "[permissions]\n"
-        'allow = ["model.call:*", "net.http:**"]\n'
+        '[permissions]\nallow = ["model.call:*", "net.http:**"]\n'
     )
     (global_home / "config.toml").write_text(
         "schema_version = 1\n"
