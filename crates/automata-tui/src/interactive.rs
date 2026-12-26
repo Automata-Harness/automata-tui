@@ -105,11 +105,14 @@ pub fn run_interactive(
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(50);
+    let mut input_started: Option<Instant> = None;
     while !quit {
         let loop_started = Instant::now();
         let mut wait_time = std::time::Duration::ZERO;
         let mut fetch_time = std::time::Duration::ZERO;
+        let mut parse_time = std::time::Duration::ZERO;
         let mut render_time = std::time::Duration::ZERO;
+        let mut input_to_paint: Option<std::time::Duration> = None;
         if view.style_spec.name != *style {
             view.style_spec = catalogs.resolve_style(style);
         }
@@ -190,6 +193,9 @@ pub fn run_interactive(
             frame = Some((buffer, regions));
             dirty = false;
             render_time += render_started.elapsed();
+            if let Some(started) = input_started.take() {
+                input_to_paint = Some(started.elapsed());
+            }
             // The regions under a stationary pointer can change because of a
             // click (closing a tab, opening a modal), not just pointer motion.
             // Re-hit-test the freshly rendered frame so the hovered region is
@@ -242,6 +248,11 @@ pub fn run_interactive(
             handled = true;
             burst += 1;
             let event = event::read().map_err(|error| error.to_string())?;
+            if matches!(event, Event::Key(_) | Event::Mouse(_) | Event::Paste(_))
+                && input_started.is_none()
+            {
+                input_started = Some(Instant::now());
+            }
             // Notices are transient feedback; any new input supersedes the
             // previous one so a copy error or pause hint never hides footer
             // hints and the scroll indicator forever.
@@ -633,10 +644,11 @@ pub fn run_interactive(
             };
         if should_fetch {
             let fetch_started = Instant::now();
-            let fetched = client.state_tui();
-            fetch_time += fetch_started.elapsed();
+            let fetched = client.state_tui_timed();
             match fetched {
-                Ok(mut state) => {
+                Ok((mut state, request_time, json_parse_time)) => {
+                    fetch_time += request_time;
+                    parse_time += json_parse_time;
                     let mut carried = take_context_messages(&mut last_state);
                     merge_context_messages(&mut state, &mut carried);
                     let next_revision = state_revision(&state);
@@ -677,6 +689,7 @@ pub fn run_interactive(
                     }
                 }
                 Err(error) => {
+                    fetch_time += fetch_started.elapsed();
                     if view.error.is_none() {
                         view.error = Some(error.to_string());
                         dirty = true;
@@ -698,6 +711,7 @@ pub fn run_interactive(
             // Intentional poll waits are not UI work; exclude them so idle
             // frames stay near zero and only real blocking trips the watchdog.
             let total = loop_started.elapsed().saturating_sub(wait_time);
+            let (feed_parse_time, feed_signals) = state_feed.take_stats();
             if profile_all || total.as_millis() >= profile_stall_ms {
                 use std::io::Write as _;
                 if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -705,19 +719,28 @@ pub fn run_interactive(
                     .append(true)
                     .open(path)
                 {
-                    let _ = writeln!(
-                        file,
-                        "frame total_ms={:.2} fetch_ms={:.2} render_ms={:.2} tab={} status={} transcript={}",
+                    let mut line = format!(
+                        "frame total_ms={:.2} fetch_ms={:.2} parse_ms={:.2} feed_parse_ms={:.2} feed_signals={} render_ms={:.2}",
                         total.as_secs_f64() * 1000.0,
                         fetch_time.as_secs_f64() * 1000.0,
+                        parse_time.as_secs_f64() * 1000.0,
+                        feed_parse_time.as_secs_f64() * 1000.0,
+                        feed_signals,
                         render_time.as_secs_f64() * 1000.0,
+                    );
+                    if let Some(input) = input_to_paint {
+                        line.push_str(&format!(" input_ms={:.2}", input.as_secs_f64() * 1000.0));
+                    }
+                    line.push_str(&format!(
+                        " tab={} status={} transcript={}",
                         view.tab.upper(),
                         status_of(&last_state),
                         last_state
                             .get("transcript")
                             .and_then(Value::as_array)
                             .map_or(0, Vec::len),
-                    );
+                    ));
+                    let _ = writeln!(file, "{line}");
                 }
             }
         }
