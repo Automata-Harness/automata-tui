@@ -796,6 +796,8 @@ dependencies = [
  "automata-plugins",
  "automata-proto",
  "automata-provider",
+ "automata-repl-mcp",
+ "automata-repl-tools",
  "automata-secrets",
  "automata-session",
  "automata-ui",
