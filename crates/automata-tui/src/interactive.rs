@@ -99,7 +99,16 @@ pub fn run_interactive(
     let mut dirty = true;
     let mut marquee_anim: Option<(String, usize, Instant)> = None;
     let mut editing_theme = view.theme_editor.is_some() || view.picker.as_deref() == Some("theme");
+    let profile_log = std::env::var_os("AUTOMATA_TUI_PROFILE_LOG").map(std::path::PathBuf::from);
+    let profile_all = std::env::var_os("AUTOMATA_TUI_PROFILE_ALL").is_some();
+    let profile_stall_ms: u128 = std::env::var("AUTOMATA_TUI_STALL_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(50);
     while !quit {
+        let loop_started = Instant::now();
+        let mut fetch_time = std::time::Duration::ZERO;
+        let mut render_time = std::time::Duration::ZERO;
         if view.style_spec.name != *style {
             view.style_spec = catalogs.resolve_style(style);
         }
@@ -143,6 +152,7 @@ pub fn run_interactive(
             dirty = true;
         }
         if dirty || frame.is_none() {
+            let render_started = Instant::now();
             let (buffer, regions) =
                 render_snapshot_view_frame(&last_state, width, height, style, theme, &view);
             let mut stdout = std::io::stdout();
@@ -178,6 +188,7 @@ pub fn run_interactive(
             }
             frame = Some((buffer, regions));
             dirty = false;
+            render_time += render_started.elapsed();
             // The regions under a stationary pointer can change because of a
             // click (closing a tab, opening a modal), not just pointer motion.
             // Re-hit-test the freshly rendered frame so the hovered region is
@@ -604,7 +615,10 @@ pub fn run_interactive(
         };
         let observed = if !feed_changed && last_health_poll.elapsed() >= health_interval {
             last_health_poll = Instant::now();
-            client.health().ok().as_ref().and_then(health_revision)
+            let started = Instant::now();
+            let health = client.health().ok();
+            fetch_time += started.elapsed();
+            health.as_ref().and_then(health_revision)
         } else {
             None
         };
@@ -614,7 +628,10 @@ pub fn run_interactive(
                 _ => false,
             };
         if should_fetch {
-            match client.state_tui() {
+            let fetch_started = Instant::now();
+            let fetched = client.state_tui();
+            fetch_time += fetch_started.elapsed();
+            match fetched {
                 Ok(mut state) => {
                     let mut carried = take_context_messages(&mut last_state);
                     merge_context_messages(&mut state, &mut carried);
@@ -672,6 +689,31 @@ pub fn run_interactive(
                 view.cursor = view.draft.chars().count();
             }
             dirty = true;
+        }
+        if let Some(path) = &profile_log {
+            let total = loop_started.elapsed();
+            if profile_all || total.as_millis() >= profile_stall_ms {
+                use std::io::Write as _;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _ = writeln!(
+                        file,
+                        "frame total_ms={:.2} fetch_ms={:.2} render_ms={:.2} tab={} status={} transcript={}",
+                        total.as_secs_f64() * 1000.0,
+                        fetch_time.as_secs_f64() * 1000.0,
+                        render_time.as_secs_f64() * 1000.0,
+                        view.tab.upper(),
+                        status_of(&last_state),
+                        last_state
+                            .get("transcript")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len),
+                    );
+                }
+            }
         }
     }
     Ok(())
