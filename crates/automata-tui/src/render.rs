@@ -8752,6 +8752,27 @@ fn render_dock_footer(
     }
     let x = composer.x;
     let w = composer.w;
+    // Draft attachments get a small pixel preview strip on terminals that
+    // support an image protocol; the text tray stays for every other terminal.
+    if crate::image_protocol::is_pixel(crate::image_protocol::GraphicsProtocol::detect()) {
+        let attachments = draft_attachments(&view.draft);
+        if !attachments.is_empty() {
+            let cols = 8usize;
+            let rows = 2usize;
+            let start_x = (composer.x + composer.w).saturating_sub(attachments.len() * cols);
+            let slot_y = y.saturating_sub(rows - 1);
+            for (index, (id, name)) in attachments.iter().enumerate() {
+                view.graphics_slots.borrow_mut().push(GraphicsSlot {
+                    source: automata_ui::show_media::MediaSource::Attachment(id.clone()),
+                    label: name.clone(),
+                    x: start_x + index * cols,
+                    y: slot_y,
+                    cols,
+                    rows,
+                });
+            }
+        }
+    }
     let bar = spec.footer == FooterStyle::Bar;
     if bar {
         fill(
