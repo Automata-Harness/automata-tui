@@ -1,4 +1,4 @@
-//! The seven TUI views and their live snapshot counts.
+//! The six TUI views and their live snapshot counts.
 
 use serde_json::Value;
 
@@ -8,7 +8,6 @@ pub enum Tab {
     Conversation,
     Repl,
     Context,
-    Instructions,
     Symbols,
     Subagents,
     DebugRaw,
@@ -22,11 +21,10 @@ impl Default for Tab {
 
 impl Tab {
     /// All views in navigation order.
-    pub const ALL: [Tab; 7] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Conversation,
         Tab::Repl,
         Tab::Context,
-        Tab::Instructions,
         Tab::Symbols,
         Tab::Subagents,
         Tab::DebugRaw,
@@ -39,10 +37,9 @@ impl Tab {
             Tab::Conversation => 0,
             Tab::Repl => 1,
             Tab::Context => 2,
-            Tab::Instructions => 3,
-            Tab::Symbols => 4,
-            Tab::Subagents => 5,
-            Tab::DebugRaw => 6,
+            Tab::Symbols => 3,
+            Tab::Subagents => 4,
+            Tab::DebugRaw => 5,
         }
     }
 
@@ -61,7 +58,6 @@ impl Tab {
             Tab::Conversation => "Conversation",
             Tab::Repl => "Terminals",
             Tab::Context => "Context",
-            Tab::Instructions => "Instructions",
             Tab::Symbols => "Symbols",
             Tab::Subagents => "Subagents",
             Tab::DebugRaw => "Debug raw",
@@ -75,7 +71,6 @@ impl Tab {
             Tab::Conversation => "CONVERSATION",
             Tab::Repl => "TERMINALS",
             Tab::Context => "CONTEXT",
-            Tab::Instructions => "INSTRUCTIONS",
             Tab::Symbols => "SYMBOLS",
             Tab::Subagents => "SUBAGENTS",
             Tab::DebugRaw => "DEBUG RAW",
@@ -88,6 +83,9 @@ impl Tab {
         let normal = name.to_ascii_lowercase().replace(['_', '-', ' '], "");
         if normal == "repl" || normal == "terminals" {
             return Some(Tab::Repl);
+        }
+        if normal == "instructions" {
+            return Some(Tab::Context);
         }
         Self::ALL.into_iter().find(|tab| {
             let label = tab
@@ -149,7 +147,6 @@ impl Tab {
                 .and_then(Value::as_array)
                 .map(Vec::len)
                 .unwrap_or(0),
-            Tab::Instructions => array_len(snapshot, "instructions"),
             Tab::Symbols => array_len(snapshot, "symbols"),
             Tab::Subagents => array_len(snapshot, "subagents"),
         };
@@ -171,10 +168,11 @@ mod tests {
 
     #[test]
     fn tabs_round_trip_and_count_from_snapshot() {
-        assert_eq!(Tab::ALL.len(), 7);
+        assert_eq!(Tab::ALL.len(), 6);
         assert_eq!(Tab::from_number(1), Some(Tab::Conversation));
-        assert_eq!(Tab::from_number(4), Some(Tab::Instructions));
-        assert_eq!(Tab::from_number(8), None);
+        assert_eq!(Tab::from_number(4), Some(Tab::Symbols));
+        assert_eq!(Tab::from_number(7), None);
+        assert_eq!(Tab::from_name("instructions"), Some(Tab::Context));
         assert_eq!(Tab::Conversation.next(), Tab::Repl);
         assert_eq!(Tab::Conversation.previous(), Tab::DebugRaw);
         assert_eq!(Tab::from_name("debug raw"), Some(Tab::DebugRaw));
@@ -187,7 +185,6 @@ mod tests {
         });
         assert_eq!(Tab::Repl.count(&snapshot), Some(2));
         assert_eq!(Tab::Context.count(&snapshot), Some(2));
-        assert_eq!(Tab::Instructions.count(&snapshot), Some(5));
         assert_eq!(Tab::Symbols.count(&snapshot), Some(4));
         assert_eq!(Tab::Subagents.count(&snapshot), Some(1));
         assert_eq!(Tab::DebugRaw.count(&snapshot), None);

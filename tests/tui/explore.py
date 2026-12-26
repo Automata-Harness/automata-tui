@@ -91,8 +91,9 @@ def wait_action(client, session, kind, timeout=4.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
         actions = client.actions(session)
-        if actions and actions[-1].get("type") == kind:
-            return actions[-1]
+        for action in reversed(actions):
+            if action.get("type") == kind:
+                return action
         time.sleep(0.04)
     raise AssertionError(f"timeout waiting for action {kind}")
 

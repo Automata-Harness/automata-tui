@@ -144,7 +144,6 @@ pub struct Keymap {
     pub tab_4: KeyBinding,
     pub tab_5: KeyBinding,
     pub tab_6: KeyBinding,
-    pub tab_7: KeyBinding,
     pub next_tab: KeyBinding,
     pub prev_tab: KeyBinding,
     /// User bindings for plugin actions: action id -> key spec.
@@ -213,7 +212,6 @@ impl Default for Keymap {
             tab_4: binding("alt+4"),
             tab_5: binding("alt+5"),
             tab_6: binding("alt+6"),
-            tab_7: binding("alt+7"),
             next_tab: binding("ctrl+tab"),
             prev_tab: binding("ctrl+shift+tab"),
             plugin_bindings: BTreeMap::new(),
@@ -289,7 +287,6 @@ impl Keymap {
             &self.tab_4,
             &self.tab_5,
             &self.tab_6,
-            &self.tab_7,
             &self.next_tab,
             &self.prev_tab,
         ]

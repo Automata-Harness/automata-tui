@@ -82,8 +82,7 @@ pub(crate) fn fence_aware_lines(source: &str, theme: &Theme, width: usize) -> Ve
 }
 
 /// Like [`fence_aware_lines`] but stops producing output after `limit` lines,
-/// so the Instructions tab's two-line preview does not highlight the whole
-/// prompt fragment.
+/// so a short preview does not highlight the whole prompt fragment.
 pub(crate) fn fence_aware_lines_limited(
     source: &str,
     theme: &Theme,
@@ -177,8 +176,9 @@ fn array<'a>(snapshot: &'a Value, key: &str) -> &'a [Value] {
 pub(crate) fn state_style(theme: &Theme, state: &str) -> Style {
     match state {
         "error" | "failed" | "denied" => fg(theme, "danger").bold(),
-        "running" | "cancelled" | "pending" | "permission" => fg(theme, "warning").bold(),
-        "complete" | "ok" | "approved" | "restored" => fg(theme, "success").bold(),
+        "running" | "cancelled" | "pending" | "permission" | "acting" | "planning"
+        | "reviewing" | "queued" | "waiting" => fg(theme, "warning").bold(),
+        "complete" | "ok" | "approved" | "restored" | "done" => fg(theme, "success").bold(),
         _ => fg(theme, "muted"),
     }
 }
@@ -221,7 +221,14 @@ pub(crate) fn heading(
         fg(theme, "muted"),
     );
     if area.h > 3 {
-        rule(buffer, area.x, area.y + 2, area.w, '─', fg(theme, "border"));
+        rule(
+            buffer,
+            area.x,
+            area.y + 2,
+            area.w,
+            '\u{2500}',
+            fg(theme, "border"),
+        );
         area.y + 3
     } else {
         area.y + 2
@@ -243,9 +250,10 @@ pub fn render_tab_view(
     match view.tab {
         Tab::Conversation => {}
         Tab::Repl => render_repl(buffer, snapshot, theme, view, area, regions),
-        Tab::Context => render_context(buffer, snapshot, theme, view, area),
-        Tab::Instructions => render_instructions(buffer, snapshot, theme, view, area),
-        Tab::Symbols => render_symbols(buffer, snapshot, theme, view, area),
+        Tab::Context => {
+            crate::view_blocks::render_context(buffer, snapshot, theme, view, area, regions)
+        }
+        Tab::Symbols => render_symbols(buffer, snapshot, theme, view, area, regions),
         Tab::Subagents => render_subagents(buffer, snapshot, theme, view, area),
         Tab::DebugRaw => render_debug_raw(buffer, snapshot, theme, view, area),
     }
@@ -331,155 +339,97 @@ pub(crate) fn empty_state(
     }
 }
 
-fn render_context(
-    buffer: &mut CellBuffer,
-    snapshot: &Value,
-    theme: &Theme,
-    view: &ViewState,
-    area: Rect,
-) {
-    crate::view_blocks::render_context(buffer, snapshot, theme, view, area);
+pub(crate) fn symbol_terminals(snapshot: &Value) -> Vec<String> {
+    let mut terminals = Vec::new();
+    if let Some(symbols) = snapshot.get("symbols").and_then(Value::as_array) {
+        for symbol in symbols {
+            let id = symbol
+                .get("terminal_id")
+                .and_then(Value::as_str)
+                .unwrap_or("main")
+                .to_owned();
+            if !terminals.contains(&id) {
+                terminals.push(id);
+            }
+        }
+    }
+    if terminals.is_empty() {
+        terminals.push(String::from("main"));
+    }
+    terminals
 }
 
-fn render_instructions(
-    buffer: &mut CellBuffer,
-    snapshot: &Value,
-    theme: &Theme,
-    view: &ViewState,
-    area: Rect,
-) {
-    let fragments = array(snapshot, "instructions");
-    let body_y = heading(
-        buffer,
-        theme,
-        area,
-        "Instructions",
-        "Prompt fragments injected into this session, in precedence order. Open one to inspect source, hash and rendered text.",
-        Some("[ Raw prompt ]"),
-    );
-    let body = Rect::new(area.x, body_y, area.w, area.bottom().saturating_sub(body_y));
-    if fragments.is_empty() {
-        empty_state(
-            buffer,
-            theme,
-            body,
-            "No injected instructions",
-            "Harness, workspace and runtime fragments appear here.",
-        );
-        return;
+pub(crate) fn symbols_for_terminal(snapshot: &Value, terminal: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = snapshot
+        .get("symbols")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| {
+                    item.get("terminal_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("main")
+                        == terminal
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|left, right| text(left, "name").cmp(text(right, "name")));
+    rows
+}
+
+fn symbol_kind_glyph(kind: &str) -> &'static str {
+    match kind {
+        "function" | "fn" | "method" => "f",
+        "class" | "struct" | "enum" | "type" => "C",
+        "module" => "M",
+        "constant" | "const" => "K",
+        "variable" | "var" => "v",
+        _ => "?",
     }
-    let selected = selected_index(view.instructions_selected, fragments.len());
-    let list_rows = fragments.len().min(body.h.saturating_sub(7).max(3));
-    let offset = selected
-        .saturating_sub(list_rows.saturating_sub(1))
-        .min(fragments.len().saturating_sub(list_rows));
-    let mut y = body.y;
-    for (index, fragment) in fragments.iter().enumerate().skip(offset).take(list_rows) {
-        if y >= body.bottom() {
-            break;
-        }
-        let is_selected = index == selected;
-        let row_style = if is_selected {
-            solid(theme, "selection", "text")
-        } else {
-            solid(theme, "surface", "text")
-        };
-        fill(buffer, Rect::new(body.x, y, body.w, 1), row_style);
-        let n = fragment
-            .get("n")
-            .and_then(Value::as_u64)
-            .unwrap_or((index + 1) as u64);
-        let name = text(fragment, "name");
-        let kind = text(fragment, "kind");
-        let tokens = number(fragment, "tokens");
-        let marker = if is_selected { "▸" } else { " " };
-        let left = format!("{marker} {n:02}  {name}  [{kind}]");
-        let right = format!("{} tok ", thousands(tokens));
-        write(
-            buffer,
-            body.x + 1,
-            y,
-            &left,
-            body.w.saturating_sub(2),
-            row_style.bold(),
-        );
-        write_right(
-            buffer,
-            body.x + 1,
-            y,
-            body.w.saturating_sub(2),
-            &right,
-            fg(theme, "muted"),
-        );
-        y += 1;
+}
+
+fn format_symbol_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
     }
-    y += 1;
-    if y < body.bottom() {
-        let fragment = &fragments[selected];
-        let detail = Rect::new(body.x, y, body.w, 6.min(body.bottom().saturating_sub(y)));
-        fill(buffer, detail, solid(theme, "surface", "text"));
-        rule(buffer, body.x, y, body.w, '─', fg(theme, "border"));
-        let head = format!(
-            " {} · precedence {} · sha256 {} · {} tok est. · {}",
-            text(fragment, "name"),
-            fragment
-                .get("precedence")
-                .and_then(Value::as_u64)
-                .unwrap_or((selected + 1) as u64),
-            text(fragment, "hash"),
-            thousands(number(fragment, "tokens")),
-            if fragment
-                .get("active")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-            {
-                "active"
-            } else {
-                "shadowed"
-            }
-        );
-        write(
-            buffer,
-            body.x + 1,
-            y + 1,
-            &head,
-            body.w.saturating_sub(2),
-            fg(theme, "accent").bold(),
-        );
-        let meta = format!(
-            " source: {} · injected {}",
-            text(fragment, "source"),
-            text(fragment, "injected")
-        );
-        write(
-            buffer,
-            body.x + 1,
-            y + 2,
-            &meta,
-            body.w.saturating_sub(2),
-            fg(theme, "muted"),
-        );
-        let preview = text(fragment, "preview");
-        let preview_lines = fence_aware_lines_limited(preview, theme, body.w.saturating_sub(4), 2);
-        for (index, line) in preview_lines.iter().enumerate() {
-            let row = y + 3 + index;
-            if row >= detail.bottom() {
-                break;
-            }
-            if let Some(spans) = &line.spans {
-                write_spans(buffer, body.x + 2, row, spans, body.w.saturating_sub(4));
-            } else {
-                write(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    &line.text,
-                    body.w.saturating_sub(4),
-                    fg(theme, "text"),
-                );
-            }
-        }
+    let (unit, label) = if bytes < 1024 * 1024 {
+        (1024u64, "KB")
+    } else {
+        (1024u64 * 1024, "MB")
+    };
+    let whole = bytes / unit;
+    let tenths = ((bytes % unit) * 10 + unit / 2) / unit;
+    if tenths >= 10 {
+        format!("{} {label}", whole.saturating_add(1))
+    } else if tenths == 0 {
+        format!("{whole} {label}")
+    } else {
+        format!("{whole}.{tenths} {label}")
     }
+}
+
+fn format_symbol_date(ms: u64) -> String {
+    if ms == 0 {
+        return String::from("-");
+    }
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe as i64 + era * 400 + i64::from(month <= 2);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 
 fn render_symbols(
@@ -488,185 +438,261 @@ fn render_symbols(
     theme: &Theme,
     view: &ViewState,
     area: Rect,
+    regions: &mut crate::render::HitMap,
 ) {
-    let symbols = array(snapshot, "symbols");
     let body_y = heading(
         buffer,
         theme,
         area,
         "Symbols",
-        "Annotated definitions persist with the session and replay into a fresh worker after compaction or restart.",
+        "Symbols register automatically from REPL cells, per terminal. Left/Right terminal, Up/Down symbol, Enter open cell.",
         Some("[ + Annotate ]"),
     );
-    let body = Rect::new(area.x, body_y, area.w, area.bottom().saturating_sub(body_y));
-    if symbols.is_empty() {
-        empty_state(
-            buffer,
-            theme,
-            body,
-            "No annotated symbol yet",
-            "Symbols registered by the assistant appear here after the next cell.",
-        );
-        return;
-    }
-    let selected = selected_index(view.symbols_selected, symbols.len());
-    let mut y = body.y;
-    let counts = format!(
-        "{} symbols   {} functions · {} classes · {} constants · {} variables",
-        symbols.len(),
-        count_kind(symbols, "fn"),
-        count_kind(symbols, "class"),
-        count_kind(symbols, "const"),
-        count_kind(symbols, "var"),
-    );
-    write(
-        buffer,
-        body.x,
-        y,
-        &counts,
-        body.w.saturating_sub(20),
-        fg(theme, "muted"),
-    );
-    write_right(
-        buffer,
-        body.x,
-        y,
-        body.w,
-        "replay restored",
-        fg(theme, "success").bold(),
-    );
-    y += 2;
-    let list_h = symbols.len().min(body.h.saturating_sub(10).max(3));
-    let offset = selected
-        .saturating_sub(list_h.saturating_sub(1))
-        .min(symbols.len().saturating_sub(list_h));
-    for (index, symbol) in symbols.iter().enumerate().skip(offset).take(list_h) {
-        if y >= body.bottom() {
-            break;
+    let status_y = area.bottom().saturating_sub(1);
+    let terminals = symbol_terminals(snapshot);
+    let terminal_idx = view.symbols_terminal_selected.min(terminals.len() - 1);
+    let terminal = &terminals[terminal_idx];
+    let all_symbols = snapshot
+        .get("symbols")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut x = 0usize;
+    let mut row = 0usize;
+    let max_w = area.w.saturating_sub(2).max(12);
+    let chip_y = body_y;
+    for (index, id) in terminals.iter().enumerate() {
+        let count = all_symbols
+            .iter()
+            .filter(|item| {
+                item.get("terminal_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("main")
+                    == id.as_str()
+            })
+            .count();
+        let raw = format!(" {id} {count} ");
+        let chip = clip(&raw, max_w.min(24));
+        let chip_w = width(&chip).max(4).min(max_w);
+        if x > 0 && x + chip_w > max_w {
+            row += 1;
+            x = 0;
         }
-        let is_selected = index == selected;
-        let row_style = if is_selected {
+        let active = index == terminal_idx;
+        let bg = if active {
             solid(theme, "selection", "text")
         } else {
             solid(theme, "surface", "text")
         };
-        fill(buffer, Rect::new(body.x, y, body.w, 1), row_style);
-        let marker = if is_selected { "▸" } else { " " };
-        let kind = text(symbol, "kind");
-        let name = text(symbol, "name");
-        let source = text(symbol, "source");
-        let note = text(symbol, "note");
-        let left = format!("{marker} {}  {:<6} {name}  {source}", kind_icon(kind), kind);
-        let left = clip(&left, body.w.saturating_sub(22));
+        fill(
+            buffer,
+            Rect::new(area.x + 2 + x, chip_y + row, chip_w, 1),
+            bg,
+        );
         write(
             buffer,
-            body.x + 1,
-            y,
-            &left,
-            body.w.saturating_sub(2),
-            row_style.bold(),
+            area.x + 2 + x,
+            chip_y + row,
+            &chip,
+            chip_w,
+            if active {
+                fg(theme, "accent").bold()
+            } else {
+                fg(theme, "muted")
+            },
         );
-        let note_clip = clip(note, body.w.saturating_sub(width(&left) + 14));
-        let note_x = body.x + 2 + width(&left);
-        if note_x + 2 < body.x + body.w {
-            write(
-                buffer,
-                note_x + 2,
-                y,
-                &note_clip,
-                body.w.saturating_sub(width(&left) + 10),
-                fg(theme, "muted"),
-            );
-        }
-        let tokens = format!("{} tok ", thousands(number(symbol, "tokens")));
-        write_right(
+        regions.push(
+            format!("symbols:terminal:{index}"),
+            Rect::new(area.x + 2 + x, chip_y + row, chip_w, 1),
+        );
+        x += chip_w + 1;
+    }
+    let outline_h = row + 1;
+    let mut y = chip_y + outline_h + 1;
+    if y < status_y {
+        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+        y += 1;
+    }
+    let symbols = symbols_for_terminal(snapshot, terminal);
+    if symbols.is_empty() {
+        empty_state(
             buffer,
-            body.x + 1,
+            theme,
+            Rect::new(area.x, y, area.w, status_y.saturating_sub(y)),
+            &format!("No symbols in terminal {terminal} yet"),
+            "Names, functions and classes appear automatically after a REPL cell binds them.",
+        );
+        return;
+    }
+    let selected = selected_index(view.symbols_selected, symbols.len());
+    let inner_w = area.w.saturating_sub(2).max(24);
+    let name_w = (inner_w * 32 / 100).clamp(12, 34);
+    let kind_w = 10usize;
+    let size_w = 10usize;
+    let date_w = 16usize;
+    let fixed = 2 + kind_w + size_w + date_w + 3;
+    let shown_name = name_w.min(inner_w.saturating_sub(fixed).max(8));
+    let head = format!(
+        "  {:<shown_name$}  {:<kind_w$}  {:>size_w$}  {:<date_w$}  {}",
+        "NAME",
+        "KIND",
+        "SIZE",
+        "DATE (UTC)",
+        "CELL",
+        shown_name = shown_name,
+        kind_w = kind_w,
+        size_w = size_w,
+        date_w = date_w
+    );
+    write(
+        buffer,
+        area.x + 1,
+        y,
+        &head,
+        area.w.saturating_sub(2),
+        fg(theme, "muted").bold(),
+    );
+    y += 1;
+    if y < status_y {
+        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+        y += 1;
+    }
+    let selected_symbol = &symbols[selected];
+    let signature = text(selected_symbol, "signature");
+    let note = text(selected_symbol, "note");
+    let detail_h = if signature.is_empty() {
+        0
+    } else if note.is_empty() {
+        2
+    } else {
+        3
+    };
+    let list_h = status_y.saturating_sub(y).saturating_sub(detail_h).max(1);
+    let offset = selected
+        .saturating_sub(list_h.saturating_sub(1))
+        .min(symbols.len().saturating_sub(list_h));
+    for (index, symbol) in symbols.iter().enumerate().skip(offset).take(list_h) {
+        if y >= status_y {
+            break;
+        }
+        let is_selected = index == selected;
+        let row_bg = if is_selected {
+            solid(theme, "selection", "text")
+        } else {
+            solid(theme, "surface", "text")
+        };
+        fill(buffer, Rect::new(area.x, y, area.w, 1), row_bg);
+        let marker = if is_selected { "> " } else { "  " };
+        let name = text(symbol, "name");
+        let kind = text(symbol, "kind");
+        let glyph = symbol_kind_glyph(kind);
+        let size = format_symbol_size(symbol.get("size").and_then(Value::as_u64).unwrap_or(0));
+        let date = format_symbol_date(symbol.get("date").and_then(Value::as_u64).unwrap_or(0));
+        let cell = symbol
+            .get("cell_n")
+            .and_then(Value::as_u64)
+            .map(|n| format!("cell {n}"))
+            .or_else(|| {
+                symbol
+                    .get("cell")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| String::from("-"));
+        let name_text = clip(name, shown_name);
+        let row_text = format!(
+            "{marker}{name_text:<shown_name$}  {glyph} {kind:<kind_w$}  {size:>size_w$}  {date:<date_w$}  {cell}",
+            glyph = glyph,
+            kind = clip(kind, kind_w.saturating_sub(2)),
+            name_text = name_text,
+            shown_name = shown_name,
+            kind_w = kind_w,
+            size_w = size_w,
+            date_w = date_w,
+        );
+        write(
+            buffer,
+            area.x + 1,
             y,
-            body.w.saturating_sub(2),
-            &tokens,
-            fg(theme, "faint"),
+            &row_text,
+            area.w.saturating_sub(2),
+            if is_selected {
+                fg(theme, "text").bold()
+            } else {
+                fg(theme, "text")
+            },
+        );
+        regions.push(
+            format!("symbols:row:{index}"),
+            Rect::new(area.x, y, area.w, 1),
         );
         y += 1;
     }
-    y += 1;
-    if y + 3 < body.bottom() {
-        let symbol = &symbols[selected];
-        let detail_h = (body.bottom() - y).min(5);
-        fill(
-            buffer,
-            Rect::new(body.x, y, body.w, detail_h),
-            solid(theme, "surface", "text"),
-        );
-        rule(buffer, body.x, y, body.w, '─', fg(theme, "border"));
-        let title = format!(
-            " {} {} · selected · {} · {} · replay {}",
-            kind_icon(text(symbol, "kind")),
-            text(symbol, "name"),
-            text(symbol, "source"),
-            text(symbol, "range"),
-            if text(symbol, "replay").is_empty() {
-                "restored"
-            } else {
-                text(symbol, "replay")
-            }
-        );
-        write(
-            buffer,
-            body.x + 1,
-            y + 1,
-            &title,
-            body.w.saturating_sub(2),
-            fg(theme, "accent").bold(),
-        );
-        let signature = text(symbol, "signature");
-        if y + 2 < body.bottom() && !signature.is_empty() {
-            let language = Language::detect(text(symbol, "language"))
-                .or_else(|| Language::detect(text(symbol, "source")))
-                .unwrap_or(Language::Python);
-            let spans =
-                highlighted_code_lines_for(signature, language, theme, body.w.saturating_sub(4));
+    if detail_h > 0 && y < status_y {
+        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+        y += 1;
+        if !signature.is_empty() && y < status_y {
+            let spans = highlighted_code_lines_for(
+                signature,
+                Language::Python,
+                theme,
+                area.w.saturating_sub(4),
+            );
             if let Some(spans) = spans.first() {
-                write_spans(buffer, body.x + 2, y + 2, spans, body.w.saturating_sub(4));
+                write_spans(buffer, area.x + 2, y, spans, area.w.saturating_sub(4));
             } else {
                 write(
                     buffer,
-                    body.x + 2,
-                    y + 2,
+                    area.x + 2,
+                    y,
                     signature,
-                    body.w.saturating_sub(4),
+                    area.w.saturating_sub(4),
                     fg(theme, "text"),
                 );
             }
+            y += 1;
         }
-        let note = text(symbol, "note");
-        if y + 3 < body.bottom() && !note.is_empty() {
+        if !note.is_empty() && y < status_y {
             write(
                 buffer,
-                body.x + 2,
-                y + 3,
+                area.x + 2,
+                y,
                 &format!("# {note}"),
-                body.w.saturating_sub(4),
+                area.w.saturating_sub(4),
                 fg(theme, "muted"),
             );
         }
     }
+    let indicator = format!(
+        "terminal {}/{} \u{00b7} {}/{} symbols \u{00b7} {} total ",
+        terminal_idx + 1,
+        terminals.len(),
+        selected + 1,
+        symbols.len(),
+        format_symbol_size(
+            symbols
+                .iter()
+                .filter_map(|symbol| symbol.get("size").and_then(Value::as_u64))
+                .sum()
+        )
+    );
+    if status_y < area.bottom() {
+        write_right(
+            buffer,
+            area.x,
+            status_y,
+            area.w,
+            &indicator,
+            fg(theme, "muted"),
+        );
+    }
 }
 
-fn count_kind(symbols: &[Value], kind: &str) -> usize {
-    symbols
-        .iter()
-        .filter(|symbol| text(symbol, "kind") == kind)
-        .count()
-}
-
-fn kind_icon(kind: &str) -> &'static str {
-    match kind {
-        "fn" => "ƒ",
-        "class" => "◆",
-        "const" => "#",
-        "var" => "_",
-        _ => "·",
+fn subagent_tokens(agent: &Value) -> String {
+    match agent.get("tokens") {
+        Some(Value::Number(value)) => thousands(value.as_u64().unwrap_or(0)),
+        Some(Value::String(text)) if !text.is_empty() => text.clone(),
+        _ => String::from("0"),
     }
 }
 
@@ -683,8 +709,8 @@ fn render_subagents(
         theme,
         area,
         "Subagents",
-        "Delegated runs spawned in this session. Open one to inspect its trace, token usage and result.",
-        Some("[ + Spawn ]"),
+        "Delegated child runs with live state, model, tokens and summary. Enter opens the trace, s cancels a running child.",
+        Some("[ Delegate via ai.agents ]"),
     );
     let body = Rect::new(area.x, body_y, area.w, area.bottom().saturating_sub(body_y));
     if subagents.is_empty() {
@@ -693,7 +719,7 @@ fn render_subagents(
             theme,
             body,
             "No subagents in this session",
-            "Delegated runs spawned by the assistant appear here.",
+            "Ask the assistant to delegate work with ai.agents.spawn; child runs appear here live.",
         );
         return;
     }
@@ -705,12 +731,17 @@ fn render_subagents(
             break;
         }
         let is_selected = index == selected;
-        let status = text(agent, "status");
+        let status = if !text(agent, "status").is_empty() {
+            text(agent, "status")
+        } else {
+            text(agent, "state")
+        };
+        let status = if status.is_empty() { "unknown" } else { status };
         let trace_open = is_selected && view.subagent_trace;
         let card_h = if trace_open {
             (bottom - y).min(16)
         } else {
-            (bottom - y).min(7)
+            (bottom - y).min(8)
         };
         fill(
             buffer,
@@ -722,13 +753,20 @@ fn render_subagents(
         } else {
             fg(theme, "border")
         };
-        let marker = if is_selected { "▸" } else { " " };
-        let head = format!(
-            "{marker} {} · {}  [{}]",
-            text(agent, "kind"),
-            text(agent, "name"),
+        let marker = if is_selected { "\u{25b8}" } else { " " };
+        let role = if text(agent, "role").is_empty() {
+            "implementer"
+        } else {
             text(agent, "role")
-        );
+        };
+        let name = if !text(agent, "name").is_empty() {
+            text(agent, "name")
+        } else if !text(agent, "id").is_empty() {
+            text(agent, "id")
+        } else {
+            "child"
+        };
+        let head = format!("{marker} {role} \u{00b7} {}", clip(name, 28));
         write(
             buffer,
             body.x + 1,
@@ -739,9 +777,9 @@ fn render_subagents(
         );
         let elapsed = text(agent, "elapsed");
         let status_label = if elapsed.is_empty() {
-            format!("[ ● {status} ]")
+            format!("[ \u{25cf} {status} ]")
         } else {
-            format!("[ ● {status} · {elapsed} ]")
+            format!("[ \u{25cf} {status} \u{00b7} {elapsed} ]")
         };
         write_right(
             buffer,
@@ -751,41 +789,54 @@ fn render_subagents(
             &status_label,
             state_style(theme, status),
         );
-        rule(buffer, body.x, y + 1, body.w, '─', border);
+        rule(buffer, body.x, y + 1, body.w, '\u{2500}', border);
         let mut row = y + 2;
         let inner_w = body.w.saturating_sub(4);
-        write(
-            buffer,
-            body.x + 2,
-            row,
-            &format!("task   {}", text(agent, "task")),
-            inner_w,
-            fg(theme, "text"),
-        );
-        row += 1;
-        let model_line = format!(
-            "model  {} · effort {} · tokens {} · tools {}",
-            text(agent, "model"),
-            text(agent, "effort"),
-            thousands(number(agent, "tokens")),
-            agent
-                .get("tools")
-                .and_then(Value::as_array)
-                .map(|tools| {
-                    tools
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default()
-        );
-        if row < y + card_h {
+        let task = if text(agent, "task").is_empty() {
+            "(no task recorded)"
+        } else {
+            text(agent, "task")
+        };
+        for line in wrap(task, inner_w) {
+            if row >= y + card_h {
+                break;
+            }
             write(
                 buffer,
                 body.x + 2,
                 row,
-                &model_line,
+                &format!("task   {line}"),
+                inner_w,
+                fg(theme, "text"),
+            );
+            row += 1;
+        }
+        if row < y + card_h {
+            let model = if text(agent, "model").is_empty() {
+                "-"
+            } else {
+                text(agent, "model")
+            };
+            let effort = text(agent, "effort");
+            let mut meta = format!("model  {model} \u{00b7} tokens {}", subagent_tokens(agent));
+            if !effort.is_empty() {
+                meta.push_str(&format!(" \u{00b7} effort {effort}"));
+            }
+            if let Some(tools) = agent.get("tools").and_then(Value::as_array)
+                && !tools.is_empty()
+            {
+                let names = tools
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                meta.push_str(&format!(" \u{00b7} tools {names}"));
+            }
+            write(
+                buffer,
+                body.x + 2,
+                row,
+                &clip(&meta, inner_w),
                 inner_w,
                 fg(theme, "muted"),
             );
@@ -809,27 +860,45 @@ fn render_subagents(
                     if row + 1 >= y + card_h {
                         break;
                     }
-                    let text_line = format!("  · {entry}");
+                    let text_line = format!("  \u{00b7} {entry}");
                     write(
                         buffer,
                         body.x + 2,
                         row,
-                        &text_line,
+                        &clip(&text_line, inner_w),
                         inner_w,
                         fg(theme, "text"),
                     );
                     row += 1;
                 }
             } else {
-                let fallback = format!("  · {}", text(agent, "last_event"));
+                let fallback = format!("  \u{00b7} {}", text(agent, "last_event"));
                 write(
                     buffer,
                     body.x + 2,
                     row,
-                    &fallback,
+                    &clip(&fallback, inner_w),
                     inner_w,
                     fg(theme, "muted"),
                 );
+                row += 1;
+            }
+            let summary = text(agent, "result");
+            if !summary.is_empty() && row < y + card_h {
+                for line in wrap(summary, inner_w) {
+                    if row >= y + card_h {
+                        break;
+                    }
+                    write(
+                        buffer,
+                        body.x + 2,
+                        row,
+                        &format!("  {line}"),
+                        inner_w,
+                        fg(theme, "success"),
+                    );
+                    row += 1;
+                }
             }
         } else {
             if let Some(progress) = agent.get("progress") {
@@ -839,8 +908,8 @@ fn render_subagents(
                 let filled = (pct as usize * 24 / 100).min(24);
                 let bar = format!(
                     "  {}{}  {done} of {total} probes",
-                    "█".repeat(filled),
-                    "░".repeat(24 - filled)
+                    "\u{2588}".repeat(filled),
+                    "\u{2591}".repeat(24 - filled)
                 );
                 if row < y + card_h {
                     write(buffer, body.x + 2, row, &bar, inner_w, fg(theme, "accent"));
@@ -853,49 +922,40 @@ fn render_subagents(
                     buffer,
                     body.x + 2,
                     row,
-                    &format!("finding {finding}"),
+                    &format!("finding {}", clip(finding, inner_w.saturating_sub(8))),
                     inner_w,
                     fg(theme, "warning"),
                 );
                 row += 1;
             }
-            let result = text(agent, "result");
+            let result = if !text(agent, "result").is_empty() {
+                text(agent, "result")
+            } else {
+                text(agent, "last_event")
+            };
             if !result.is_empty() && row < y + card_h {
-                write(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    &format!("result  {result}"),
-                    inner_w,
-                    fg(theme, "success"),
-                );
-                row += 1;
-            }
-            let last = text(agent, "last_event");
-            if !last.is_empty() && row < y + card_h {
-                let action = if is_selected {
-                    "[ Open trace ]  [ Stop ]"
-                } else {
-                    ""
-                };
-                write(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    &format!("last event: {last}"),
-                    inner_w.saturating_sub(26),
-                    fg(theme, "muted"),
-                );
-                if !action.is_empty() {
-                    write_right(
-                        buffer,
-                        body.x + 2,
-                        row,
-                        body.w.saturating_sub(4),
-                        action,
-                        fg(theme, "accent").bold(),
-                    );
+                for line in wrap(&format!("result  {result}"), inner_w) {
+                    if row >= y + card_h {
+                        break;
+                    }
+                    let style_color = if status == "failed" || status == "error" {
+                        fg(theme, "danger")
+                    } else {
+                        fg(theme, "success")
+                    };
+                    write(buffer, body.x + 2, row, &line, inner_w, style_color);
+                    row += 1;
                 }
+            }
+            if is_selected && row < y + card_h {
+                write_right(
+                    buffer,
+                    body.x + 2,
+                    row,
+                    body.w.saturating_sub(4),
+                    "[ Open trace ]  [ Stop ]",
+                    fg(theme, "accent").bold(),
+                );
             }
         }
         y += card_h;
@@ -1084,7 +1144,14 @@ fn render_debug_raw(
     }
     // Status / search line at the bottom of the body.
     let status_y = body.bottom().saturating_sub(1);
-    rule(buffer, body.x, status_y, body.w, '─', fg(theme, "border"));
+    rule(
+        buffer,
+        body.x,
+        status_y,
+        body.w,
+        '\u{2500}',
+        fg(theme, "border"),
+    );
     let status = if let Some(term) = search {
         let selected = if matches == 0 {
             0
@@ -1099,7 +1166,7 @@ fn render_debug_raw(
             scroll.min(max_scroll) + 1
         };
         format!(
-            "JSON · UTF-8 · read-only · {}/{} lines · j/k scroll · g/G top/bottom",
+            "JSON \u{00b7} UTF-8 \u{00b7} read-only \u{00b7} {}/{} lines \u{00b7} j/k scroll \u{00b7} g/G top/bottom",
             line,
             plain_lines.len()
         )
@@ -1184,14 +1251,17 @@ pub fn tab_footer_hint(tab: Tab) -> &'static str {
     match tab {
         Tab::Conversation => "F1 help   Ctrl-P commands   Enter send",
         Tab::Repl => {
-            "\u{2191}\u{2193}/[] terminal   o output   r rerun   f fork   t raw   Alt-1..7 tabs"
+            "\u{2191}\u{2193}/[] terminal   o output   r rerun   f fork   t raw   Alt-1..6 tabs"
         }
         Tab::Context => {
-            "↑↓ round   wheel/PgUp/PgDn scroll   Ctrl/Shift-wheel round   Alt-1..7 tabs"
+            "\u{2191}\u{2193} jump label   \u{2190}\u{2192} round   wheel/PgUp/PgDn scroll   Alt-1..6 tabs"
         }
-        Tab::Instructions => "↑↓ fragment   Enter inspect   Ctrl-F search   Alt-1..7 tabs",
-        Tab::Symbols => "↑↓ symbol   Enter open   n annotate   Ctrl-F search   Alt-1..7 tabs",
-        Tab::Subagents => "↑↓ subagent   Enter trace   s stop   Ctrl-F search   Alt-1..7 tabs",
-        Tab::DebugRaw => "j/k scroll   g/G top/bottom   Ctrl-F find   y copy   Alt-1..7 tabs",
+        Tab::Symbols => {
+            "\u{2191}\u{2193} symbol   \u{2190}\u{2192} terminal   Enter cell   n annotate   Alt-1..6 tabs"
+        }
+        Tab::Subagents => {
+            "\u{2191}\u{2193} subagent   Enter trace   s stop   Ctrl-F search   Alt-1..6 tabs"
+        }
+        Tab::DebugRaw => "j/k scroll   g/G top/bottom   Ctrl-F find   y copy   Alt-1..6 tabs",
     }
 }

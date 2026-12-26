@@ -1,5 +1,5 @@
   AUTOMATA  // HARNESS │ sess_parser                                                                        ● COMPLETE
- 1 CONVERSATION  2 TERMINALS 1  3 CONTEXT  4 INSTRUCTIONS 2  5 SYMBOLS 2  6 SUBAGENTS 2  7 DEBUG RAW
+ 1 CONVERSATION  2 TERMINALS 1  3 CONTEXT  4 SYMBOLS 2  5 SUBAGENTS 2  6 DEBUG RAW           Alt-1..6 view  Ctrl-P cmd
 ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
   Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
                             │ 025 │DECODER FLOW AFTER THE FIX

@@ -471,6 +471,8 @@ pub struct ViewState {
     pub new_workspace_draft: String,
     /// Active layout style definition.
     pub style_spec: StyleSpec,
+    /// Explicit REPL cell style override (CLI/env), when set.
+    pub repl_style_override: Option<crate::style::ReplStyle>,
     /// Resolved custom/plugin theme colours, when selected.
     pub theme_override: Option<Theme>,
     /// Plugin-provided key/control hints for help and ergonomic surfaces.
@@ -489,10 +491,13 @@ pub struct ViewState {
     pub repl_raw: bool,
     /// Selected context round index.
     pub context_selected: usize,
-    /// Selected instruction fragment index.
-    pub instructions_selected: usize,
+    /// Selected labelled context block inside the current round.
+    pub context_block_selected: usize,
+    /// Selected instruction fragment index (retained for compatibility).
     /// Selected symbol index.
     pub symbols_selected: usize,
+    /// Selected terminal in the Symbols view.
+    pub symbols_terminal_selected: usize,
     /// Selected subagent index.
     pub subagents_selected: usize,
     /// Whether the selected subagent trace is expanded.
@@ -618,6 +623,7 @@ impl Default for ViewState {
             provider_models_selected: 0,
             new_workspace_draft: String::new(),
             style_spec: StyleSpec::builtin("loom").unwrap_or_default(),
+            repl_style_override: None,
             theme_override: None,
             plugin_hints: Vec::new(),
             plugin_label: None,
@@ -626,8 +632,9 @@ impl Default for ViewState {
             repl_selected: 0,
             repl_raw: false,
             context_selected: 0,
-            instructions_selected: 0,
+            context_block_selected: 0,
             symbols_selected: 0,
+            symbols_terminal_selected: 0,
             subagents_selected: 0,
             subagent_trace: false,
             expanded_shows: std::collections::BTreeSet::new(),
@@ -664,6 +671,13 @@ impl Default for ViewState {
 }
 
 impl ViewState {
+    /// The REPL cell recipe in force for this view.
+    #[must_use]
+    pub fn repl_style(&self) -> crate::style::ReplStyle {
+        self.repl_style_override
+            .unwrap_or(self.style_spec.repl_style)
+    }
+
     /// Shared source-range selection model covering the rendered rows touched
     /// by a cell selection, independent of those rows' wrap geometry.
     #[must_use]
@@ -1942,9 +1956,9 @@ fn status_style(theme: &Theme, meta: &Meta) -> Style {
 
 fn tab_hint(spec: &StyleSpec) -> &'static str {
     match spec.tabs {
-        TabStyle::Numbered => "Alt-1..7 view  Ctrl-P cmd",
-        TabStyle::Underline => "Alt-1..7 switch view  Ctrl-B sessions",
-        _ => "Alt-1..7 switch tab  Ctrl-P commands",
+        TabStyle::Numbered => "Alt-1..6 view  Ctrl-P cmd",
+        TabStyle::Underline => "Alt-1..6 switch view  Ctrl-B sessions",
+        _ => "Alt-1..6 switch tab  Ctrl-P commands",
     }
 }
 
@@ -3880,9 +3894,8 @@ fn render_inspector(
         let summary = match tab {
             Tab::Conversation => "Live transcript · 1 turn · 6 cells · 1 subagent",
             Tab::Repl => "Terminals / REPL cells · stdout, results and traceback",
-            Tab::Context => "Captured messages sent to the model",
-            Tab::Instructions => "Injected prompt fragments and precedence",
-            Tab::Symbols => "Annotated definitions replayed with the session",
+            Tab::Context => "Labeled context blocks with jump navigation",
+            Tab::Symbols => "Symbols defined by REPL cells, per terminal",
             Tab::Subagents => "Delegated runs, token usage and traces",
             Tab::DebugRaw => "Read-only raw snapshot and event stream",
         };
@@ -4743,7 +4756,12 @@ fn push_prefixed_inline(
         } else {
             continuation.as_str()
         };
-        let mut all = vec![(lead.to_owned(), base)];
+        let lead_style = if index == 0 && !prefix.trim().is_empty() && !prefix.starts_with("http") {
+            fg(theme, "accent").bold()
+        } else {
+            base
+        };
+        let mut all = vec![(lead.to_owned(), lead_style)];
         all.extend(chunks);
         let plain: String = all.iter().map(|(chunk, _)| chunk.as_str()).collect();
         flow.push(FlowLine {
@@ -6240,6 +6258,20 @@ fn terminal_switcher_lines(
         .collect()
 }
 
+pub(crate) fn terminal_journal_lines(
+    snapshot: &Value,
+    theme: &Theme,
+    width: usize,
+    selected: Option<usize>,
+) -> Vec<(String, Style)> {
+    let terminals = terminal_list(snapshot);
+    let picked: Vec<Value> = match selected {
+        Some(index) => terminals.get(index).cloned().into_iter().collect(),
+        None => terminals,
+    };
+    replay_journal_lines(snapshot, &picked, theme, width)
+}
+
 fn replay_journal_lines(
     snapshot: &Value,
     terminals: &[Value],
@@ -7054,16 +7086,51 @@ fn conversation_document(
                             .and_then(Value::as_u64)
                             .map(|of| format!("  (rerun of cell {of})"))
                             .unwrap_or_default();
-                        let bare = spec.code_style == CodeStyle::Bare;
+                        let repl_style = view.repl_style();
+                        let bare = spec.code_style == CodeStyle::Bare
+                            || repl_style == crate::style::ReplStyle::Ledger;
                         let cell_bg = if bare || view.transparent_background {
                             None
                         } else {
                             Some(surface)
                         };
+                        let header_bg = if view.transparent_background {
+                            None
+                        } else {
+                            match repl_style {
+                                crate::style::ReplStyle::Notebook => Some(raised),
+                                crate::style::ReplStyle::Ledger => None,
+                                crate::style::ReplStyle::Instrument => Some(surface),
+                            }
+                        };
+                        let header = match repl_style {
+                            crate::style::ReplStyle::Notebook => {
+                                format!(
+                                    " {} REPL cell {n} \u{00b7} {state_label}{rerun} ",
+                                    if state == "running" {
+                                        "\u{25b8}"
+                                    } else {
+                                        "\u{25be}"
+                                    }
+                                )
+                            }
+                            crate::style::ReplStyle::Ledger => {
+                                format!(" REPL cell {n}  {state_label}{rerun}")
+                            }
+                            crate::style::ReplStyle::Instrument => {
+                                format!(" [{n}] REPL cell \u{00b7} {state_label}{rerun}")
+                            }
+                        };
                         flow.push(FlowLine::styled(
-                            format!(" REPL cell {n} · {state_label}{rerun} "),
+                            header,
                             state_style,
-                            cell_bg,
+                            header_bg.or(cell_bg),
+                            FlowAlign::Left,
+                        ));
+                        flow.push(FlowLine::styled(
+                            "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
+                            border,
+                            header_bg.or(cell_bg),
                             FlowAlign::Left,
                         ));
                         let code = text(block, "code");
@@ -7072,16 +7139,22 @@ fn conversation_document(
                         } else {
                             let language = Language::detect(text(block, "language"))
                                 .unwrap_or(Language::Python);
+                            let gutter = match repl_style {
+                                crate::style::ReplStyle::Instrument => ("\u{2502} ", border),
+                                _ => ("  ", border),
+                            };
                             for spans in highlighted_code_lines_for(
                                 code,
                                 language,
                                 theme,
-                                wrap_w.saturating_sub(2),
+                                wrap_w.saturating_sub(3),
                             ) {
+                                let mut prefixed = vec![(gutter.0.to_owned(), gutter.1)];
+                                prefixed.extend(spans);
                                 let plain: String =
-                                    spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+                                    prefixed.iter().map(|(chunk, _)| chunk.as_str()).collect();
                                 let index = flow.len();
-                                syntax_lines.insert(index, spans);
+                                syntax_lines.insert(index, prefixed);
                                 flow.push(FlowLine {
                                     text: plain,
                                     style: fg_style,
@@ -7094,42 +7167,66 @@ fn conversation_document(
                             }
                         }
                         let stdout = text(block, "stdout");
+                        let result = text(block, "result");
+                        let traceback = text(block, "traceback");
+                        let has_output = !stdout.trim().is_empty()
+                            || !result.trim().is_empty()
+                            || !traceback.trim().is_empty();
+                        if has_output {
+                            flow.push(FlowLine::styled(
+                                "\u{2500}".repeat(wrap_w.saturating_sub(4).max(1)),
+                                border,
+                                cell_bg,
+                                FlowAlign::Left,
+                            ));
+                        }
                         if !stdout.trim().is_empty() {
-                            for line in wrap(stdout.trim_end(), wrap_w.saturating_sub(2)) {
+                            for line in wrap(stdout.trim_end(), wrap_w.saturating_sub(3)) {
+                                let prefix = if repl_style == crate::style::ReplStyle::Instrument {
+                                    "  \u{203a} "
+                                } else {
+                                    "   "
+                                };
                                 flow.push(FlowLine::styled(
-                                    format!("  {line}"),
+                                    format!("{prefix}{line}"),
                                     muted,
                                     cell_bg,
                                     FlowAlign::Left,
                                 ));
                             }
                         }
-                        let result = text(block, "result");
                         if !result.trim().is_empty() {
-                            flow.push(FlowLine::styled(
-                                format!("  => {result}"),
-                                accent,
-                                cell_bg,
-                                FlowAlign::Left,
-                            ));
+                            for (index, line) in result.lines().enumerate() {
+                                let prefix = if index == 0 { "  => " } else { "     " };
+                                flow.push(FlowLine::styled(
+                                    format!("{prefix}{line}"),
+                                    accent,
+                                    cell_bg,
+                                    FlowAlign::Left,
+                                ));
+                            }
                         }
-                        if !text(block, "traceback").is_empty() {
-                            flow.push(FlowLine::styled(
-                                format!("  {} Traceback available (Ctrl-O in GUI)", glyphs.trace),
-                                danger,
-                                cell_bg,
-                                FlowAlign::Left,
-                            ));
+                        if !traceback.trim().is_empty() {
+                            for (index, line) in traceback.lines().enumerate() {
+                                let prefix = if index == 0 {
+                                    "  \u{25b8} Traceback: "
+                                } else {
+                                    "    "
+                                };
+                                flow.push(FlowLine::styled(
+                                    format!("{prefix}{line}"),
+                                    danger,
+                                    cell_bg,
+                                    FlowAlign::Left,
+                                ));
+                            }
                         }
-                        if !bare {
-                            let rule_w = wrap_w.saturating_sub(2).max(1);
-                            flow.push(FlowLine::styled(
-                                "─".repeat(rule_w),
-                                border,
-                                cell_bg,
-                                FlowAlign::Left,
-                            ));
-                        }
+                        flow.push(FlowLine::styled(
+                            "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
+                            border,
+                            cell_bg,
+                            FlowAlign::Left,
+                        ));
                         flow.push(FlowLine::plain("", fg_style));
                     }
                     "permission" => {
@@ -8066,9 +8163,24 @@ fn region_overlay_entries(snapshot: &Value, view: &ViewState) -> Vec<(String, St
     };
     let mut map = std::collections::BTreeMap::new();
     collect_region_text(&resolved.root, &mut map);
+    // The host already draws its default region document.  A plugin may send
+    // that document back as metadata, so only draw entries whose resolved text
+    // actually differs from the host default (or adds a new region).
+    let mut default_map = std::collections::BTreeMap::new();
+    if let Ok(default_document) = automata_ui::regions::default_document()
+        && let Ok(default_merge) = automata_ui::regions::merge_overlay(&default_document)
+        && let Ok(default_resolved) = automata_ui::regions::resolve_merged_for_surface(
+            &default_merge,
+            snapshot,
+            UiSurface::Tui,
+        )
+    {
+        collect_region_text(&default_resolved.root, &mut default_map);
+    }
     let mut entries = Vec::new();
     for id in merge.replaced.iter().chain(merge.appended.iter()) {
         if let Some(text) = map.get(id).filter(|text| !text.is_empty())
+            && default_map.get(id) != Some(text)
             && !entries
                 .iter()
                 .any(|(seen, _): &(String, String)| seen == id)
@@ -9418,7 +9530,7 @@ fn draw_modal(
             }
             if hints.is_empty() {
                 hints = vec![
-                    String::from("Alt-1..7 switch tabs"),
+                    String::from("Alt-1..6 switch tabs"),
                     String::from("Ctrl-P palette: plugin styles/themes"),
                 ];
             }
@@ -10582,6 +10694,48 @@ mod session_tab_tests {
             .expect("valid region control");
         assert!(catalogs.region_overlay.is_some());
         assert!(catalogs.session_tabs == super::SessionTabsSpec::default());
+    }
+
+    #[test]
+    fn default_plugin_region_document_is_not_drawn_twice() {
+        let snapshot = rich_snapshot();
+        let mut view = ViewState::default();
+        let mut catalogs = UiCatalogs::bundled();
+        catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{
+                    "id": "header",
+                    "kind": "box",
+                    "title": "Header",
+                    "text": "Header region",
+                    "fallback": "Header"
+                }]
+            }))
+            .expect("default header region");
+        view.region_overlay = catalogs.region_overlay.clone();
+        assert!(
+            super::region_overlay_entries(&snapshot, &view).is_empty(),
+            "default plugin region must not double-draw the host header"
+        );
+        catalogs
+            .apply_plugin_control(&json!({
+                "regions": [{
+                    "id": "header",
+                    "kind": "box",
+                    "title": "Header",
+                    "text": "Custom header",
+                    "fallback": "Header"
+                }]
+            }))
+            .expect("custom header region");
+        view.region_overlay = catalogs.region_overlay.clone();
+        let entries = super::region_overlay_entries(&snapshot, &view);
+        assert!(
+            entries
+                .iter()
+                .any(|(id, text)| id == "header" && text == "Custom header"),
+            "custom plugin region must still draw: {entries:?}"
+        );
     }
     #[test]
     fn custom_pane_canvas_and_scene_render_and_unsupported_falls_back() {

@@ -7,9 +7,10 @@ use automata_ui::Theme;
 use serde_json::Value;
 
 use crate::buffer::{CellBuffer, Style};
+use crate::highlighter::Language;
 use crate::paint::{
-    Rect, fg, fill, highlighted_code_lines_for, solid, thousands, width, wrap, write, write_right,
-    write_spans,
+    Rect, clip, fg, fill, highlighted_code_lines_for, rule, solid, thousands, width, wrap, write,
+    write_right, write_spans,
 };
 use crate::render::ViewState;
 use crate::views::{
@@ -162,7 +163,7 @@ impl BlockLine {
 
     fn rule(width_cols: usize, style: Style, bg: Style) -> Self {
         Self {
-            text: "─".repeat(width_cols),
+            text: "\u{2500}".repeat(width_cols),
             spans: None,
             style,
             bg: Some(bg),
@@ -237,6 +238,277 @@ fn repl_document(
     })
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ContextBlockView {
+    pub label: String,
+    pub kind: String,
+    pub role: String,
+    pub message: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub tokens: u64,
+    pub preview: String,
+    pub instruction: Option<usize>,
+}
+
+fn context_block_icon(kind: &str) -> &'static str {
+    match kind {
+        "system" => "\u{25c6}",
+        "repl-tools" => "\u{2699}",
+        "tools" => "\u{2699}",
+        "skills" | "activated" => "\u{2726}",
+        "plan" => "\u{25c7}",
+        "context" => "\u{25a3}",
+        "retrieval" => "\u{2315}",
+        "artifacts" => "\u{25a4}",
+        "instructions" => "\u{00b6}",
+        "user" => "\u{00bb}",
+        "assistant" => "\u{21b3}",
+        "tool" => "\u{21b3}",
+        _ => "\u{00b7}",
+    }
+}
+
+pub(crate) fn context_blocks(snapshot: &Value, round: Option<&Value>) -> Vec<ContextBlockView> {
+    let messages = round
+        .and_then(|round| round.get("messages"))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut blocks = Vec::new();
+    if let Some(round) = round {
+        if let Some(outline) = round.get("outline").and_then(Value::as_array)
+            && !outline.is_empty()
+        {
+            for item in outline {
+                let message = item.get("message").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let Some(entry) = messages.get(message) else {
+                    continue;
+                };
+                let body = text(entry, "text");
+                let max_line = body.lines().count().saturating_sub(1);
+                let start = item.get("start_line").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let start = start.min(max_line);
+                let end = item
+                    .get("end_line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(max_line as u64) as usize;
+                let end = end.min(max_line).max(start);
+                let chars = item.get("chars").and_then(Value::as_u64).unwrap_or(0);
+                let tokens = item
+                    .get("tokens_est")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| chars.div_ceil(4));
+                let label = item
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or("Context");
+                let kind = item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("context");
+                let role = item.get("role").and_then(Value::as_str).map_or_else(
+                    || {
+                        entry
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned()
+                    },
+                    str::to_owned,
+                );
+                let preview = item
+                    .get("preview")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                blocks.push(ContextBlockView {
+                    label: label.to_owned(),
+                    kind: kind.to_owned(),
+                    role,
+                    message,
+                    start_line: start,
+                    end_line: end,
+                    tokens,
+                    preview,
+                    instruction: None,
+                });
+            }
+        }
+        if blocks.is_empty() {
+            for (index, message) in messages.iter().enumerate() {
+                let role = text(message, "role");
+                let (label, kind) = match role {
+                    "system" => ("System context", "system"),
+                    "user" => ("User context", "user"),
+                    "assistant" => ("Agent context", "assistant"),
+                    "tool" => ("Tool result", "tool"),
+                    _ => ("Context", "context"),
+                };
+                let body = text(message, "text");
+                blocks.push(ContextBlockView {
+                    label: label.to_owned(),
+                    kind: kind.to_owned(),
+                    role: role.to_owned(),
+                    message: index,
+                    start_line: 0,
+                    end_line: body.lines().count().saturating_sub(1),
+                    tokens: number(message, "tokens_est"),
+                    preview: body.lines().next().unwrap_or("").to_owned(),
+                    instruction: None,
+                });
+            }
+        }
+    }
+    if let Some(instructions) = snapshot.get("instructions").and_then(Value::as_array) {
+        for (index, fragment) in instructions.iter().enumerate() {
+            let name = text(fragment, "name");
+            let label = if name.is_empty() {
+                format!("Instructions {}", index + 1)
+            } else {
+                name.to_owned()
+            };
+            blocks.push(ContextBlockView {
+                label,
+                kind: String::from("instructions"),
+                role: String::from("prompt"),
+                message: 0,
+                start_line: 0,
+                end_line: 0,
+                tokens: number(fragment, "tokens"),
+                preview: text(fragment, "preview").to_owned(),
+                instruction: Some(index),
+            });
+        }
+    }
+    blocks
+}
+
+fn context_block_text(snapshot: &Value, round: Option<&Value>, block: &ContextBlockView) -> String {
+    if let Some(index) = block.instruction {
+        let Some(fragment) = snapshot
+            .get("instructions")
+            .and_then(Value::as_array)
+            .and_then(|items| items.get(index))
+        else {
+            return String::new();
+        };
+        let precedence = fragment
+            .get("precedence")
+            .and_then(Value::as_u64)
+            .unwrap_or((index + 1) as u64);
+        let active = if fragment
+            .get("active")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
+            "active"
+        } else {
+            "shadowed"
+        };
+        let head = format!(
+            "{} \u{00b7} precedence {} \u{00b7} sha256 {} \u{00b7} {} tok est. \u{00b7} {}",
+            text(fragment, "name"),
+            precedence,
+            text(fragment, "hash"),
+            thousands(number(fragment, "tokens")),
+            active
+        );
+        let meta = format!(
+            "source: {} \u{00b7} injected {}",
+            text(fragment, "source"),
+            text(fragment, "injected")
+        );
+        let preview = text(fragment, "preview");
+        return if preview.is_empty() {
+            format!("{head}\n{meta}")
+        } else {
+            format!("{head}\n{meta}\n\n{preview}")
+        };
+    }
+    let Some(round) = round else {
+        return String::new();
+    };
+    let Some(text_value) = round
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.get(block.message))
+    else {
+        return String::new();
+    };
+    let body = text(text_value, "text");
+    let lines: Vec<&str> = body.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    if block.start_line == 0 && block.end_line + 1 >= lines.len() {
+        return body.to_owned();
+    }
+    lines
+        .iter()
+        .skip(block.start_line)
+        .take(block.end_line.saturating_sub(block.start_line) + 1)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn context_rounds(snapshot: &Value) -> &[Value] {
+    snapshot
+        .get("context")
+        .and_then(|context| context.get("rounds"))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+}
+
+fn selected_context_round<'a>(snapshot: &'a Value, view: &ViewState) -> Option<(usize, &'a Value)> {
+    let rounds = context_rounds(snapshot);
+    if rounds.is_empty() {
+        return None;
+    }
+    let selected = view.context_selected.min(rounds.len() - 1);
+    Some((selected, &rounds[selected]))
+}
+
+fn context_outline_rows(
+    blocks: &[ContextBlockView],
+    width_cols: usize,
+) -> (usize, Vec<(usize, usize, usize, usize)>) {
+    if blocks.is_empty() {
+        return (0, Vec::new());
+    }
+    let max_w = width_cols.max(12);
+    let mut rows = 0usize;
+    let mut x = 0usize;
+    let mut chips = Vec::with_capacity(blocks.len());
+    for (index, block) in blocks.iter().enumerate() {
+        let icon = context_block_icon(&block.kind);
+        let raw = format!(" {icon} {} ", block.label);
+        let raw = clip(&raw, max_w.min(30));
+        let chip_w = width(&raw).max(4).min(max_w);
+        if x > 0 && x + chip_w > max_w {
+            rows += 1;
+            x = 0;
+        }
+        chips.push((rows, x, chip_w, index));
+        x += chip_w + 1;
+    }
+    (rows + 1, chips)
+}
+
+fn context_outline_height(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
+    let round = selected_context_round(snapshot, view).map(|(_, round)| round);
+    let blocks = context_blocks(snapshot, round);
+    if blocks.is_empty() {
+        return 0;
+    }
+    context_outline_rows(&blocks, area.w.saturating_sub(2)).0
+}
+
+fn context_body_top(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
+    area.y + 3 + context_summary_height(snapshot) + context_outline_height(snapshot, view, area) + 1
+}
+
 fn context_document(
     snapshot: &Value,
     theme: &Theme,
@@ -246,19 +518,9 @@ fn context_document(
     key: Option<DocumentKey>,
 ) -> Rc<Document> {
     cached_document(key, || {
-        let rounds = snapshot
-            .get("context")
-            .and_then(|context| context.get("rounds"))
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
-        let blocks = rounds
-            .iter()
-            .enumerate()
-            .map(|(index, round)| {
-                context_lines(round, theme, width_cols, index == selected, transparent)
-            })
-            .collect();
-        let (lines, ranges) = combine_blocks(blocks, theme);
+        let rounds = context_rounds(snapshot);
+        let round = rounds.get(selected);
+        let (lines, ranges) = context_lines(snapshot, round, theme, width_cols, transparent);
         (lines, ranges, Vec::new())
     })
 }
@@ -350,13 +612,13 @@ fn repl_lines(
     let inner_w = width_cols.saturating_sub(4);
     let n = number(cell, "n");
     let state = text(cell, "state");
-    let title = format!(" REPL cell {n} · {} ", cell_state_label(state));
+    let title = format!(" REPL cell {n} \u{00b7} {} ", cell_state_label(state));
     let badge = format!(
-        "{} · {}",
+        "{} \u{00b7} {}",
         if state == "ok" { "ok" } else { state },
         text(cell, "duration")
     );
-    let badge = badge.trim_end_matches(" · ");
+    let badge = badge.trim_end_matches(" \u{00b7} ");
     let mut lines = vec![
         BlockLine::split(
             title,
@@ -468,6 +730,568 @@ fn cell_state_label(state: &str) -> &'static str {
     }
 }
 
+struct TerminalCell {
+    run_id: String,
+    code: String,
+    stdout: String,
+    stderr: String,
+    state: String,
+    exception: Option<String>,
+    semantics: Vec<Value>,
+    notes: Vec<String>,
+}
+
+fn terminal_cells_from_events(events: &[Value]) -> Vec<TerminalCell> {
+    let mut cells: Vec<TerminalCell> = Vec::new();
+    for event in events {
+        let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+        match kind {
+            "run_started" => {
+                let run_id = payload
+                    .get("run_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("run")
+                    .to_owned();
+                let code = payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                cells.push(TerminalCell {
+                    run_id,
+                    code,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    state: String::from("running"),
+                    exception: None,
+                    semantics: Vec::new(),
+                    notes: Vec::new(),
+                });
+            }
+            "output_delta" => {
+                let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+                if cells.is_empty() {
+                    cells.push(TerminalCell {
+                        run_id: String::from("output"),
+                        code: String::new(),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        state: String::from("ok"),
+                        exception: None,
+                        semantics: Vec::new(),
+                        notes: Vec::new(),
+                    });
+                }
+                let cell = cells.last_mut().expect("cell just ensured");
+                if payload.get("stream").and_then(Value::as_str) == Some("stderr") {
+                    cell.stderr.push_str(text);
+                } else {
+                    cell.stdout.push_str(text);
+                }
+            }
+            "semantic_cell" => {
+                if let Some(cell) = cells.last_mut() {
+                    cell.semantics.push(payload);
+                }
+            }
+            "run_finished" => {
+                if let Some(cell) = cells.last_mut() {
+                    cell.state = payload
+                        .get("run_state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ok")
+                        .to_owned();
+                    cell.exception = payload
+                        .get("exception")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned);
+                }
+            }
+            "terminal_state" => {
+                let state = payload
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("updated");
+                if let Some(cell) = cells.last_mut() {
+                    cell.notes.push(format!("state: {state}"));
+                } else {
+                    cells.push(TerminalCell {
+                        run_id: String::from("state"),
+                        code: String::new(),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        state: state.to_owned(),
+                        exception: None,
+                        semantics: Vec::new(),
+                        notes: vec![format!("terminal {state}")],
+                    });
+                }
+            }
+            other => {
+                let text = payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| serde_json::to_string(&payload).unwrap_or_default());
+                if let Some(cell) = cells.last_mut() {
+                    cell.notes.push(format!("[{other}] {text}"));
+                } else {
+                    cells.push(TerminalCell {
+                        run_id: String::from("event"),
+                        code: String::new(),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        state: String::from("ok"),
+                        exception: None,
+                        semantics: Vec::new(),
+                        notes: vec![format!("[{other}] {text}")],
+                    });
+                }
+            }
+        }
+    }
+    cells
+}
+
+fn terminal_cells(terminal: &Value) -> (Vec<TerminalCell>, usize) {
+    let events = terminal
+        .get("events")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let omitted = events.len().saturating_sub(200);
+    (terminal_cells_from_events(&events[omitted..]), omitted)
+}
+
+fn strip_inline_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '*' && chars.peek() == Some(&'*') {
+            chars.next();
+            continue;
+        }
+        if ch == '`' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_inline_markdown(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let indent_len = line.len() - line.trim_start().len();
+        let indent = &line[..indent_len];
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            lines.push(format!("{indent}\u{2022} {}", strip_inline_chars(rest)));
+        } else {
+            lines.push(format!("{indent}{}", strip_inline_chars(trimmed)));
+        }
+    }
+    lines.join("\n")
+}
+
+fn terminal_cell_lines(
+    cell: &TerminalCell,
+    index: usize,
+    terminal_id: &str,
+    theme: &Theme,
+    width_cols: usize,
+    selected: bool,
+    style: crate::style::ReplStyle,
+    transparent: bool,
+) -> Vec<BlockLine> {
+    let surface = if transparent {
+        fg(theme, "text")
+    } else {
+        solid(theme, "surface", "text")
+    };
+    let header_bg = if transparent {
+        fg(theme, "text")
+    } else {
+        match style {
+            crate::style::ReplStyle::Notebook => solid(theme, "surface-raised", "text"),
+            crate::style::ReplStyle::Ledger => fg(theme, "text"),
+            crate::style::ReplStyle::Instrument => solid(theme, "surface", "text"),
+        }
+    };
+    let border = if selected {
+        fg(theme, "accent")
+    } else {
+        fg(theme, "border")
+    };
+    let state_style = match cell.state.as_str() {
+        "error" | "failed" => fg(theme, "danger").bold(),
+        "running" => fg(theme, "warning").bold(),
+        "cancelled" | "interrupted" => fg(theme, "warning").bold(),
+        _ => fg(theme, "success").bold(),
+    };
+    let width_cols = width_cols.max(20);
+    let inner_w = width_cols.saturating_sub(5).max(12);
+    let mut lines: Vec<BlockLine> = Vec::new();
+    let state_label = match cell.state.as_str() {
+        "error" | "failed" => "error",
+        "running" => "running",
+        "cancelled" | "interrupted" => "cancelled",
+        _ => "ok",
+    };
+    match style {
+        crate::style::ReplStyle::Notebook => {
+            let left = format!(
+                " {} run {:02} \u{00b7} {} ",
+                if selected { "\u{25be}" } else { " " },
+                index + 1,
+                cell.run_id
+            );
+            let right = format!("[ {state_label} ] ");
+            lines.push(BlockLine::split(
+                left,
+                fg(theme, "text").bold(),
+                right,
+                state_style,
+                header_bg,
+            ));
+            lines.push(BlockLine::rule(width_cols, border, header_bg));
+        }
+        crate::style::ReplStyle::Ledger => {
+            let left = format!(" {:02}  {}  {}", index + 1, cell.run_id, terminal_id);
+            let right = format!("{state_label} ");
+            lines.push(BlockLine::split(
+                left,
+                fg(theme, "accent").bold(),
+                right,
+                state_style,
+                header_bg,
+            ));
+            lines.push(BlockLine::rule(width_cols, fg(theme, "border"), header_bg));
+        }
+        crate::style::ReplStyle::Instrument => {
+            let left = format!(" {}  {}", cell.run_id, terminal_id);
+            let right = format!(" {state_label} ");
+            let badge_bg = match state_label {
+                "error" => solid(theme, "danger", "bg"),
+                "running" | "cancelled" => solid(theme, "warning", "bg"),
+                _ => solid(theme, "success", "bg"),
+            };
+            lines.push(BlockLine::split(
+                left,
+                fg(theme, "accent").bold(),
+                right,
+                badge_bg.bold(),
+                header_bg,
+            ));
+            lines.push(BlockLine::rule(width_cols, border, header_bg));
+        }
+    }
+    let code_bg = if matches!(style, crate::style::ReplStyle::Ledger) || transparent {
+        fg(theme, "text")
+    } else {
+        surface
+    };
+    if !cell.code.is_empty() {
+        let code_w = width_cols.saturating_sub(4);
+        for spans in
+            crate::paint::highlighted_code_lines_for(&cell.code, Language::Python, theme, code_w)
+        {
+            let mut prefixed: Vec<(String, Style)> = match style {
+                crate::style::ReplStyle::Instrument => vec![(String::from(" \u{2502} "), border)],
+                _ => vec![(String::from("   "), border)],
+            };
+            prefixed.extend(spans);
+            lines.push(BlockLine::spans(prefixed, fg(theme, "text"), code_bg, 0));
+        }
+    }
+    let mut separated = false;
+    let mut push_output = |lines: &mut Vec<BlockLine>, text: &str, style_color: Style| {
+        if text.trim().is_empty() {
+            return;
+        }
+        if !separated {
+            let rule_style = match style {
+                crate::style::ReplStyle::Ledger => fg(theme, "border"),
+                _ => fg(theme, "border"),
+            };
+            lines.push(BlockLine::rule(
+                width_cols.saturating_sub(2),
+                rule_style,
+                code_bg,
+            ));
+            separated = true;
+        }
+        for raw in text.trim_end().lines() {
+            for wrapped in wrap(raw, inner_w) {
+                let prefix = match style {
+                    crate::style::ReplStyle::Instrument => " \u{203a} ",
+                    _ => "   ",
+                };
+                lines.push(BlockLine::text(
+                    format!("{prefix}{wrapped}"),
+                    style_color,
+                    code_bg,
+                    if prefix.starts_with(' ') { 0 } else { 0 },
+                ));
+            }
+        }
+    };
+    push_output(&mut lines, &cell.stdout, fg(theme, "text"));
+    push_output(&mut lines, &cell.stderr, fg(theme, "danger"));
+    if let Some(exception) = &cell.exception {
+        push_output(&mut lines, exception, fg(theme, "danger"));
+    }
+    for note in &cell.notes {
+        push_output(&mut lines, note, fg(theme, "muted"));
+    }
+    for semantic in &cell.semantics {
+        let kind = semantic
+            .get("cell")
+            .and_then(Value::as_str)
+            .unwrap_or("semantic");
+        match kind {
+            "diff" => {
+                let path = semantic.get("path").and_then(Value::as_str).unwrap_or("");
+                let summary = semantic
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("diff");
+                lines.push(BlockLine::rule(
+                    width_cols.saturating_sub(2),
+                    fg(theme, "border"),
+                    code_bg,
+                ));
+                lines.push(BlockLine::text(
+                    format!("   diff {path} \u{00b7} {summary}"),
+                    fg(theme, "accent").bold(),
+                    code_bg,
+                    0,
+                ));
+                for raw in semantic
+                    .get("diff")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .lines()
+                {
+                    let style_color = if raw.starts_with('+') {
+                        fg(theme, "diff-add")
+                    } else if raw.starts_with('-') {
+                        fg(theme, "diff-remove")
+                    } else {
+                        fg(theme, "muted")
+                    };
+                    for wrapped in wrap(raw, inner_w) {
+                        lines.push(BlockLine::text(
+                            format!("   {wrapped}"),
+                            style_color,
+                            code_bg,
+                            0,
+                        ));
+                    }
+                }
+            }
+            "table" => {
+                let columns: Vec<String> = semantic
+                    .get("columns")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .take(8)
+                            .map(|item| item.as_str().unwrap_or("").to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                lines.push(BlockLine::rule(
+                    width_cols.saturating_sub(2),
+                    fg(theme, "border"),
+                    code_bg,
+                ));
+                lines.push(BlockLine::text(
+                    format!("   table \u{00b7} {}", columns.join(" \u{2502} ")),
+                    fg(theme, "accent").bold(),
+                    code_bg,
+                    0,
+                ));
+                if let Some(rows) = semantic.get("rows").and_then(Value::as_array) {
+                    for row in rows.iter().take(32) {
+                        let text = row
+                            .as_array()
+                            .map(|cells| {
+                                cells
+                                    .iter()
+                                    .take(8)
+                                    .map(|cell| cell.as_str().unwrap_or("").to_owned())
+                                    .collect::<Vec<_>>()
+                                    .join(" \u{2502} ")
+                            })
+                            .unwrap_or_default();
+                        for wrapped in wrap(&text, inner_w) {
+                            lines.push(BlockLine::text(
+                                format!("   {wrapped}"),
+                                fg(theme, "text"),
+                                code_bg,
+                                0,
+                            ));
+                        }
+                    }
+                }
+            }
+            "markdown" => {
+                let raw = semantic.get("text").and_then(Value::as_str).unwrap_or("");
+                push_output(&mut lines, &strip_inline_markdown(raw), fg(theme, "text"));
+            }
+            _ => {
+                let text = serde_json::to_string(semantic).unwrap_or_default();
+                push_output(&mut lines, &text, fg(theme, "muted"));
+            }
+        }
+    }
+    match style {
+        crate::style::ReplStyle::Notebook => {
+            lines.push(BlockLine::rule(width_cols, border, header_bg));
+            lines.push(BlockLine::text("", fg(theme, "text"), surface, 0));
+        }
+        crate::style::ReplStyle::Ledger => {
+            lines.push(BlockLine::rule(width_cols, fg(theme, "border"), header_bg));
+            lines.push(BlockLine::text("", fg(theme, "text"), header_bg, 0));
+        }
+        crate::style::ReplStyle::Instrument => {
+            lines.push(BlockLine::rule(width_cols, border, header_bg));
+        }
+    }
+    lines
+}
+
+fn terminal_cells_lines(
+    snapshot: &Value,
+    terminal: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    width_cols: usize,
+) -> Vec<BlockLine> {
+    let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+    let (cells, omitted) = terminal_cells(terminal);
+    let bg = if view.transparent_background {
+        fg(theme, "text")
+    } else {
+        solid(theme, "bg", "text")
+    };
+    let observer = snapshot
+        .get("read_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || snapshot
+            .get("observer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || terminal
+            .get("read_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let mut lines = Vec::new();
+    if observer {
+        lines.push(BlockLine::text(
+            "OBSERVER \u{00b7} READ-ONLY \u{00b7} no input/run/terminate",
+            fg(theme, "warning").bold(),
+            bg,
+            0,
+        ));
+    }
+    let purpose = terminal
+        .get("purpose")
+        .and_then(Value::as_str)
+        .filter(|purpose| !purpose.is_empty())
+        .unwrap_or("python terminal");
+    let state = terminal
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
+    let mut header = format!("[{terminal_id}] {purpose} \u{00b7} {state}");
+    if unread > 0 {
+        header.push_str(&format!(" \u{00b7} {unread} unread"));
+    }
+    if observer {
+        header.push_str(" \u{00b7} READ-ONLY");
+    }
+    lines.push(BlockLine::text(header, fg(theme, "accent").bold(), bg, 0));
+    if let Some(tools) = terminal.get("tools_executed").and_then(Value::as_array)
+        && !tools.is_empty()
+    {
+        let names = tools
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(BlockLine::text(
+            format!("REPL-Tools: {names}"),
+            fg(theme, "muted"),
+            bg,
+            0,
+        ));
+    }
+    if omitted > 0 {
+        lines.push(BlockLine::text(
+            format!("{omitted} earlier event(s) omitted; bounded transcript rendering"),
+            fg(theme, "muted"),
+            bg,
+            0,
+        ));
+    }
+    lines.push(BlockLine::text("", fg(theme, "text"), bg, 0));
+    if cells.is_empty() {
+        lines.push(BlockLine::text(
+            format!("Terminal {terminal_id} has no runs yet ({state})."),
+            fg(theme, "muted"),
+            bg,
+            0,
+        ));
+        return lines;
+    }
+    for (index, cell) in cells.iter().enumerate() {
+        lines.extend(terminal_cell_lines(
+            cell,
+            index,
+            terminal_id,
+            theme,
+            width_cols,
+            index == cells.len().saturating_sub(1),
+            view.repl_style(),
+            view.transparent_background,
+        ));
+        if !matches!(view.repl_style(), crate::style::ReplStyle::Instrument) {
+            lines.push(BlockLine::text("", fg(theme, "text"), bg, 0));
+        }
+    }
+    for (text_line, style) in crate::render::terminal_journal_lines(
+        snapshot,
+        theme,
+        width_cols,
+        Some(selected_terminal_index(snapshot, terminal_id)),
+    ) {
+        lines.push(BlockLine::text(text_line, style, bg, 0));
+    }
+    lines
+}
+
+fn selected_terminal_index(snapshot: &Value, terminal_id: &str) -> usize {
+    snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .position(|item| item.get("id").and_then(Value::as_str) == Some(terminal_id))
+        })
+        .unwrap_or(0)
+}
+
 fn render_terminal_repl(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -537,15 +1361,17 @@ fn render_terminal_repl(
     } else {
         solid(theme, "bg", "text")
     };
-    let lines: Vec<BlockLine> =
-        crate::render::terminal_view_lines_selected(snapshot, theme, area.w, Some(selected))
-            .into_iter()
-            .map(|(text, style)| BlockLine::text(text, style, bg, 0))
-            .collect();
+    let terminals = snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let lines: Vec<BlockLine> = terminals.get(selected).map_or_else(Vec::new, |terminal| {
+        terminal_cells_lines(snapshot, terminal, theme, view, area.w.saturating_sub(2))
+    });
     let max_scroll = draw_lines(buffer, &lines, pane, view.scroll, bg);
     let top = view.scroll.min(max_scroll);
     let indicator = format!(
-        "terminal {}/{} · line {}/{} ",
+        "terminal {}/{} \u{00b7} line {}/{} ",
         if terminal_count == 0 { 0 } else { selected + 1 },
         terminal_count,
         if lines.is_empty() { 0 } else { top + 1 },
@@ -643,7 +1469,7 @@ pub(crate) fn render_repl(
         }
     }
     let indicator = format!(
-        "cell {}/{} · line {}/{} ",
+        "cell {}/{} \u{00b7} line {}/{} ",
         selected + 1,
         cells_len,
         if document.lines.is_empty() {
@@ -687,64 +1513,73 @@ fn context_summary_height(snapshot: &Value) -> usize {
 }
 
 fn context_lines(
-    round: &Value,
+    snapshot: &Value,
+    round: Option<&Value>,
     theme: &Theme,
     width_cols: usize,
-    selected: bool,
     transparent: bool,
-) -> Vec<BlockLine> {
-    let bg = if transparent {
+) -> (Vec<BlockLine>, Vec<(usize, usize)>) {
+    let body_bg = if transparent {
         fg(theme, "text")
     } else {
         solid(theme, "surface", "text")
     };
-    let border = if selected {
-        fg(theme, "accent")
+    let header_bg = if transparent {
+        fg(theme, "text")
     } else {
-        fg(theme, "border")
+        solid(theme, "surface-raised", "text")
     };
-    let turn = number(round, "turn");
-    let round_no = number(round, "round");
-    let left = format!(" turn {turn} · round {round_no} ");
-    let prompt = number(round, "prompt_tokens");
-    let completion = number(round, "completion_tokens");
-    let right = format!("prompt {prompt} tok · completion {completion} tok (provider reported) ");
-    let strip = solid(theme, "selection", "text");
-    let mut lines = vec![
-        BlockLine::split(
-            left,
-            fg(theme, "text").bold(),
-            right,
+    let border = fg(theme, "border");
+    let inner_w = width_cols.saturating_sub(4).max(8);
+    let mut lines = Vec::new();
+    let mut ranges = Vec::new();
+    for block in context_blocks(snapshot, round) {
+        let start = lines.len();
+        let accent = match block.kind.as_str() {
+            "system" | "plan" => fg(theme, "accent").bold(),
+            "user" => fg(theme, "success").bold(),
+            "assistant" => fg(theme, "text").bold(),
+            "tool" => fg(theme, "warning").bold(),
+            "context" | "retrieval" => fg(theme, "accent"),
+            _ => fg(theme, "muted").bold(),
+        };
+        let icon = context_block_icon(&block.kind);
+        let meta = format!(
+            "{} \u{00b7} {} tok est. ",
+            block.role,
+            thousands(block.tokens)
+        );
+        lines.push(BlockLine::split(
+            format!(" {icon} {} ", block.label),
+            accent,
+            meta,
             fg(theme, "muted"),
-            strip,
-        ),
-        BlockLine::rule(width_cols, border, bg),
-    ];
-    if let Some(messages) = round.get("messages").and_then(Value::as_array) {
-        let inner_w = width_cols.saturating_sub(4);
-        for message in messages {
-            let role = text(message, "role");
-            let n = number(message, "n");
-            let tokens = number(message, "tokens_est");
-            let head = format!(" [ {role} ] #{n}  {} tok est.", thousands(tokens));
-            let meta = text(message, "meta").to_owned();
-            let mut head_line = BlockLine::text(head, fg(theme, "accent").bold(), bg, 1);
-            if !meta.is_empty() {
-                head_line.right = Some((meta, fg(theme, "muted")));
-            }
-            lines.push(head_line);
-            for line in fence_aware_lines(text(message, "text"), theme, inner_w) {
+            header_bg,
+        ));
+        lines.push(BlockLine::rule(width_cols, border, header_bg));
+        let body = context_block_text(snapshot, round, &block);
+        let body_lines = fence_aware_lines(&body, theme, inner_w);
+        if body_lines.is_empty() {
+            lines.push(BlockLine::text(
+                "(empty block)",
+                fg(theme, "muted"),
+                body_bg,
+                2,
+            ));
+        } else {
+            for line in body_lines {
                 if let Some(spans) = line.spans {
-                    lines.push(BlockLine::spans(spans, fg(theme, "text"), bg, 2));
+                    lines.push(BlockLine::spans(spans, fg(theme, "text"), body_bg, 2));
                 } else {
-                    lines.push(BlockLine::text(line.text, fg(theme, "text"), bg, 2));
+                    lines.push(BlockLine::text(line.text, fg(theme, "text"), body_bg, 2));
                 }
             }
-            lines.push(BlockLine::text("", fg(theme, "text"), bg, 0));
         }
+        lines.push(BlockLine::rule(width_cols, border, body_bg));
+        lines.push(BlockLine::text("", fg(theme, "text"), body_bg, 0));
+        ranges.push((start, lines.len()));
     }
-    lines.push(BlockLine::rule(width_cols, border, bg));
-    lines
+    (lines, ranges)
 }
 
 pub(crate) fn render_context(
@@ -753,21 +1588,19 @@ pub(crate) fn render_context(
     theme: &Theme,
     view: &ViewState,
     area: Rect,
+    regions: &mut crate::render::HitMap,
 ) {
-    let rounds = snapshot
-        .get("context")
-        .and_then(|context| context.get("rounds"))
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
+    let rounds = context_rounds(snapshot);
     let _ = heading(
         buffer,
         theme,
         area,
         "Context",
-        "Exact messages sent to the model, captured per turn and round. Counts marked est. come from characters.",
+        "Exact messages sent to the model plus injected prompt fragments. Up/Down jumps labels, Left/Right switches round.",
         Some("[ Copy round ]"),
     );
-    let mut body_y = area.y + 3;
+    let status_y = area.bottom().saturating_sub(1);
+    let mut y = area.y + 3;
     let ctx = snapshot.get("context").unwrap_or(&Value::Null);
     if ctx.get("used").is_some() || ctx.get("window").is_some() || ctx.get("percent").is_some() {
         let percent_label = crate::render::context_percent_label(ctx);
@@ -775,19 +1608,19 @@ pub(crate) fn render_context(
         let window = ctx.get("window").and_then(Value::as_u64).unwrap_or(0);
         let line = match used {
             Some(used) => format!(
-                "context {percent_label} · {} / {} tokens",
+                "context {percent_label} \u{00b7} {} / {} tokens",
                 thousands(used),
                 thousands(window)
             ),
             None => format!(
-                "context {percent_label} · unmeasured (window {} tokens)",
+                "context {percent_label} \u{00b7} unmeasured (window {} tokens)",
                 thousands(window)
             ),
         };
         write(
             buffer,
             area.x + 1,
-            body_y,
+            y,
             &line,
             area.w.saturating_sub(2),
             fg(theme, "accent").bold(),
@@ -814,17 +1647,23 @@ pub(crate) fn render_context(
             write(
                 buffer,
                 area.x + 1,
-                body_y + 1,
-                &parts.join(" · "),
+                y + 1,
+                &parts.join(" \u{00b7} "),
                 area.w.saturating_sub(2),
                 fg(theme, "muted"),
             );
         }
-        body_y += context_summary_height(snapshot);
+        y += context_summary_height(snapshot);
     }
-    let status_y = area.bottom().saturating_sub(1);
-    let body = Rect::new(area.x, body_y, area.w, status_y.saturating_sub(body_y));
-    if rounds.is_empty() {
+    let selected = if rounds.is_empty() {
+        0
+    } else {
+        view.context_selected.min(rounds.len() - 1)
+    };
+    let round = rounds.get(selected);
+    let blocks = context_blocks(snapshot, round);
+    if blocks.is_empty() {
+        let body = Rect::new(area.x, y, area.w, status_y.saturating_sub(y));
         empty_state(
             buffer,
             theme,
@@ -834,7 +1673,53 @@ pub(crate) fn render_context(
         );
         return;
     }
-    let selected = view.context_selected.min(rounds.len().saturating_sub(1));
+    let selected_block = view
+        .context_block_selected
+        .min(blocks.len().saturating_sub(1));
+    let (outline_h, chips) = context_outline_rows(&blocks, area.w.saturating_sub(2));
+    let outline_y = y;
+    for (row, x, chip_w, index) in chips {
+        let chip_text = format!(
+            " {} {} ",
+            context_block_icon(&blocks[index].kind),
+            blocks[index].label
+        );
+        let chip_text = clip(&chip_text, chip_w);
+        let active = index == selected_block;
+        let chip_bg = if active {
+            solid(theme, "selection", "text")
+        } else {
+            solid(theme, "surface", "text")
+        };
+        let chip_style = if active {
+            fg(theme, "accent").bold()
+        } else {
+            fg(theme, "muted")
+        };
+        fill(
+            buffer,
+            Rect::new(area.x + 2 + x, outline_y + row, chip_w, 1),
+            chip_bg,
+        );
+        write(
+            buffer,
+            area.x + 2 + x,
+            outline_y + row,
+            &chip_text,
+            chip_w,
+            chip_style,
+        );
+        regions.push(
+            format!("context:block:{index}"),
+            Rect::new(area.x + 2 + x, outline_y + row, chip_w, 1),
+        );
+    }
+    y += outline_h;
+    if y < status_y {
+        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+        y += 1;
+    }
+    let body = Rect::new(area.x, y, area.w, status_y.saturating_sub(y));
     let key = document_cache_key(
         view,
         2,
@@ -859,10 +1744,23 @@ pub(crate) fn render_context(
     };
     let max_scroll = draw_lines(buffer, &document.lines, body, view.scroll, bg);
     let top = view.scroll.min(max_scroll);
+    let block_label = blocks
+        .get(selected_block)
+        .map_or("", |block| block.label.as_str());
+    let scope = if rounds.is_empty() {
+        String::from("instructions")
+    } else {
+        format!("round {}/{}", selected + 1, rounds.len())
+    };
     let indicator = format!(
-        "round {}/{} · line {}/{} ",
-        selected + 1,
-        rounds.len(),
+        "{scope} \u{00b7} {}/{} {} \u{00b7} line {}/{} ",
+        if blocks.is_empty() {
+            0
+        } else {
+            selected_block + 1
+        },
+        blocks.len(),
+        clip(block_label, 22),
         if document.lines.is_empty() {
             0
         } else {
@@ -901,7 +1799,7 @@ fn body_height(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
             }
         }
         crate::tabs::Tab::Context => {
-            let body_y = area.y + 3 + context_summary_height(snapshot);
+            let body_y = context_body_top(snapshot, view, area);
             status_y.saturating_sub(body_y)
         }
         _ => 0,
@@ -945,10 +1843,19 @@ pub(crate) fn scroll_limit(snapshot: &Value, theme: &Theme, view: &ViewState, ar
                 .and_then(|context| context.get("rounds"))
                 .and_then(Value::as_array)
                 .map_or(&[][..], Vec::as_slice);
-            if rounds.is_empty() {
+            if rounds.is_empty()
+                && !snapshot
+                    .get("instructions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            {
                 return 0;
             }
-            let selected = view.context_selected.min(rounds.len().saturating_sub(1));
+            let selected = if rounds.is_empty() {
+                0
+            } else {
+                view.context_selected.min(rounds.len() - 1)
+            };
             let key = document_cache_key(
                 view,
                 2,
@@ -1016,15 +1923,20 @@ pub(crate) fn focus_selected_block(
             (document, selected)
         }
         crate::tabs::Tab::Context => {
-            let count = snapshot
-                .get("context")
-                .and_then(|context| context.get("rounds"))
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            if count == 0 {
+            let rounds = context_rounds(snapshot);
+            if rounds.is_empty()
+                && !snapshot
+                    .get("instructions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            {
                 return 0;
             }
-            let selected = view.context_selected.min(count - 1);
+            let selected = if rounds.is_empty() {
+                0
+            } else {
+                view.context_selected.min(rounds.len() - 1)
+            };
             let key = document_cache_key(
                 view,
                 2,
@@ -1042,7 +1954,14 @@ pub(crate) fn focus_selected_block(
                 view.transparent_background,
                 key,
             );
-            (document, selected)
+            let block = view
+                .context_block_selected
+                .min(document.ranges.len().saturating_sub(1));
+            let max_scroll = document.lines.len().saturating_sub(body_h);
+            let Some((start, _)) = document.ranges.get(block).copied() else {
+                return 0;
+            };
+            return start.min(max_scroll);
         }
         _ => return view.scroll,
     };

@@ -55,7 +55,6 @@ KEYS = [
     "alt+4",
     "alt+5",
     "alt+6",
-    "alt+7",
     "ctrl+tab",
     "ctrl+shift+tab",
     "j",

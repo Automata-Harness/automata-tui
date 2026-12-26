@@ -6,7 +6,7 @@
   "default_style": "ayu-slate",
   "default_theme": "ayu-slate",
   "key_hints": [
-    "Alt-1..7 switch tabs",
+    "Alt-1..6 switch tabs",
     "Alt-C plugin controls",
     "Ctrl-P palette: plugin styles/themes"
   ],

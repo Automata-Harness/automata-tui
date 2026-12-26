@@ -1,5 +1,5 @@
  ◆ automata / harness                                                                                       ● Complete
- Conversation Terminals 4 Context Instructions Symbols Subagents Debug raw        Alt-1..7 switch tab  Ctrl-P commands
+ Conversation Terminals 4 Context Symbols Subagents Debug raw                     Alt-1..6 switch tab  Ctrl-P commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Terminal workspace     + new
                             │ Terminals
@@ -8,24 +8,29 @@
                             │  main · idle · 2 unread   worker · running   build · exited   retired · terminated
  Terminals (4)              │
  ▸ main  idle  2 unread     │ [main] primary python · idle · 2 unread
-   worker  running          │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff,
-   build  exited            │ automata.knowledge.refresh
-   retired  terminated      │   ── run main-run-1 ──
-                            │   > print('main ready')
- Subagents (0)              │   > 21 * 2
-  none running              │   main ready
-                            │   42
-                            │   diff note.py · Edited note.py
-                            │   --- a/note.py
-                            │   +++ b/note.py
-                            │   @@ -1 +1 @@
-                            │   -old
-                            │   +new
-                            │   table · "file" │ "result"
-                            │   "note.py" │ "ok"
-                            │   **Edited** note.py safely
-                            │   run finished · ok
-                            │   [mystery_event] unknown event fallback
+   worker  running          │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff, automata.knowledg
+   build  exited            │
+   retired  terminated      │   ▾ run 01 · main-run-1                                                           [ ok ]
+                            │ ───────────────────────────────────────────────────────────────────────────────────────
+ Subagents (0)              │    print('main ready')
+  none running              │    21 * 2
+                            │ ─────────────────────────────────────────────────────────────────────────────────────
+                            │    main ready
+                            │    42
+                            │    [mystery_event] unknown event fallback
+                            │ ─────────────────────────────────────────────────────────────────────────────────────
+                            │    diff note.py · Edited note.py
+                            │    --- a/note.py
+                            │    +++ b/note.py
+                            │    @@ -1 +1 @@
+                            │    -old
+                            │    +new
+                            │ ─────────────────────────────────────────────────────────────────────────────────────
+                            │    table · file │ result
+                            │    note.py │ ok
+                            │    Edited note.py safely
+                            │ ───────────────────────────────────────────────────────────────────────────────────────
+                            │
                             │
                             │ REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live
                             │ re-execution can diverge
@@ -35,14 +40,9 @@
                             │ 2 output_delta c0:2 [snapshot] main ready
                             │ 42
                             │ 3 semantic_cell c0:3 [snapshot] Edited note.py
-                            │ 4 semantic_cell c0:4 [snapshot] [semantic_cell]
-                            │ {"cell":"table","columns":["file","result"],"rows":[["note.py","ok"]]}
-                            │ 5 semantic_cell c0:5 [snapshot] **Edited** note.py safely
-                            │ 6 run_finished c0:6 [snapshot] [run finished: ok]
-                            │
- Context                 1% │
- ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │
- 10 / 1,000 tokens          │
- Rust web backend           │
-                            │                                                                 terminal 1/4 · line 1/32
-                            │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..7  /tmp/opencode/workspace
+ Context                 1% │ 4 semantic_cell c0:4 [snapshot] [semantic_cell]
+ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │ {"cell":"table","columns":["file","result"],"rows":[["note.py","ok"]]}
+ 10 / 1,000 tokens          │ 5 semantic_cell c0:5 [snapshot] **Edited** note.py safely
+ Rust web backend           │ 6 run_finished c0:6 [snapshot] [run finished: ok]
+                            │                                                                 terminal 1/4 · line 1/37
+                            │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..6  /tmp/opencode/workspace

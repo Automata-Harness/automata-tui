@@ -29,30 +29,33 @@ def main() -> int:
             scenario="terminal",
             cols=120,
             rows=48,
-            wait_text="[main]",
+            wait_text="Terminal workspace",
         )
         try:
-            client.wait(session, text="[main]", timeout_ms=4000)
+            client.wait(session, text="Terminal workspace", timeout_ms=4000)
             client.keys(session, keys=["alt+2"])
-            client.wait(session, text="TERMINALS", timeout_ms=4000)
+            client.wait(
+                session,
+                text="LLM-created terminals as separate tabs",
+                timeout_ms=4000,
+            )
             screen = client.screen(session)
             text = screen["text"]
             for marker in (
                 "[main]",
                 "primary python",
-                "[worker]",
-                "worker build",
-                "running",
-                "[build]",
-                "exited",
-                "[retired]",
-                "terminated",
+                "worker \u00b7 running",
+                "build \u00b7 exited",
+                "retired \u00b7 terminated",
                 "diff note.py",
                 "+new",
                 "unknown event fallback",
                 "REPL-Tools: automata.terminal.run, automata.fs.edit",
-                "REPL-Tools: automata.terminal.run, automata.knowledge.search",
-                "REPL-Tools: automata.terminal.start, automata.terminal.status",
+                "REPLAY & JOURNAL",
+                "main-run-1",
+                "generation",
+                "re-execution can diverge",
+                "terminal 1/4",
             ):
                 require(marker in text, f"missing {marker!r} in terminal view:\n{text}")
             require("REPL cell" not in text, f"legacy REPL cell card rendered:\n{text}")
@@ -60,14 +63,20 @@ def main() -> int:
                 "legacy cell must not render" not in text,
                 f"legacy transcript cell rendered:\n{text}",
             )
-            require("TERMINALS" in text, f"terminal switcher missing:\n{text}")
+            require("Terminals" in text, f"terminal switcher missing:\n{text}")
             client.screenshot(session, "terminal-view", str(ARTIFACTS))
-            client.wait(session, text="REPLAY & JOURNAL", timeout_ms=4000)
-            repl = client.screen(session)["text"]
-            for marker in ("REPLAY & JOURNAL", "main-run-1", "generation", "re-execution can diverge"):
-                require(marker in repl, f"missing {marker!r} in replay browser:\n{repl}")
             client.keys(session, keys=["down"])
-            client.wait(session, text="terminal 2/4", timeout_ms=4000)
+            worker = client.wait(session, text="terminal 2/4", timeout_ms=4000)
+            for marker in (
+                "[worker]",
+                "worker build",
+                "live line",
+                "REPL-Tools: automata.terminal.run, automata.knowledge.search",
+            ):
+                require(
+                    marker in worker["text"],
+                    f"missing {marker!r} in worker view:\n{worker['text']}",
+                )
             client.screenshot(session, "terminal-rework-owner", str(ARTIFACTS))
             client.resize(session, 80, 24)
             narrow = client.screen(session)["text"]
@@ -90,13 +99,13 @@ def main() -> int:
             cols=120,
             rows=48,
             theme="ayu-light",
-            wait_text="[main]",
+            wait_text="Terminal workspace",
         )
         try:
             client.keys(themed, keys=["alt+2"])
             client.wait(themed, text="REPLAY & JOURNAL", timeout_ms=4000)
             text = client.screen(themed)["text"]
-            require("TERMINALS" in text and "main-run-1" in text, text)
+            require("Terminals" in text and "main-run-1" in text, text)
             client.screenshot(themed, "terminal-rework-ayu-light", str(ARTIFACTS))
         finally:
             client.close(themed)
@@ -120,7 +129,7 @@ def main() -> int:
             require("fork branches session" not in observer_repl, observer_repl)
             require("fork disabled" in observer_repl, observer_repl)
             require("REPL-Tools: automata.terminal.run" in observer_repl, observer_repl)
-            require("TERMINALS" in observer_repl, observer_repl)
+            require("Terminals" in observer_repl, observer_repl)
             client.resize(observer, 80, 24)
             narrow = client.screen(observer)["text"]
             require("terminal too small" not in narrow, narrow)

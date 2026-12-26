@@ -556,7 +556,7 @@ def _():
             pending = client.wait(session, text="[ Approve once ]")
             assert_contains(pending["text"], "Apply the parser patch")
             client.keys(session, keys=["alt+a"])
-            client.wait(session, text="Permission approved")
+            client.wait(session, absent="Permission pending")
             assert_true(client.actions(session)[-1]["decision"] == "once")
         finally:
             client.close(session)
@@ -654,9 +654,15 @@ def _():
             ]:
                 client.keys(session, keys=["alt+s"])
                 wait_until(
-                    lambda expected=expected: (
-                        (client.actions(session) or [{}])[-1].get("style") == expected
-                    ),
+                    lambda expected=expected: next(
+                        (
+                            a.get("style")
+                            for a in reversed(client.actions(session))
+                            if a.get("type") == "set_style"
+                        ),
+                        None,
+                    )
+                    == expected,
                     4,
                     f"style {expected}",
                 )
@@ -806,7 +812,7 @@ def _():
             client.mouse(session, "wheel_down", 60, 20)
             client.wait(session, absent="↑3")
             # Debug raw wheel direction: wheel-up goes toward the top, wheel-down down.
-            client.keys(session, keys=["alt+7"])
+            client.keys(session, keys=["alt+6"])
             client.wait(session, text="Raw session snapshot")
             client.keys(session, keys=["pagedown"])
             scrolled = client.wait(session, text="JSON · UTF-8")
@@ -822,7 +828,7 @@ def _():
             client.mouse(session, "wheel_up", 60, 20, shift=True)
             client.wait(session, text="cell 1/")
             client.keys(session, keys=["alt+3"])
-            client.wait(session, text="turn 1 · round 1")
+            client.wait(session, text="Exact messages sent to the model")
             client.mouse(session, "wheel_down", 60, 20)
             client.wait(session, regex=r"line [0-9]+/")
             client.keys(session, keys=["alt+1"])
@@ -1054,11 +1060,11 @@ def _():
                 assert_contains(modal["text"], "phosphor-lab")
                 assert_contains(modal["text"], "orchid-blueprint")
                 assert_contains(modal["text"], "themes: ayu-slate")
-                assert_contains(modal["text"], "hint: Alt-1..7 switch tabs")
+                assert_contains(modal["text"], "hint: Alt-1..6 switch tabs")
                 client.keys(session, keys=["esc"])
                 client.wait(session, absent="Plugin controls")
 
-                assert_contains(client.screen(session)["text"], "Alt-1..7 switch tab")
+                assert_contains(client.screen(session)["text"], "Alt-1..6 switch tab")
                 default_shot = client.screenshot(session, "plugin-style-ayu-slate")
                 default_ansi = Path(default_shot["artifacts"]["ansi"]).read_text()
                 assert_true("89;194;255" in default_ansi, "ayu-slate accent missing")
@@ -1245,21 +1251,30 @@ STYLE_MATRIX = [
 ]
 
 VIEW_MATRIX = [
-    (2, "repl", "Live repl.py cells", ["REPL cell 0 · DONE", "Raw file"]),
-    (3, "context", "turn 1 · round 1", ["provider reported", "8,694"]),
-    (4, "instructions", "AGENTS.md", ["precedence 1", "REPL instructions"]),
-    (5, "symbols", "decode_chunk", ["replay restored", "replay"]),
+    (2, "repl", "Live repl.py cells", ["REPL cell 0", "Raw file"]),
     (
-        6,
-        "subagents",
-        "Delegated runs spawned",
-        ["parser-boundary-tester", "Open trace", "Stop"],
+        3,
+        "context",
+        "Exact messages sent to the model",
+        ["System instructions", "REPL-Tools", "Agent context"],
     ),
-    (7, "debug", "Raw session snapshot", ['"session"']),
+    (
+        4,
+        "symbols",
+        "Symbols register automatically from REPL cells",
+        ["decode_chunk", "SIZE", "DATE (UTC)"],
+    ),
+    (
+        5,
+        "subagents",
+        "Find UTF-8 split edge cases",
+        ["Open trace", "Stop"],
+    ),
+    (6, "debug", "Raw session snapshot", ['"session"']),
 ]
 
 
-@test("seventeen skins, Ayu Slate default and seven-view screenshot matrix")
+@test("seventeen skins, Ayu Slate default and six-view screenshot matrix")
 def _():
     styles_dir = ARTIFACTS / "styles"
     if styles_dir.exists():
@@ -1270,9 +1285,9 @@ def _():
         session = client.open("showcase", cols=144, rows=44)
         try:
             text = client.screen(session)["text"]
-            assert_contains(text, "Alt-1..7 switch tab")
+            assert_contains(text, "Alt-1..6 switch tab")
             assert_contains(text, "Subagents (")
-            assert_contains(text, "REPL 6")
+            assert_contains(text, "Terminals 6")
             default_shot = client.screenshot(session, "default-ayu-slate")
             default_ansi = Path(default_shot["artifacts"]["ansi"]).read_text()
             assert_true(
@@ -1446,8 +1461,8 @@ def _():
 
         matrix = sorted(path.name for path in styles_dir.glob("style-*.png"))
         assert_true(
-            len(matrix) == 17 * 7,
-            f"expected 17 skins x 7 views screenshots, got {len(matrix)}",
+            len(matrix) == 17 * 6,
+            f"expected 17 skins x 6 views screenshots, got {len(matrix)}",
         )
 
 
@@ -1460,11 +1475,10 @@ def _():
         try:
             text = client.screen(session)["text"]
             for needle in [
-                "REPL 6",
+                "Terminals 6",
                 "Context 2",
-                "Instructions 5",
-                "Symbols 4",
-                "Subagents 1",
+                "Symbols 6",
+                "Subagents 2",
                 "Debug raw",
             ]:
                 assert_contains(text, needle)
@@ -1476,7 +1490,7 @@ def _():
             raw = client.wait(session, text='"state": "ok"')
             assert_contains(raw["text"], '"code"')
             client.keys(session, keys=["enter"])
-            client.wait(session, text="REPL cell 0 · DONE")
+            client.wait(session, text="REPL cell 0")
             client.keys(session, keys=["r"])
             rerun = wait_until(
                 lambda: next(
@@ -1489,26 +1503,61 @@ def _():
             assert_true(rerun.get("cell") == 0, f"rerun action: {rerun}")
             client.screenshot(session, "tab-repl")
 
-            # Ctrl-Tab / Ctrl-Shift-Tab cycle and list views.
+            # Context: labels, keyboard jump, mouse jump and round switching.
             client.keys(session, keys=["ctrl+tab"])
-            client.wait(session, text="turn 1 · round 1")
-            client.keys(session, keys=["down"])
-            time.sleep(0.15)
-            client.screenshot(session, "tab-context-round2")
+            context = client.wait(
+                session, text="Exact messages sent to the model"
+            )
+            for label in [
+                "System instructions",
+                "Tool surface",
+                "REPL-Tools",
+                "User context",
+                "Agent context",
+                "Context parts",
+            ]:
+                assert_contains(context["text"], label)
+            for _ in range(3):
+                client.keys(session, keys=["down"])
+            client.wait(session, text="4/11 User context")
+            text = client.screen(session)["text"]
+            col, row = token_position(text, "Agent context")
+            client.mouse(session, "click", col + 1, row + 1)
+            client.wait(session, text="5/11 Agent context")
+            text = client.screen(session)["text"]
+            col, row = token_position(text, "AGENTS.md")
+            client.mouse(session, "click", col + 1, row + 1)
+            folded = client.wait(session, text="precedence 1")
+            assert_contains(folded["text"], "source: /home/operator/.../AGENTS.md")
+            assert_contains(folded["text"], "1,840 tok est.")
+            client.keys(session, keys=["right"])
+            client.wait(session, text="round 2/2")
+            client.keys(session, keys=["left"])
+            client.wait(session, text="round 1/2")
+            client.screenshot(session, "tab-context")
+
+            # Symbols: per-terminal lists, selection details, terminal switch,
+            # and Enter jumps to the owning REPL cell.
             client.keys(session, keys=["alt+4"])
-            client.wait(session, text="AGENTS.md")
+            client.wait(
+                session, text="Symbols register automatically from REPL cells"
+            )
+            symbols = client.screen(session)["text"]
+            assert_contains(symbols, "main 4")
+            assert_contains(symbols, "worker 2")
             client.keys(session, keys=["down"])
-            client.wait(session, text="precedence 2")
-            client.screenshot(session, "tab-instructions")
-            client.keys(session, keys=["alt+5"])
-            client.wait(session, text="Annotated definitions")
-            client.keys(session, keys=["down"])
-            client.wait(session, text="selected · stream.rs:42")
+            client.wait(session, text="class StreamDecoder:")
+            client.keys(session, keys=["right"])
+            client.wait(session, text="terminal 2/2")
+            assert_contains(client.screen(session)["text"], "split_utf8")
             client.screenshot(session, "tab-symbols")
+            client.keys(session, keys=["left"])
+            client.keys(session, keys=["enter"])
+            client.wait(session, text="Live repl.py cells")
 
             # Subagents: trace toggle, stop action.
-            client.keys(session, keys=["alt+6"])
-            client.wait(session, text="parser-boundary-tester")
+            client.keys(session, keys=["alt+5"])
+            client.wait(session, text="Find UTF-8 split edge cases")
             client.keys(session, keys=["enter"])
             trace = client.wait(session, text="trace:")
             assert_contains(trace["text"], "read crates/automata-events/src/decode.rs")
@@ -1526,11 +1575,13 @@ def _():
                 4,
                 "stop_subagent action",
             )
-            assert_true(stopped.get("id") == "sub_1", f"stop action: {stopped}")
+            assert_true(
+                stopped.get("id") == "sess_child_1", f"stop action: {stopped}"
+            )
             client.wait(session, text="stopped")
 
             # Debug raw: top-anchored, scrolling changes the screen, search filters.
-            client.keys(session, keys=["alt+7"])
+            client.keys(session, keys=["alt+6"])
             debug_top = client.wait(session, text="Raw session snapshot")
             before_debug = debug_top["text"]
             assert_contains(before_debug, '"session"')
@@ -1550,13 +1601,13 @@ def _():
             client.keys(session, keys=["esc"])
             client.wait(session, absent="Search: context")
             client.keys(session, keys=["ctrl+shift+tab"])
-            client.wait(session, text="parser-boundary-tester")
+            client.wait(session, text="Find UTF-8 split edge cases")
 
             # Palette tab navigation.
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
-            client.keys(session, text="go to tab repl")
-            client.wait(session, text="Go to tab: REPL")
+            client.keys(session, text="go to tab terminals")
+            client.wait(session, text="Go to tab: Terminals")
             client.keys(session, keys=["enter"])
             client.wait(session, text="Live repl.py cells")
             client.keys(session, keys=["ctrl+p"])
@@ -1564,13 +1615,15 @@ def _():
             client.keys(session, text="next tab")
             client.wait(session, text="Next tab")
             client.keys(session, keys=["enter"])
-            client.wait(session, text="turn 1 · round 1")
+            client.wait(session, text="Exact messages sent to the model")
 
             # Mouse clicks on top tabs.
             symbols = client.wait(session, text="Context 2")
             col, row = token_position(symbols["text"], "Symbols")
             client.mouse(session, "click", col + 1, row + 1)
-            client.wait(session, text="Annotated definitions")
+            client.wait(
+                session, text="Symbols register automatically from REPL cells"
+            )
             after_symbols = client.screen(session)["text"]
             col, row = token_position(after_symbols, "Debug raw")
             client.mouse(session, "click", col + 1, row + 1)
@@ -1586,18 +1639,17 @@ def _():
             for number, needle in [
                 (2, "No REPL cells yet"),
                 (3, "No context rounds captured yet"),
-                (4, "No injected instructions"),
-                (5, "No annotated symbol yet"),
-                (6, "No subagents in this session"),
+                (4, "No symbols in terminal main yet"),
+                (5, "No subagents in this session"),
             ]:
                 client.keys(empty, keys=[f"alt+{number}"])
                 client.wait(empty, text=needle)
-            client.keys(empty, keys=["alt+7"])
+            client.keys(empty, keys=["alt+6"])
             client.wait(empty, text="Raw session snapshot")
             client.keys(empty, keys=["alt+1"])
             client.wait(empty, text="Message the agent")
             client.keys(empty, text="still typing")
-            client.wait(empty, text="still typing▏")
+            client.wait(empty, text="still typing\u258f")
         finally:
             client.close(empty)
 
@@ -1953,7 +2005,7 @@ def _():
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
             client.keys(session, text="Plugin command")
-            client.wait(session, text="Plugin command: Show Go plugin status")
+            client.wait(session, text="Plugin command: Show automata-ui status")
             client.keys(session, keys=["enter"])
             wait_until(
                 lambda: (
@@ -2814,6 +2866,10 @@ def _():
     (workspace / ".automata").mkdir()
     global_home = Path(os.environ["AUTOMATA_HOME"])
     global_home.mkdir(parents=True, exist_ok=True)
+    (global_home / "permissions.toml").write_text(
+        "[permissions]\n"
+        'allow = ["model.call:*", "net.http:**"]\n'
+    )
     (global_home / "config.toml").write_text(
         "schema_version = 1\n"
         "[providers.catalog.local-fixture]\n"

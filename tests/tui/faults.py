@@ -201,8 +201,8 @@ def oracle_stale_resize(client):
 def oracle_swallow_stop(client):
     session = client.open("showcase", env={"AUTOMATA_TUI_FAULT": "swallow-stop"})
     try:
-        client.keys(session, keys=["alt+6"])
-        client.wait(session, text="parser-boundary-tester")
+        client.keys(session, keys=["alt+5"])
+        client.wait(session, text="Find UTF-8 split edge cases")
         client.keys(session, keys=["s"])
         wait_action(
             client, session, lambda action: action.get("type") == "stop_subagent"

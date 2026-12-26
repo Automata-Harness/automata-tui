@@ -92,6 +92,7 @@ fn main() -> std::process::ExitCode {
     let mut state_dir: Option<PathBuf> = None;
     let mut no_start = false;
     let mut style_file: Option<PathBuf> = None;
+    let mut repl_style: Option<automata_tui::style::ReplStyle> = None;
     let mut theme_file: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
@@ -142,6 +143,18 @@ fn main() -> std::process::ExitCode {
                 index += 1;
                 style_file = args.get(index).map(PathBuf::from);
             }
+            "--repl-style" => {
+                index += 1;
+                let Some(name) = args.get(index).map(String::as_str) else {
+                    eprintln!("automata-tui: --repl-style needs notebook, ledger or instrument");
+                    return std::process::ExitCode::from(2);
+                };
+                let Some(parsed) = automata_tui::style::ReplStyle::parse(name) else {
+                    eprintln!("automata-tui: unknown repl style {name}");
+                    return std::process::ExitCode::from(2);
+                };
+                repl_style = Some(parsed);
+            }
             "--theme-file" => {
                 index += 1;
                 theme_file = args.get(index).map(PathBuf::from);
@@ -161,7 +174,7 @@ fn main() -> std::process::ExitCode {
             "--no-start" => no_start = true,
             "--help" | "-h" => {
                 println!(
-                    "usage: automata-tui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]\n       [--style NAME --style-file FILE --theme NAME --theme-file FILE --keymap FILE]\n       [--width N --height N --once --color]"
+                    "usage: automata-tui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]\n       [--style NAME --style-file FILE --repl-style notebook|ledger|instrument]\n       [--theme NAME --theme-file FILE --keymap FILE]\n       [--width N --height N --once --color]"
                 );
                 return std::process::ExitCode::SUCCESS;
             }
@@ -321,6 +334,7 @@ fn main() -> std::process::ExitCode {
         let height = height.unwrap_or(36);
         let mut view = ViewState::default();
         view.style_spec = catalogs.resolve_style(&style);
+        view.repl_style_override = repl_style;
         view.theme_override = catalogs.themes.get(&resolved_theme).ok().cloned();
         view.plugin_hints = catalogs.plugin_hints.clone();
         view.plugin_label = catalogs.plugin_label.clone();
@@ -407,6 +421,7 @@ fn main() -> std::process::ExitCode {
         preferences.transparent_background,
         preferences.copy_on_select,
         preferences_warning,
+        repl_style,
     );
     cleanup_terminal(enhanced_keyboard);
     match result {

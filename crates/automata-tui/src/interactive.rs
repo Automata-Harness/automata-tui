@@ -36,10 +36,16 @@ pub fn run_interactive(
     transparent_background: bool,
     copy_on_select: bool,
     startup_warning: Option<String>,
+    repl_style: Option<crate::style::ReplStyle>,
 ) -> Result<(), String> {
     let mut previous: Option<CellBuffer> = None;
     let mut generation: u64 = 1;
     let mut view = ViewState::default();
+    view.repl_style_override = repl_style.or_else(|| {
+        std::env::var("AUTOMATA_TUI_REPL_STYLE")
+            .ok()
+            .and_then(|name| crate::style::ReplStyle::parse(&name))
+    });
     view.render_generation = Some(generation);
     view.transparent_background = transparent_background;
     view.copy_on_select = copy_on_select;
@@ -1270,10 +1276,9 @@ fn tab_shortcut(keymap: &Keymap, key: KeyEvent, view: &ViewState) -> Option<Tab>
         (&keymap.tab_1, Tab::Conversation),
         (&keymap.tab_2, Tab::Repl),
         (&keymap.tab_3, Tab::Context),
-        (&keymap.tab_4, Tab::Instructions),
-        (&keymap.tab_5, Tab::Symbols),
-        (&keymap.tab_6, Tab::Subagents),
-        (&keymap.tab_7, Tab::DebugRaw),
+        (&keymap.tab_4, Tab::Symbols),
+        (&keymap.tab_5, Tab::Subagents),
+        (&keymap.tab_6, Tab::DebugRaw),
     ];
     for (binding, tab) in bindings {
         if binding.matches(key.code, key.modifiers) {
@@ -1290,6 +1295,14 @@ fn tab_shortcut(keymap: &Keymap, key: KeyEvent, view: &ViewState) -> Option<Tab>
         return Some(view.tab.previous());
     }
     None
+}
+
+fn count_repl_before(snapshot: &Value, cell_n: usize) -> usize {
+    let cells = crate::views::repl_cells(snapshot);
+    cells
+        .iter()
+        .position(|cell| cell.get("n").and_then(Value::as_u64) == Some(cell_n as u64))
+        .unwrap_or(0)
 }
 
 fn array_len(snapshot: &Value, key: &str) -> usize {
@@ -1463,19 +1476,50 @@ fn handle_tab_key(
             }
         }
         Tab::Context => {
-            let len = snapshot
+            let rounds = snapshot
                 .get("context")
                 .and_then(|context| context.get("rounds"))
                 .and_then(Value::as_array)
-                .map_or(0, Vec::len);
+                .map_or(&[][..], Vec::as_slice);
+            let round_len = rounds.len();
+            let round = if round_len == 0 {
+                None
+            } else {
+                Some(&rounds[view.context_selected.min(round_len - 1)])
+            };
+            let block_len = crate::view_blocks::context_blocks(snapshot, round).len();
             match key.code {
                 KeyCode::Up => {
-                    move_selection(&mut view.context_selected, len, -1);
+                    move_selection(&mut view.context_block_selected, block_len, -1);
                     view.scroll =
                         crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
                 }
                 KeyCode::Down => {
-                    move_selection(&mut view.context_selected, len, 1);
+                    move_selection(&mut view.context_block_selected, block_len, 1);
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Left => {
+                    move_selection(&mut view.context_selected, round_len, -1);
+                    view.context_block_selected = 0;
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Right => {
+                    move_selection(&mut view.context_selected, round_len, 1);
+                    view.context_block_selected = 0;
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Char('[') if plain => {
+                    move_selection(&mut view.context_selected, round_len, -1);
+                    view.context_block_selected = 0;
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
+                KeyCode::Char(']') if plain => {
+                    move_selection(&mut view.context_selected, round_len, 1);
+                    view.context_block_selected = 0;
                     view.scroll =
                         crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
                 }
@@ -1488,43 +1532,64 @@ fn handle_tab_key(
                 }
                 KeyCode::Home => {
                     view.context_selected = 0;
+                    view.context_block_selected = 0;
                     view.scroll =
                         crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
                 }
                 KeyCode::End => {
-                    view.context_selected = len.saturating_sub(1);
+                    view.context_selected = round_len.saturating_sub(1);
+                    view.context_block_selected = 0;
                     view.scroll =
                         crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
                 }
                 _ => {}
             }
         }
-        Tab::Instructions => {
-            let len = array_len(snapshot, "instructions");
-            match key.code {
-                KeyCode::Up => move_selection(&mut view.instructions_selected, len, -1),
-                KeyCode::Down => move_selection(&mut view.instructions_selected, len, 1),
-                KeyCode::PageUp => move_selection(&mut view.instructions_selected, len, -4),
-                KeyCode::PageDown => move_selection(&mut view.instructions_selected, len, 4),
-                KeyCode::Home => view.instructions_selected = 0,
-                KeyCode::End => view.instructions_selected = len.saturating_sub(1),
-                _ => {}
-            }
-        }
         Tab::Symbols => {
-            let len = array_len(snapshot, "symbols");
+            let terminals = crate::views::symbol_terminals(snapshot);
+            let terminal_idx = view
+                .symbols_terminal_selected
+                .min(terminals.len().saturating_sub(1));
+            let terminal = &terminals[terminal_idx];
+            let symbols = crate::views::symbols_for_terminal(snapshot, terminal);
+            let len = symbols.len();
             match key.code {
                 KeyCode::Up => move_selection(&mut view.symbols_selected, len, -1),
                 KeyCode::Down => move_selection(&mut view.symbols_selected, len, 1),
+                KeyCode::Left => {
+                    move_selection(&mut view.symbols_terminal_selected, terminals.len(), -1);
+                    view.symbols_selected = 0;
+                }
+                KeyCode::Right => {
+                    move_selection(&mut view.symbols_terminal_selected, terminals.len(), 1);
+                    view.symbols_selected = 0;
+                }
+                KeyCode::Char('[') if plain => {
+                    move_selection(&mut view.symbols_terminal_selected, terminals.len(), -1);
+                    view.symbols_selected = 0;
+                }
+                KeyCode::Char(']') if plain => {
+                    move_selection(&mut view.symbols_terminal_selected, terminals.len(), 1);
+                    view.symbols_selected = 0;
+                }
                 KeyCode::PageUp => move_selection(&mut view.symbols_selected, len, -4),
                 KeyCode::PageDown => move_selection(&mut view.symbols_selected, len, 4),
                 KeyCode::Home => view.symbols_selected = 0,
                 KeyCode::End => view.symbols_selected = len.saturating_sub(1),
+                KeyCode::Enter => {
+                    if let Some(cell_n) = symbols
+                        .get(view.symbols_selected.min(len.saturating_sub(1)))
+                        .and_then(|item| item.get("cell_n"))
+                        .and_then(Value::as_u64)
+                    {
+                        view.tab = Tab::Repl;
+                        view.repl_selected = cell_n as usize;
+                        view.scroll = count_repl_before(snapshot, cell_n as usize);
+                    }
+                }
                 KeyCode::Char('n') if plain => {
-                    if let Some(symbol) = snapshot
-                        .get("symbols")
-                        .and_then(Value::as_array)
-                        .and_then(|items| items.get(view.symbols_selected))
+                    if let Some(symbol) = symbols
+                        .get(view.symbols_selected)
                         .and_then(|item| item.get("name"))
                         .and_then(Value::as_str)
                     {
@@ -1560,7 +1625,10 @@ fn handle_tab_key(
                         .and_then(Value::as_array)
                         .and_then(|items| items.get(view.subagents_selected))
                     {
-                        if agent.get("status").and_then(Value::as_str) == Some("running")
+                        if agent
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .is_some_and(subagent_live)
                             && let Some(id) = agent.get("id").and_then(Value::as_str)
                             && !fault::active("swallow-stop")
                         {
@@ -2606,6 +2674,39 @@ fn handle_click(
                 }
                 return;
             }
+            other if other.starts_with("context:block:") => {
+                if let Ok(index) = other.trim_start_matches("context:block:").parse::<usize>() {
+                    view.context_block_selected = index;
+                    let resolved = view
+                        .theme_override
+                        .clone()
+                        .or_else(|| catalogs.themes.get(theme.as_str()).ok().cloned());
+                    if let Some(resolved) = resolved {
+                        let area =
+                            crate::render::content_area(&view.style_spec, view, width, height);
+                        view.scroll = crate::view_blocks::focus_selected_block(
+                            snapshot, &resolved, view, area,
+                        );
+                    }
+                }
+                return;
+            }
+            other if other.starts_with("symbols:terminal:") => {
+                if let Ok(index) = other
+                    .trim_start_matches("symbols:terminal:")
+                    .parse::<usize>()
+                {
+                    view.symbols_terminal_selected = index;
+                    view.symbols_selected = 0;
+                }
+                return;
+            }
+            other if other.starts_with("symbols:row:") => {
+                if let Ok(index) = other.trim_start_matches("symbols:row:").parse::<usize>() {
+                    view.symbols_selected = index;
+                }
+                return;
+            }
             other if other.starts_with("panel:toggle:") => {
                 let id = other.trim_start_matches("panel:toggle:").to_owned();
                 if !view.collapsed_panels.remove(&id) {
@@ -2834,12 +2935,22 @@ fn stop_selected_subagent(client: &BackendClient, snapshot: &Value, view: &mut V
         .and_then(Value::as_array)
         .and_then(|items| items.get(view.subagents_selected.min(items.len().saturating_sub(1))))
     {
-        if agent.get("status").and_then(Value::as_str) == Some("running")
+        if agent
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(subagent_live)
             && let Some(id) = agent.get("id").and_then(Value::as_str)
         {
             report_action(client, json!({"type": "stop_subagent", "id": id}), view);
         }
     }
+}
+
+fn subagent_live(status: &str) -> bool {
+    matches!(
+        status,
+        "running" | "queued" | "planning" | "acting" | "reviewing" | "waiting"
+    )
 }
 
 fn click_token(buffer: &CellBuffer, x: usize, y: usize, token: &str) -> bool {
@@ -4351,13 +4462,26 @@ fn handle_wheel(
         }
         Tab::Context => {
             if block_jump {
-                let len = snapshot
+                let rounds = snapshot
                     .get("context")
                     .and_then(|context| context.get("rounds"))
                     .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                move_selection(&mut view.context_selected, len, if up { -1 } else { 1 });
-                view.scroll = crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                    .map_or(&[][..], Vec::as_slice);
+                let round = if rounds.is_empty() {
+                    None
+                } else {
+                    Some(&rounds[view.context_selected.min(rounds.len() - 1)])
+                };
+                let blocks = crate::view_blocks::context_blocks(snapshot, round);
+                if !blocks.is_empty() {
+                    move_selection(
+                        &mut view.context_block_selected,
+                        blocks.len(),
+                        if up { -1 } else { 1 },
+                    );
+                    view.scroll =
+                        crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
+                }
             } else {
                 let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
                 view.scroll = if up {

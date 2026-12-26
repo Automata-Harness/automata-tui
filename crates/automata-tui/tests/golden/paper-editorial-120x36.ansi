@@ -1,7 +1,7 @@
   automata / harness  /  automata  /  ⑂ fix/streamed-cells                                        Rename  Clear  Delete
   Fix streamed parser   automata
   ● Complete
- Conversation  Terminals 1  Context  Instructions 2  Symbols 2  Subagents 2  Debug raw
+ Conversation  Terminals 1  Context  Symbols 2  Subagents 2  Debug raw           Alt-1..6 switch view  Ctrl-B sessions
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
          DECODER FLOW AFTER THE FIX

@@ -159,6 +159,32 @@ pub enum CodeStyle {
     Bare,
 }
 
+/// REPL / terminal cell presentation recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplStyle {
+    /// Card header strip with code and output zones.
+    #[default]
+    Notebook,
+    /// Flat editorial ledger with hairline rules.
+    Ledger,
+    /// Dense instrument split with compact headers.
+    Instrument,
+}
+
+impl ReplStyle {
+    /// Parse a style name from a CLI/env value.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().replace('_', "-").as_str() {
+            "notebook" | "cards" => Some(Self::Notebook),
+            "ledger" | "editorial" => Some(Self::Ledger),
+            "instrument" | "split" | "compact" => Some(Self::Instrument),
+            _ => None,
+        }
+    }
+}
+
 /// Resolved glyphs for a skin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glyphs {
@@ -242,6 +268,9 @@ pub struct StyleSpec {
     /// Code cell chrome.
     #[serde(default)]
     pub code_style: CodeStyle,
+    /// REPL/terminal cell presentation recipe.
+    #[serde(default)]
+    pub repl_style: ReplStyle,
     /// Show a line-number gutter in the transcript.
     #[serde(default)]
     pub line_numbers: bool,
@@ -290,6 +319,7 @@ impl Default for StyleSpec {
             glyph_set: GlyphSet::Geometric,
             bubble: BubbleStyle::Right,
             code_style: CodeStyle::Ruled,
+            repl_style: ReplStyle::Notebook,
             line_numbers: false,
             upper_labels: true,
         })
@@ -326,6 +356,7 @@ impl StyleSpec {
             glyph_set: GlyphSet::Geometric,
             bubble: BubbleStyle::Right,
             code_style: CodeStyle::Ruled,
+            repl_style: ReplStyle::Notebook,
             line_numbers: false,
             upper_labels: true,
         };
@@ -692,7 +723,7 @@ fn parse_style_file(path: &Path, text: &str) -> Result<Vec<StyleSpec>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderStyle, Navigation, StyleCatalog, StyleSpec, TabStyle};
+    use super::{HeaderStyle, Navigation, ReplStyle, StyleCatalog, StyleSpec, TabStyle};
 
     #[test]
     fn builtins_cycle_and_validate() {
@@ -744,6 +775,21 @@ mod tests {
             assert!(names.contains(&skin), "missing skin {skin}");
             assert!(catalog.get(skin).is_some());
         }
+    }
+
+    #[test]
+    fn repl_styles_parse_alias_and_serialize() {
+        assert_eq!(ReplStyle::parse("notebook"), Some(ReplStyle::Notebook));
+        assert_eq!(ReplStyle::parse("cards"), Some(ReplStyle::Notebook));
+        assert_eq!(ReplStyle::parse("ledger"), Some(ReplStyle::Ledger));
+        assert_eq!(ReplStyle::parse("editorial"), Some(ReplStyle::Ledger));
+        assert_eq!(ReplStyle::parse("instrument"), Some(ReplStyle::Instrument));
+        assert_eq!(ReplStyle::parse("compact"), Some(ReplStyle::Instrument));
+        assert_eq!(ReplStyle::parse("unknown"), None);
+        assert_eq!(
+            serde_json::to_string(&ReplStyle::Ledger).expect("serialize repl style"),
+            "\"ledger\""
+        );
     }
 
     #[test]

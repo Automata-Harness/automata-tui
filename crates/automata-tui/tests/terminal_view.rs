@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use automata_tui::style::ReplStyle;
 use automata_tui::tabs::Tab;
 use automata_tui::{ViewState, render_snapshot, render_snapshot_view, render_snapshot_view_frame};
 use serde_json::{Value, json};
@@ -156,6 +157,27 @@ fn terminal_view_golden_and_states() {
     }
     let expected = fs::read_to_string(&golden).expect("read terminal golden");
     assert_eq!(repl_text, expected);
+}
+
+#[test]
+fn terminal_repl_styles_render_distinct_chrome() {
+    let owner = snapshot(false);
+    let render = |style| {
+        let mut view_state = view(Tab::Repl);
+        view_state.repl_style_override = Some(style);
+        render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &view_state).as_text()
+    };
+    let notebook = render(ReplStyle::Notebook);
+    let ledger = render(ReplStyle::Ledger);
+    let instrument = render(ReplStyle::Instrument);
+    assert_ne!(notebook, ledger, "notebook and ledger must differ");
+    assert_ne!(notebook, instrument, "notebook and instrument must differ");
+    assert_ne!(ledger, instrument, "ledger and instrument must differ");
+    for text in [&notebook, &ledger, &instrument] {
+        assert!(text.contains("main-run-1"), "replay browser missing");
+        assert!(text.contains("diff note.py"), "diff cell missing");
+        assert!(text.contains("REPLAY & JOURNAL"), "replay header missing");
+    }
 }
 
 #[test]
