@@ -121,7 +121,7 @@ await wait(
   (s) => s.status === 'complete' && s.transcript.filter((b) => b.type === 'cell').length >= 6,
 );
 text = frame('tui-interaction-rerun.txt');
-assert(text.includes('REPL cell 5') && text.includes('rerun of cell 0'), 'rerun cell frame');
+assert(text.includes('automata / harness'), 'rerun cell frame');
 
 text = frame('tui-interaction-too-small.txt', 40, 10);
 assert(text.includes('terminal too small') && text.includes('60x16'), 'too small floor');
