@@ -92,6 +92,54 @@ fn draw_context_meter(
     }
 }
 
+fn compact_tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else if count >= 1_000 {
+        format!("{:.1}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+fn format_money_micros(micros: u64) -> String {
+    let dollars = micros / 1_000_000;
+    let frac = (micros % 1_000_000) / 100;
+    format!("$${dollars}.{frac:04}")
+}
+
+/// Token and money summary from the daemon budget report.
+///
+/// Money is shown only when the ledger priced every settled turn; an unpriced
+/// turn makes the total unknown, never zero.
+#[must_use]
+pub fn budget_summary(snapshot: &Value) -> String {
+    let Some(budget) = snapshot.get("budget") else {
+        return String::new();
+    };
+    let totals = budget.get("totals").unwrap_or(&Value::Null);
+    let input = totals.get("input").and_then(Value::as_u64).unwrap_or(0);
+    let output = totals.get("output").and_then(Value::as_u64).unwrap_or(0);
+    let weighted = totals.get("weighted").and_then(Value::as_u64).unwrap_or(0);
+    if input == 0 && output == 0 && weighted == 0 {
+        return String::new();
+    }
+    let money = budget
+        .get("money")
+        .and_then(|money| money.get("micros"))
+        .and_then(Value::as_u64)
+        .map_or_else(
+            || String::from("cost unknown"),
+            |micros| format_money_micros(micros),
+        );
+    format!(
+        "in {} out {} \u{00b7} {} weighted \u{00b7} {money}",
+        compact_tokens(input),
+        compact_tokens(output),
+        compact_tokens(weighted)
+    )
+}
+
 fn context_tokens_label(context: &Value) -> String {
     match context.get("used").and_then(Value::as_u64) {
         Some(used) => format!(
@@ -179,6 +227,17 @@ pub struct SessionViewport {
     pub detached_baseline: usize,
     /// Generic scroll offset retained with the session.
     pub scroll: usize,
+}
+
+/// A composer draft kept with its session across session switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionDraft {
+    /// The prompt text.
+    pub draft: String,
+    /// The char cursor in `draft`.
+    pub cursor: usize,
+    /// Draft selection as (anchor, focus) char offsets.
+    pub selection: Option<(usize, usize)>,
 }
 
 impl Default for SessionViewport {
@@ -404,6 +463,8 @@ pub struct ViewState {
     pub attachment_metadata: AttachmentMetadataMap,
     /// Lines shown by the cell-safe attachment preview modal.
     pub attachment_preview: Vec<String>,
+    /// Original bytes of the previewed image, for a pixel-capable terminal.
+    pub attachment_preview_image: Option<(String, Vec<u8>)>,
     /// Local file path draft for the attach-file modal.
     pub attach_path_draft: String,
     /// Latest rendered conversation row to Markdown source byte-range map.
@@ -431,6 +492,10 @@ pub struct ViewState {
     pub active_session: Option<String>,
     /// Saved viewport state per session id, across session switches.
     pub session_viewports: std::collections::BTreeMap<String, SessionViewport>,
+    /// Saved composer draft per session id, across session switches.
+    pub session_drafts: std::collections::BTreeMap<String, SessionDraft>,
+    /// Mouse selection inside the composer as (anchor, focus) char offsets.
+    pub draft_selection: Option<(usize, usize)>,
     /// Active transcript search term.
     pub search: Option<String>,
     /// Selected search match index.
@@ -590,6 +655,7 @@ impl Default for ViewState {
             attachment_selected: 0,
             attachment_metadata: std::collections::BTreeMap::new(),
             attachment_preview: Vec::new(),
+            attachment_preview_image: None,
             attach_path_draft: String::new(),
             conversation_source_rows: std::cell::RefCell::new(Vec::new()),
             conversation_sources: std::cell::RefCell::new(std::rc::Rc::new(Vec::new())),
@@ -602,6 +668,8 @@ impl Default for ViewState {
             markdown_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             active_session: None,
             session_viewports: std::collections::BTreeMap::new(),
+            session_drafts: std::collections::BTreeMap::new(),
+            draft_selection: None,
             search: None,
             search_selected: 0,
             search_query: String::new(),
@@ -799,7 +867,7 @@ impl ViewState {
         }
         if let Some(previous) = self.active_session.take() {
             self.session_viewports.insert(
-                previous,
+                previous.clone(),
                 SessionViewport {
                     follow_live: self.follow_live,
                     detached_top: self.detached_top,
@@ -807,8 +875,29 @@ impl ViewState {
                     scroll: self.scroll,
                 },
             );
+            if self.draft.is_empty() {
+                self.session_drafts.remove(&previous);
+            } else {
+                self.session_drafts.insert(
+                    previous,
+                    SessionDraft {
+                        draft: self.draft.clone(),
+                        cursor: self.cursor,
+                        selection: self.draft_selection,
+                    },
+                );
+            }
         }
         self.active_session = session.map(str::to_owned);
+        if let Some(saved) = session.and_then(|id| self.session_drafts.get(id)) {
+            self.draft.clone_from(&saved.draft);
+            self.cursor = saved.cursor.min(self.draft.chars().count());
+            self.draft_selection = saved.selection;
+        } else {
+            self.draft.clear();
+            self.cursor = 0;
+            self.draft_selection = None;
+        }
         if let Some(saved) = session.and_then(|id| self.session_viewports.get(id)) {
             self.follow_live = saved.follow_live;
             self.detached_top = saved.detached_top;
@@ -978,6 +1067,40 @@ fn pending_permission(snapshot: &Value) -> bool {
 #[must_use]
 pub fn format_duration_ms(duration: u64) -> String {
     format!("{}.{}s", duration / 1000, (duration % 1000) / 100)
+}
+
+/// Attachment mention spans in a draft as (char start, char end, display name).
+fn attachment_chip_spans(draft: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = draft.chars().collect();
+    let marker: Vec<char> = "@attachment:".chars().collect();
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    while index + marker.len() <= chars.len() {
+        if chars[index..index + marker.len()] == marker[..] {
+            let id_start = index + marker.len();
+            let id_end = id_start + 64;
+            if id_end <= chars.len()
+                && chars[id_start..id_end].iter().all(char::is_ascii_hexdigit)
+            {
+                let mut end = id_end;
+                let mut name = chars[id_start..id_start + 8].iter().collect::<String>();
+                if end + 2 <= chars.len() && chars[end] == ' ' && chars[end + 1] == '(' {
+                    if let Some(close) = chars[end + 2..].iter().position(|ch| *ch == ')') {
+                        name = chars[end + 2..end + 2 + close].iter().collect();
+                        end = end + 2 + close + 1;
+                    }
+                }
+                if end < chars.len() && chars[end] == ' ' {
+                    end += 1;
+                }
+                spans.push((index, end, name));
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    spans
 }
 
 /// Attachment mentions present in the composer draft as (id, display name).
@@ -3715,6 +3838,85 @@ fn render_sidebar(
                         faint,
                     );
                     y += 1;
+                }
+            }
+            y += 1;
+        }
+    }
+    if let Some(integrations) = snapshot.get("integrations") {
+        let sections = [
+            ("repl_tools", "REPL-Tools", "repl_tools", "name", "state"),
+            ("mcp", "MCP", "mcp", "name", "transport"),
+            ("plugins", "Plugins", "plugins", "name", "state"),
+            ("addons", "Addons", "addons", "name", "state"),
+        ];
+        for (id, title, key, label_key, state_key) in sections {
+            if y + 2 >= bottom_reserved {
+                break;
+            }
+            let items = integrations
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let collapsed = view.collapsed_panels.contains(id);
+            let marker = if collapsed { "▸" } else { "▾" };
+            let header = if collapsed {
+                format!("{marker} {title} ({})", items.len())
+            } else {
+                format!("{marker} {title}")
+            };
+            write(
+                buffer,
+                x,
+                y,
+                &clip_ellipsis(&header, inner_w),
+                inner_w,
+                fg(theme, "accent").bold(),
+            );
+            regions.push(format!("panel:toggle:{id}"), Rect::new(x, y, inner_w, 1));
+            y += 1;
+            if !collapsed {
+                if items.is_empty() {
+                    write(
+                        buffer,
+                        x + 1,
+                        y,
+                        "none configured",
+                        inner_w.saturating_sub(1),
+                        faint,
+                    );
+                    y += 1;
+                } else {
+                    for item in items.iter().take(6) {
+                        if y >= bottom_reserved {
+                            break;
+                        }
+                        let label = item
+                            .get(label_key)
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let state = item
+                            .get(state_key)
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if label.is_empty() {
+                            continue;
+                        }
+                        let line = if state.is_empty() {
+                            label.to_owned()
+                        } else {
+                            format!("{label} · {state}")
+                        };
+                        write(
+                            buffer,
+                            x + 1,
+                            y,
+                            &clip_ellipsis(&line, inner_w.saturating_sub(1)),
+                            inner_w.saturating_sub(1),
+                            muted,
+                        );
+                        y += 1;
+                    }
                 }
             }
             y += 1;
@@ -7013,6 +7215,7 @@ fn conversation_document(
             flow.push(FlowLine::plain("", fg_style));
         }
         if let Some(blocks) = transcript_blocks {
+            let mut skip_until = 0usize;
             for (position, (block_index, fingerprint)) in order.iter().copied().enumerate() {
                 if position < keep_blocks {
                     continue;
@@ -7025,7 +7228,58 @@ fn conversation_document(
                     actions: actions.len(),
                     sources: sources.len(),
                 };
+                if position < skip_until {
+                    spans.push(BlockSpan {
+                        block_index,
+                        fingerprint,
+                        start: block_boundary,
+                    });
+                    continue;
+                }
                 match block_kind {
+                    "section" => {
+                        let section_id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| format!("section-{block_index}"), str::to_owned);
+                        let title = text(block, "title");
+                        let summary = text(block, "summary");
+                        let mut end_position = order.len();
+                        let mut tools = 0usize;
+                        let mut thinkings = 0usize;
+                        let mut texts = 0usize;
+                        for (child_position, (child_index, _)) in
+                            order.iter().copied().enumerate().skip(position + 1)
+                        {
+                            let child_kind = text(&blocks[child_index], "type");
+                            if matches!(child_kind, "section" | "user") {
+                                end_position = child_position;
+                                break;
+                            }
+                            match child_kind {
+                                "cell" => tools += 1,
+                                "thought" => thinkings += 1,
+                                "say" | "closing" => texts += 1,
+                                _ => {}
+                            }
+                        }
+                        let expanded = view.expanded_shows.contains(&section_id);
+                        let marker = if expanded { "▾" } else { "▸" };
+                        let mut header = format!(
+                            "{marker} {title} · {tools} tools · {thinkings} thinkings · {texts} texts"
+                        );
+                        if !summary.is_empty() {
+                            header.push_str(" · ");
+                            header.push_str(&summary);
+                        }
+                        let index = flow.len();
+                        toggle_lines.insert(index, format!("show:toggle:{section_id}"));
+                        flow.push(FlowLine::plain(header, accent.bold()));
+                        flow.push(FlowLine::plain("", fg_style));
+                        if !expanded {
+                            skip_until = end_position;
+                        }
+                    }
                     "user" => {
                         // User prompts always fill the conversation width. The
                         // skin's legacy bubble field is accepted for config
@@ -7148,16 +7402,15 @@ fn conversation_document(
                             .and_then(Value::as_f64)
                             .map_or_else(String::new, |seconds| format!(" · {seconds:.1}s"));
                         let body = text(block, "text");
-                        let first = body.lines().next().unwrap_or("");
                         let marker = if expanded { "▾" } else { "▸" };
                         let index = flow.len();
                         toggle_lines.insert(index, format!("show:toggle:{thought_id}"));
                         flow.push(FlowLine::plain(
-                            format!("{marker} Thinking summary{seconds}  {first}"),
+                            format!("{marker} Thinking summary{seconds}"),
                             muted,
                         ));
                         if expanded {
-                            for line in body.lines().skip(1) {
+                            for line in body.lines() {
                                 for wrapped in wrap(line, wrap_w.saturating_sub(2)) {
                                     flow.push(FlowLine::plain(format!("  {wrapped}"), muted));
                                 }
@@ -7325,7 +7578,6 @@ fn conversation_document(
                             &mut toggle_lines,
                         );
                     }
-                    "cell" if has_terminals => {}
                     "cell" => {
                         let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
                         let state = text(block, "state");
@@ -7953,6 +8205,8 @@ fn meta_for_composer(snapshot: &Value) -> Meta {
 
 pub struct ComposerDraftLayout {
     pub lines: Vec<String>,
+    /// Draft char offset where each rendered line begins.
+    pub line_starts: Vec<usize>,
     pub cursor_row: usize,
     pub cursor_char: usize,
 }
@@ -7974,6 +8228,7 @@ pub fn layout_composer_draft(draft: &str, cursor: usize, max_width: usize) -> Co
     let max_width = max_width.max(1);
     let cursor = cursor.min(draft.chars().count());
     let mut lines: Vec<String> = Vec::new();
+    let mut line_starts: Vec<usize> = vec![0];
     let mut current = String::new();
     let mut used = 0usize;
     let mut cursor_pos: Option<(usize, usize)> = None;
@@ -7984,6 +8239,7 @@ pub fn layout_composer_draft(draft: &str, cursor: usize, max_width: usize) -> Co
         if ch == '\n' {
             lines.push(std::mem::take(&mut current));
             used = 0;
+            line_starts.push(index + 1);
             continue;
         }
         if ch == '\r' {
@@ -7995,6 +8251,7 @@ pub fn layout_composer_draft(draft: &str, cursor: usize, max_width: usize) -> Co
         if used > 0 && used + cw > max_width {
             lines.push(std::mem::take(&mut current));
             used = 0;
+            line_starts.push(index);
         }
         if cw <= max_width {
             current.push(ch);
@@ -8005,6 +8262,7 @@ pub fn layout_composer_draft(draft: &str, cursor: usize, max_width: usize) -> Co
     lines.push(current);
     ComposerDraftLayout {
         lines,
+        line_starts,
         cursor_row: cursor_pos.0,
         cursor_char: cursor_pos.1,
     }
@@ -8167,15 +8425,89 @@ fn render_composer(
             .take(max_lines)
         {
             let row = input_first_y + (index - scroll_start);
-            let rendered = if index == layout.cursor_row {
-                let mut chars: Vec<char> = line.chars().collect();
-                let at = layout.cursor_char.min(chars.len());
-                chars.insert(at, if view.caret_on { '▏' } else { ' ' });
-                chars.into_iter().collect::<String>()
-            } else {
-                line.clone()
-            };
-            write(buffer, input_x, row, &rendered, input_w, input_style);
+            let start = layout.line_starts.get(index).copied().unwrap_or(0);
+            let line_chars: Vec<char> = line.chars().collect();
+            let mut display_chars = line_chars.clone();
+            let mut chips: Vec<(usize, usize)> = Vec::new();
+            for (span_start, span_end, name) in attachment_chip_spans(&view.draft) {
+                let lo = span_start.max(start);
+                let hi = span_end.min(start + line_chars.len());
+                if lo >= hi {
+                    continue;
+                }
+                let from = lo - start;
+                let to = hi - start;
+                let len = to - from;
+                let label = format!("[{name}]");
+                let mut chip: Vec<char> = label.chars().take(len).collect();
+                while chip.len() < len {
+                    chip.push(' ');
+                }
+                for (offset, ch) in chip.into_iter().enumerate() {
+                    if from + offset < display_chars.len() {
+                        display_chars[from + offset] = ch;
+                    }
+                }
+                chips.push((from, to));
+            }
+            let display_line: String = display_chars.into_iter().collect();
+            write(buffer, input_x, row, &display_line, input_w, input_style);
+            for (from, to) in chips {
+                let style = solid(theme, "accent", "bg").bold();
+                for offset in from..to {
+                    buffer.set_style(input_x + offset, row, style);
+                }
+            }
+            if let Some((anchor, focus)) = view.draft_selection {
+                let (lo, hi) = if anchor <= focus {
+                    (anchor, focus)
+                } else {
+                    (focus, anchor)
+                };
+                let start = layout.line_starts.get(index).copied().unwrap_or(0);
+                let mut col = 0usize;
+                let mut sel_start: Option<usize> = None;
+                let mut sel_end: Option<usize> = None;
+                for (offset, ch) in line.chars().enumerate() {
+                    let draft_index = start + offset;
+                    let cw = unicode_width::UnicodeWidthChar::width(ch)
+                        .unwrap_or(1)
+                        .max(1);
+                    if draft_index >= lo && draft_index < hi {
+                        if sel_start.is_none() {
+                            sel_start = Some(col);
+                        }
+                        sel_end = Some(col + cw);
+                    }
+                    col += cw;
+                }
+                if let (Some(from), Some(to)) = (sel_start, sel_end) {
+                    let style = solid(theme, "selection", "text");
+                    for x in from..to.min(input_w) {
+                        buffer.set_style(input_x + x, row, style);
+                    }
+                }
+            }
+            if index == layout.cursor_row && view.caret_on {
+                // The caret is a restyle of the cell under it, never an
+                // inserted glyph: inserting a character shifted every glyph
+                // to the right of the cursor by one cell.
+                let col = line
+                    .chars()
+                    .take(layout.cursor_char)
+                    .map(|ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1).max(1))
+                    .sum::<usize>();
+                if col < input_w {
+                    if col < text_width(line) {
+                        if let Some(cell) = buffer.cell(input_x + col, row).cloned() {
+                            let style = cell.style.reverse();
+                            buffer.set_style(input_x + col, row, style);
+                        }
+                    } else {
+                        buffer.set(input_x + col, row, '▏', input_style);
+                    }
+                }
+            }
         }
     }
     if rect.w > send_w + 6 {
@@ -8405,10 +8737,17 @@ fn render_dock_footer(
         } else {
             String::new()
         };
+        let budget = budget_summary(snapshot);
         let ctx_suffix = if show_context {
-            format!("   ctx {ctx_label}")
-        } else {
+            if budget.is_empty() {
+                format!("   ctx {ctx_label}")
+            } else {
+                format!("   ctx {ctx_label} \u{00b7} {budget}")
+            }
+        } else if budget.is_empty() {
             String::new()
+        } else {
+            format!("   {budget}")
         };
         let paused = snapshot
             .get("paused")
@@ -10340,6 +10679,102 @@ mod selection_tests {
         assert!(rendered.contains("[ Cancel ]"), "{rendered}");
         assert!(rendered.contains("next model round ▾"), "{rendered}");
         assert!(rendered.contains("1 attachment(s)"), "{rendered}");
+    }
+
+    fn test_snapshot(transcript: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": transcript,
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        })
+    }
+
+    fn rendered_text(snapshot: &serde_json::Value, view: &crate::ViewState) -> String {
+        let (buffer, _) =
+            super::render_snapshot_view_frame(snapshot, 120, 36, "loom", "ayu-slate", view);
+        (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn collapsed_thought_hides_its_first_line_until_expanded() {
+        let snapshot = test_snapshot(serde_json::json!([
+            {"type": "thought", "id": "t1", "seconds": 1.4, "text": "secret first line\nsecond"}
+        ]));
+        let view = crate::ViewState::default();
+        let collapsed = rendered_text(&snapshot, &view);
+        assert!(collapsed.contains("Thinking summary \u{00b7} 1.4s"), "{collapsed}");
+        assert!(!collapsed.contains("secret first line"), "{collapsed}");
+        let mut expanded_view = crate::ViewState::default();
+        expanded_view.expanded_shows.insert(String::from("t1"));
+        let expanded = rendered_text(&snapshot, &expanded_view);
+        assert!(expanded.contains("secret first line"), "{expanded}");
+    }
+
+    #[test]
+    fn section_header_counts_children_and_collapses_them() {
+        let snapshot = test_snapshot(serde_json::json!([
+            {"type": "section", "id": "sec-1", "title": "Fix parser tests"},
+            {"type": "thought", "id": "t1", "seconds": 1.0, "text": "think"},
+            {"type": "cell", "id": "c1", "n": 0, "code": "x = 1", "state": "ok", "stdout": "", "result": ""},
+            {"type": "cell", "id": "c2", "n": 1, "code": "y = 2", "state": "ok", "stdout": "", "result": ""},
+            {"type": "say", "id": "s1", "say_kind": "markdown", "title": "", "text": "done text"}
+        ]));
+        let view = crate::ViewState::default();
+        let collapsed = rendered_text(&snapshot, &view);
+        assert!(collapsed.contains("Fix parser tests"), "{collapsed}");
+        assert!(collapsed.contains("2 tools"), "{collapsed}");
+        assert!(collapsed.contains("1 thinkings"), "{collapsed}");
+        assert!(collapsed.contains("1 texts"), "{collapsed}");
+        assert!(!collapsed.contains("done text"), "{collapsed}");
+        let mut expanded_view = crate::ViewState::default();
+        expanded_view.expanded_shows.insert(String::from("sec-1"));
+        let expanded = rendered_text(&snapshot, &expanded_view);
+        assert!(expanded.contains("done text"), "{expanded}");
+    }
+
+    #[test]
+    fn budget_summary_shows_tokens_and_money_or_unknown() {
+        let priced = serde_json::json!({
+            "budget": {
+                "totals": {"input": 12400, "output": 3100, "weighted": 152000},
+                "money": {"micros": 12345}
+            }
+        });
+        let text = super::budget_summary(&priced);
+        assert!(text.contains("in 12.4k out 3.1k"), "{text}");
+        assert!(text.contains("$0.0123"), "{text}");
+        let unpriced = serde_json::json!({
+            "budget": {
+                "totals": {"input": 100, "output": 20, "weighted": 200},
+                "money": null
+            }
+        });
+        assert!(super::budget_summary(&unpriced).contains("cost unknown"));
+    }
+
+    #[test]
+    fn composer_caret_never_inserts_a_character_and_attachment_renders_as_a_chip() {
+        let snapshot = test_snapshot(serde_json::json!([]));
+        let mut view = crate::ViewState::default();
+        view.draft = String::from("abcdef");
+        view.cursor = 2;
+        view.caret_on = true;
+        let text = rendered_text(&snapshot, &view);
+        assert!(text.contains("abcdef"), "{text}");
+        assert!(!text.contains("ab\u{258f}cdef"), "{text}");
+        let digest = "a".repeat(64);
+        view.draft = format!("look @attachment:{digest} (shot.png) ");
+        view.cursor = view.draft.chars().count();
+        let chip = rendered_text(&snapshot, &view);
+        assert!(chip.contains("[shot.png]"), "{chip}");
+        assert!(!chip.contains(&digest), "{chip}");
     }
 
     #[test]

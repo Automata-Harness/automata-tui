@@ -77,6 +77,7 @@ pub mod clipboard;
 pub mod custom;
 pub mod fault;
 pub mod highlighter;
+pub mod image_protocol;
 pub mod input;
 pub mod interactive;
 pub mod keymap;

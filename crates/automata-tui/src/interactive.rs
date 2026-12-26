@@ -97,6 +97,7 @@ pub fn run_interactive(
     view.region_overlay = catalogs.region_overlay.clone();
     let mut frame: Option<(CellBuffer, HitMap)> = None;
     let mut dirty = true;
+    let mut graphics_active = false;
     let mut marquee_anim: Option<(String, usize, Instant)> = None;
     let mut editing_theme = view.theme_editor.is_some() || view.picker.as_deref() == Some("theme");
     let profile_log = std::env::var_os("AUTOMATA_TUI_PROFILE_LOG").map(std::path::PathBuf::from);
@@ -189,6 +190,41 @@ pub fn run_interactive(
                     let _ = stdout.flush();
                 }
                 previous = Some(buffer.clone());
+            }
+            {
+                use crate::image_protocol::GraphicsProtocol;
+                let protocol = GraphicsProtocol::detect();
+                let want = view.modal.as_deref() == Some("attachment_preview")
+                    && view.attachment_preview_image.is_some()
+                    && crate::image_protocol::is_pixel(protocol);
+                if want && let Some((_mime, bytes)) = &view.attachment_preview_image {
+                    let sequence = match protocol {
+                        GraphicsProtocol::Kitty => crate::image_protocol::to_png(bytes)
+                            .map(|(_, _, png)| crate::image_protocol::kitty_png(1, 40, 20, &png)),
+                        GraphicsProtocol::Iterm2 => crate::image_protocol::to_png(bytes)
+                            .map(|(_, _, png)| crate::image_protocol::iterm2_png(40, 20, &png)),
+                        GraphicsProtocol::Sixel => crate::image_protocol::to_rgba(bytes)
+                            .map(|(width, height, rgba)| {
+                                crate::image_protocol::sixel_rgba(width, height, &rgba)
+                            }),
+                        GraphicsProtocol::None | GraphicsProtocol::Halfblocks => None,
+                    };
+                    if let Some(sequence) = sequence {
+                        let mut stdout = std::io::stdout();
+                        let _ = stdout.write_all(b"\x1b[2;2H");
+                        let _ = stdout.write_all(sequence.as_bytes());
+                        let _ = stdout.flush();
+                        graphics_active = true;
+                    }
+                } else if graphics_active {
+                    if protocol == GraphicsProtocol::Kitty {
+                        let mut stdout = std::io::stdout();
+                        let _ = stdout
+                            .write_all(crate::image_protocol::kitty_delete(1).as_bytes());
+                        let _ = stdout.flush();
+                    }
+                    graphics_active = false;
+                }
             }
             frame = Some((buffer, regions));
             dirty = false;
@@ -344,6 +380,19 @@ pub fn run_interactive(
                                     .get()
                                     .map_or(point, |clip| clip.clamp(point));
                             }
+                            if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
+                                && let Some((anchor, _)) = view.draft_selection
+                                && let Some(cursor) = composer_cursor_at(
+                                    &view,
+                                    usize::from(mouse.column),
+                                    usize::from(mouse.row),
+                                    width,
+                                    height,
+                                )
+                            {
+                                view.cursor = cursor;
+                                view.draft_selection = Some((anchor, cursor));
+                            }
                             let hovered = regions
                                 .hit(usize::from(mouse.column), usize::from(mouse.row))
                                 .map(str::to_owned);
@@ -492,6 +541,24 @@ pub fn run_interactive(
                         MouseEventKind::Up(MouseButton::Left) => {
                             view.hover_suppressed = true;
                             let pressed = view.pressed.take();
+                            if let Some((anchor, focus)) = view.draft_selection {
+                                if anchor == focus {
+                                    view.draft_selection = None;
+                                } else if view.copy_on_select {
+                                    let (lo, hi) = if anchor <= focus {
+                                        (anchor, focus)
+                                    } else {
+                                        (focus, anchor)
+                                    };
+                                    let selected: String = view
+                                        .draft
+                                        .chars()
+                                        .skip(lo)
+                                        .take(hi.saturating_sub(lo))
+                                        .collect();
+                                    copy_text_to_clipboard(&selected, "Nothing selected to copy", &mut view);
+                                }
+                            }
                             if let Some(selection) = view.selection {
                                 if selection.anchor == selection.focus {
                                     // A plain click is not a selection. A plain
@@ -942,8 +1009,11 @@ fn handle_key(
         }
         return;
     }
-    if keymap.cancel.matches(key.code, key.modifiers) && view.selection.is_some() {
+    if keymap.cancel.matches(key.code, key.modifiers)
+        && (view.selection.is_some() || view.draft_selection.is_some())
+    {
         view.selection = None;
+        view.draft_selection = None;
         return;
     }
     if view.kernel_popup.is_some() {
@@ -1116,8 +1186,6 @@ fn handle_key(
             json!({"type": "new_session"})
         };
         if report_action(client, action, view) {
-            view.draft.clear();
-            view.cursor = 0;
             view.search = None;
             view.search_selected = 0;
             view.expanded_shows.clear();
@@ -1219,6 +1287,7 @@ fn handle_key(
         && (key.modifiers.contains(KeyModifiers::ALT)
             || key.modifiers.contains(KeyModifiers::SHIFT))
     {
+        view.draft_selection = None;
         insert_text(&mut view.draft, &mut view.cursor, "\n");
         *history_index = None;
         return;
@@ -1291,6 +1360,7 @@ fn handle_key(
                 | SemanticAction::DeleteWordBack
                 | SemanticAction::DeleteWordForward
         ) {
+            view.draft_selection = None;
             view.slash_selected = 0;
             if view.draft.is_empty() {
                 view.slash_dismissed = false;
@@ -1347,6 +1417,7 @@ fn handle_key(
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             view.draft.clear();
             view.cursor = 0;
+            view.draft_selection = None;
             view.slash_selected = 0;
             view.slash_dismissed = false;
             *history_index = None;
@@ -1365,6 +1436,7 @@ fn handle_key(
         {
             if !ch.is_control() {
                 let was_empty = view.draft.is_empty();
+                view.draft_selection = None;
                 insert_text(&mut view.draft, &mut view.cursor, &ch.to_string());
                 if was_empty {
                     view.slash_dismissed = false;
@@ -2084,6 +2156,13 @@ fn handle_modal_key(
                                 };
                                 view.attachment_preview =
                                     crate::attachment_preview::preview_lines(&meta, &bytes);
+                                let mime = meta
+                                    .get("mime")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_owned();
+                                view.attachment_preview_image =
+                                    mime.starts_with("image/").then(|| (mime, bytes));
                                 view.attachment_metadata.insert(id.clone(), meta);
                                 view.modal = Some(String::from("attachment_preview"));
                             }
@@ -2737,8 +2816,6 @@ fn handle_click(
             }
             "session:new" => {
                 if report_action(client, json!({"type": "new_session"}), view) {
-                    view.draft.clear();
-                    view.cursor = 0;
                     view.expanded_shows.clear();
                 }
                 return;
@@ -2750,8 +2827,6 @@ fn handle_click(
                     json!({"type": "select_session", "session": id}),
                     view,
                 ) {
-                    view.draft.clear();
-                    view.cursor = 0;
                     view.expanded_shows.clear();
                 }
                 return;
@@ -2866,9 +2941,9 @@ fn handle_click(
                 return;
             }
             "composer.input" => {
-                if let Some((draft, cursor)) = composer_click_position(view, x, y, width, height) {
-                    view.draft = draft;
+                if let Some(cursor) = composer_cursor_at(view, x, y, width, height) {
                     view.cursor = cursor;
+                    view.draft_selection = Some((cursor, cursor));
                 }
                 return;
             }
@@ -3996,6 +4071,7 @@ fn begin_send_now(client: &BackendClient, snapshot: &Value, view: &mut ViewState
             view.pending_send_now = Some(trimmed);
             view.draft.clear();
             view.cursor = 0;
+            view.draft_selection = None;
             view.notice = Some(String::from(
                 "Stopping the active run; the draft will be sent when it settles",
             ));
@@ -4006,6 +4082,7 @@ fn begin_send_now(client: &BackendClient, snapshot: &Value, view: &mut ViewState
     if report_action(client, submit_action(&trimmed, false), view) {
         view.draft.clear();
         view.cursor = 0;
+        view.draft_selection = None;
         view.jump_to_current();
         view.search = None;
         view.search_selected = 0;
@@ -4022,6 +4099,16 @@ fn composer_click_position(
     width: usize,
     height: usize,
 ) -> Option<(String, usize)> {
+    composer_cursor_at(view, x, y, width, height).map(|cursor| (view.draft.clone(), cursor))
+}
+
+fn composer_cursor_at(
+    view: &ViewState,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> Option<usize> {
     let spec = view.style_spec.clone();
     let composer_h =
         crate::render::composer_height_for(&view.draft, view.cursor, &spec, width, height, 0);
@@ -4038,14 +4125,14 @@ fn composer_click_position(
     if x < input_x || x >= input_x + input_w || y < first_y || y >= first_y + max_lines {
         return None;
     }
-    let layout = crate::render::layout_composer_draft_lines(&view.draft, input_w);
-    let scroll_start = if layout.len() <= max_lines {
+    let layout = crate::render::layout_composer_draft(&view.draft, view.cursor, input_w);
+    let scroll_start = if layout.lines.len() <= max_lines {
         0
     } else {
-        layout.len().saturating_sub(max_lines)
+        layout.cursor_row.saturating_sub(max_lines - 1)
     };
     let row = y - first_y + scroll_start;
-    let line = layout.get(row)?;
+    let line = layout.lines.get(row)?;
     let col = x - input_x;
     let mut offset = 0usize;
     let mut used = 0usize;
@@ -4060,12 +4147,13 @@ fn composer_click_position(
         offset += 1;
     }
     let prefix: usize = layout
+        .lines
         .iter()
         .take(row)
         .map(|line| line.chars().count() + 1)
         .sum();
     let cursor = snap_cursor_to_grapheme(&view.draft, prefix + offset);
-    Some((view.draft.clone(), cursor))
+    Some(cursor)
 }
 
 fn slash_menu_active(view: &ViewState) -> Option<String> {
@@ -4090,6 +4178,7 @@ fn accept_slash_submission(
     *history_index = None;
     view.draft.clear();
     view.cursor = 0;
+    view.draft_selection = None;
     view.scroll = 0;
     view.search = None;
     view.slash_selected = 0;
@@ -4254,6 +4343,7 @@ fn submit(
         *history_index = None;
         view.draft.clear();
         view.cursor = 0;
+        view.draft_selection = None;
         view.slash_selected = 0;
         view.slash_dismissed = false;
         view.jump_to_current();
@@ -4953,8 +5043,6 @@ fn switch_session(client: &BackendClient, snapshot: &Value, delta: isize, view: 
             json!({"type": "select_session", "session": id}),
             view,
         ) {
-            view.draft.clear();
-            view.cursor = 0;
             view.search = None;
             view.expanded_shows.clear();
         }
@@ -6380,8 +6468,6 @@ fn execute_palette(
         }
         "new_session" => {
             if report_action(client, json!({"type": "new_session"}), view) {
-                view.draft.clear();
-                view.cursor = 0;
                 view.search = None;
                 view.expanded_shows.clear();
             }
@@ -7555,6 +7641,23 @@ mod tests {
             !view.sync_active_session(Some("a")),
             "same session is a no-op"
         );
+    }
+
+    #[test]
+    fn composer_drafts_survive_session_switches() {
+        let mut view = ViewState::default();
+        assert!(view.sync_active_session(Some("a")));
+        view.draft = String::from("draft for a");
+        view.cursor = 4;
+        assert!(view.sync_active_session(Some("b")));
+        assert!(view.draft.is_empty());
+        view.draft = String::from("draft for b");
+        view.cursor = view.draft.chars().count();
+        assert!(view.sync_active_session(Some("a")));
+        assert_eq!(view.draft, "draft for a");
+        assert_eq!(view.cursor, 4);
+        assert!(view.sync_active_session(Some("b")));
+        assert_eq!(view.draft, "draft for b");
     }
 
     #[test]

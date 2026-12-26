@@ -16,14 +16,14 @@
  ▾ Plugins                  │  @@ -186,7 +186,8 @@ def feed(chunk):
   automata-tui-panel        │  -     if guess_kind(entry):
                             │  -         commit(entry)
-                            │  +     if block.closed and block.valid:
-                            │  +         dispatch(entry)
-                            │  +     else:
-                            │  +         assembler.queue(entry)
-                            │
+ ▾ REPL-Tools               │  +     if block.closed and block.valid:
+  git · active              │  +         dispatch(entry)
+  knowledge · active        │  +     else:
+  todo · active             │  +         assembler.queue(entry)
+  workspace · active        │
                             │  diff test-report.txt  14 passed · 2 skipped
-                            │  14 passed, 2 skipped in 1.42s
-                            │
+ ▾ MCP                      │  14 passed, 2 skipped in 1.42s
+  none configured           │
                             │  stream/parser.py::test_split_object_across_chunks PASSED
                             │  stream/parser.py::test_trailing_partial_object PASSED
                             │
