@@ -32,10 +32,10 @@ image = { version = "0.25", default-features = false, features = [
   "jpeg",
   "webp",
 ] }
-automata-ui = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "9942f30b0aaf4a835a2b5775639f869a50d47b17" }
+automata-ui = { git = "https://github.com/Automata-Harness/automata-base.git", rev = "28841daea7598a562bc0e3f1b01a24bca744673a" }
 
 [dev-dependencies]
-automata-web = { git = "https://github.com/Automata-Harness/automata-daemon.git", rev = "80205f02d3ae67c46d9e38c68808b2f35227e52b" }
+automata-web = { git = "https://github.com/Automata-Harness/automata-daemon.git", rev = "8810fbd1983c74f74c5b2a1faed10ce054d08435" }
 
 [lints]
 workspace = true
