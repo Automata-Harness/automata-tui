@@ -1025,7 +1025,7 @@
           "text": "FIXED"
         },
         {
-          "text": "automata-ui"
+          "text": "automata-tui-panel"
         }
       ]
     },
@@ -1968,7 +1968,7 @@
         },
         {
           "op": "wait",
-          "text": "automata-ui"
+          "text": "automata-tui-panel"
         },
         {
           "op": "click_token",
@@ -1980,7 +1980,7 @@
         },
         {
           "op": "wait",
-          "absent": "automata-ui"
+          "absent": "automata-tui-panel"
         },
         {
           "op": "click_token",
@@ -1988,12 +1988,12 @@
         },
         {
           "op": "wait",
-          "text": "automata-ui"
+          "text": "automata-tui-panel"
         }
       ],
       "expect": [
         {
-          "text": "automata-ui"
+          "text": "automata-tui-panel"
         }
       ]
     },
