@@ -12,6 +12,17 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MAX_BYTES = 2_000_000
 BINARY_SCAN_LIMIT = 2_000_000
 ALLOW_LARGE_PREFIXES = (".staging/", "fixtures/large/")
+RUNTIME_STATE_DIRS = (
+    "state/",
+    "sessions/",
+    "index/",
+    "http/",
+    "checkpoints/",
+    "worktrees/",
+    "cache/",
+    "knowledge/",
+)
+RUNTIME_STATE_FILES = ("credentials.toml", "trust.toml")
 
 
 def fail(message: str) -> int:
@@ -53,6 +64,18 @@ def binary_problem(rel: str, size: int) -> bool:
     )
 
 
+def runtime_state_problem(rel: str) -> bool:
+    """Whether a tracked `.automata` path is runtime state that must stay untracked."""
+    if not rel.startswith(".automata/"):
+        return False
+    rest = rel[len(".automata/") :]
+    return (
+        rest.startswith(RUNTIME_STATE_DIRS)
+        or rest.endswith(".lock")
+        or rest in RUNTIME_STATE_FILES
+    )
+
+
 def main() -> int:
     """Run the repository hygiene checks."""
     problems = 0
@@ -65,6 +88,8 @@ def main() -> int:
             problems += fail(f"tracked file exceeds {MAX_BYTES} bytes: {rel}")
         if binary_problem(rel, size):
             problems += fail(f"forbidden tracked binary: {rel}")
+        if runtime_state_problem(rel):
+            problems += fail(f"tracked runtime state: {rel}")
         if rel.endswith((".md", ".toml", ".rs", ".py", ".sh", ".yml", ".yaml")):
             try:
                 text = path.read_text(encoding="utf-8")

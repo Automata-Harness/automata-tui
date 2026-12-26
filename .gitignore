@@ -9,6 +9,8 @@
 /.automata/cache/
 /.automata/credentials.toml
 /.automata/trust.toml
+/.automata/vault/.automata-vault.lock
+/.automata/knowledge/
 __pycache__/
 *.pyc
 *.log
