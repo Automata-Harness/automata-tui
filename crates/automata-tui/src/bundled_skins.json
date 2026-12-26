@@ -33,8 +33,8 @@
   "sidebar": [
     {
       "id": "plugin.activity",
-      "items": ["automata-ui", "Automata.pty"],
-      "title": "Plugin activity"
+      "items": ["automata-tui-panel"],
+      "title": "Plugins"
     },
     {
       "empty": "No subagents running",

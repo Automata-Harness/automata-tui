@@ -3383,15 +3383,42 @@ fn render_sidebar_terminals(
     } else {
         "Terminals"
     };
+    let collapsed = view.collapsed_panels.contains("terminals");
+    let running = terminals
+        .iter()
+        .filter(|terminal| terminal.get("state").and_then(Value::as_str) == Some("running"))
+        .count();
+    let unread: u64 = terminals
+        .iter()
+        .filter_map(|terminal| terminal.get("unread").and_then(Value::as_u64))
+        .sum();
+    let mut header = format!(
+        "{} {title} ({})",
+        if collapsed { "▸" } else { "▾" },
+        terminals.len()
+    );
+    if collapsed && running > 0 {
+        header.push_str(&format!(" · {running} running"));
+    }
+    if collapsed && unread > 0 {
+        header.push_str(&format!(" · {unread} unread"));
+    }
     write(
         buffer,
         x,
         y,
-        &format!("{title} ({})", terminals.len()),
+        &clip_ellipsis(&header, inner_w),
         inner_w,
         fg(theme, "faint"),
     );
+    regions.push(
+        "panel:toggle:terminals".to_owned(),
+        Rect::new(x, y, inner_w, 1),
+    );
     y += 1;
+    if collapsed {
+        return y.saturating_add(1);
+    }
     let selected = view.repl_selected.min(terminals.len().saturating_sub(1));
     let visible = terminals.len().min(bottom.saturating_sub(y).min(6));
     for (index, terminal) in terminals.iter().take(visible).enumerate() {
@@ -3537,10 +3564,35 @@ fn render_sidebar(
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         let heading = if log { "// Subagents" } else { "Subagents" };
-        let count = format!("{heading} ({})", subagents.len());
-        write(buffer, x, y, &count, inner_w, faint);
+        let collapsed = view.collapsed_panels.contains("subagents");
+        let running = subagents
+            .iter()
+            .filter(|agent| text(agent, "status") == "running")
+            .count();
+        let mut count = format!(
+            "{} {heading} ({})",
+            if collapsed { "▸" } else { "▾" },
+            subagents.len()
+        );
+        if collapsed && running > 0 {
+            count.push_str(&format!(" · {running} running"));
+        }
+        write(
+            buffer,
+            x,
+            y,
+            &clip_ellipsis(&count, inner_w),
+            inner_w,
+            faint,
+        );
+        regions.push(
+            "panel:toggle:subagents".to_owned(),
+            Rect::new(x, y, inner_w, 1),
+        );
         y += 1;
-        if subagents.is_empty() {
+        if collapsed {
+            y += 1;
+        } else if subagents.is_empty() {
             write(
                 buffer,
                 x + 1,
@@ -8863,6 +8915,20 @@ fn draw_theme_editor(
     );
 }
 
+fn civil_date(day: u64) -> (i64, u64, u64) {
+    let z = day as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
 fn session_day_label(updated_ms: u64, now_ms: u64) -> String {
     const DAY: u64 = 86_400_000;
     if updated_ms == 0 {
@@ -8870,22 +8936,14 @@ fn session_day_label(updated_ms: u64, now_ms: u64) -> String {
     }
     let today = now_ms / DAY;
     let day = updated_ms / DAY;
+    let (y, m, d) = civil_date(day);
+    let date = format!("{y:04}-{m:02}-{d:02}");
     if day >= today {
-        String::from("Today")
+        format!("Today - {date}")
     } else if day + 1 == today {
-        String::from("Yesterday")
+        format!("Yesterday - {date}")
     } else {
-        let z = day as i64 + 719_468;
-        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-        let doe = (z - era * 146_097) as u64;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = yoe as i64 + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = if m <= 2 { y + 1 } else { y };
-        format!("{y:04}-{m:02}-{d:02}")
+        date
     }
 }
 
@@ -11092,5 +11150,15 @@ mod slash_system_tests {
             .expect("user row");
         let col = buffer.row_text(row).find("Test").expect("text col");
         assert!(col < 45, "user prompt must not be right aligned: col {col}");
+    }
+
+    #[test]
+    fn session_date_labels_are_explicit_and_undated_is_separate() {
+        let day = 86_400_000;
+        assert_eq!(session_day_label(0, 2 * day), "Undated");
+        assert_eq!(session_day_label(day, day + 10), "Today - 1970-01-02");
+        assert_eq!(session_day_label(0, day), "Undated");
+        assert_eq!(session_day_label(day, 2 * day), "Yesterday - 1970-01-02");
+        assert_eq!(session_day_label(day, 4 * day), "1970-01-02");
     }
 }

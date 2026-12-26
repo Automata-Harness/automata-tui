@@ -1964,7 +1964,7 @@
       "steps": [
         {
           "op": "wait",
-          "text": "Plugin activity"
+          "text": "Plugins"
         },
         {
           "op": "wait",
@@ -1972,11 +1972,11 @@
         },
         {
           "op": "click_token",
-          "token": "Plugin activity"
+          "token": "Plugins"
         },
         {
           "op": "wait",
-          "text": "Plugin activity (2)"
+          "text": "Plugins (2)"
         },
         {
           "op": "wait",
@@ -1984,7 +1984,7 @@
         },
         {
           "op": "click_token",
-          "token": "Plugin activity (2)"
+          "token": "Plugins (2)"
         },
         {
           "op": "wait",

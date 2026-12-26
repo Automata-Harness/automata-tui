@@ -2389,7 +2389,7 @@ def _():
         try:
             text = client.screen(session)["text"]
             assert_true(
-                text.count("Plugin activity") == 1, f"duplicate plugin panel:\n{text}"
+                text.count("Plugins") == 1, f"duplicate plugin panel:\n{text}"
             )
             assert_true(
                 text.count("/workspace/automata") == 1,
@@ -2478,7 +2478,7 @@ def _():
             client.wait(session, absent="New session in workspace")
             snapshot = client.fixture(session, "snapshot")["snapshot"]
             assert_true(
-                snapshot["session"]["title"].startswith("automata-workspace D"),
+                snapshot["session"]["title"].startswith("automata-workspace - "),
                 snapshot["session"]["title"],
             )
 
@@ -2486,9 +2486,8 @@ def _():
             screen = client.screen(session)["text"]
             for needle in [
                 "Subagents",
-                "Plugin activity",
-                "automata-ui",
-                "Automata.pty",
+                "Plugins",
+                "automata-tui-panel",
             ]:
                 assert_contains(screen, needle)
 

@@ -13,9 +13,9 @@
    · complete · deepseek-f… │  commit_ready stays annotated for compaction. The full patch and test log are
    · running · deepseek-fl… │  attached.
                             │  diff patch.diff  +4 −2
- ▾ Plugin activity          │  @@ -186,7 +186,8 @@ def feed(chunk):
+ ▾ Plugins                │  @@ -186,7 +186,8 @@ def feed(chunk):
   automata-ui               │  -     if guess_kind(entry):
-  Automata.pty              │  -         commit(entry)
+  automata-tui-panel        │  -         commit(entry)
                             │  +     if block.closed and block.valid:
                             │  +         dispatch(entry)
                             │  +     else:

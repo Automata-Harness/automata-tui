@@ -81,8 +81,8 @@ fn showcase() -> serde_json::Value {
                 "sidebar": [
                     {
                         "id": "plugin.activity",
-                        "title": "Plugin activity",
-                        "items": ["automata-ui", "Automata.pty"]
+                        "title": "Plugins",
+                        "items": ["automata-tui-panel"]
                     }
                 ]
             }),

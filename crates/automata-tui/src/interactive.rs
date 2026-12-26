@@ -6304,6 +6304,12 @@ fn execute_palette(
         return;
     }
     match id {
+        "init_agents" => {
+            view.draft = String::from(
+                "Inspect this workspace and initialize an AGENTS.md at the workspace root.                  Cover only verified build, test and style commands, repository layout and conventions.                  Do not include secrets or permission grants. If AGENTS.md exists, propose a merge instead of replacing it.",
+            );
+            view.notice = Some(String::from("AGENTS.md prompt ready; press Enter to run"));
+        }
         "new_session" => {
             if report_action(client, json!({"type": "new_session"}), view) {
                 view.draft.clear();
@@ -7824,8 +7830,8 @@ mod tests {
             "plugin_control": {
                 "label": "TUI controls",
                 "sidebar": [{
-                    "id": "plugin.activity", "title": "Plugin activity", "plugin": "automata-ui",
-                    "items": [{"id": "go", "label": "automata-ui", "state": "active"}]
+                    "id": "plugin.activity", "title": "Plugins", "plugin": "automata-tui-panel",
+                    "items": [{"id": "go", "label": "automata-tui-panel", "state": "active"}]
                 }]
             }
         });
@@ -7838,8 +7844,8 @@ mod tests {
             .map(|row| buffer.row_text(row))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("Plugin activity"), "{rendered}");
-        assert!(rendered.contains("automata-ui"), "{rendered}");
+        assert!(rendered.contains("Plugins"), "{rendered}");
+        assert!(rendered.contains("automata-tui-panel"), "{rendered}");
         let header = regions
             .regions()
             .iter()
@@ -7873,7 +7879,60 @@ mod tests {
             .map(|row| buffer.row_text(row))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(!collapsed.contains("automata-ui"), "{collapsed}");
-        assert!(collapsed.contains("Plugin activity (1)"), "{collapsed}");
+        assert!(!collapsed.contains("automata-tui-panel"), "{collapsed}");
+        assert!(collapsed.contains("Plugins (1)"), "{collapsed}");
+    }
+
+    #[test]
+    fn terminals_and_subagents_collapse_with_state_in_their_headers() {
+        let snapshot = json!({
+            "status": "complete",
+            "style": "ayu-slate",
+            "theme": "ayu-slate",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "workspace": {"name": "w", "path": "/tmp"},
+            "transcript": [],
+            "terminals": [{"id": "main", "state": "running", "unread": 2}],
+            "subagents": [{"name": "child", "status": "running", "model": "m"}],
+            "context": {"used": 10, "window": 1000, "percent": 1, "rounds": []}
+        });
+        let mut view = ViewState::default();
+        view.style_spec = crate::style::StyleSpec::builtin("ayu-slate").expect("style");
+        view.theme_override = Some(theme());
+        view.collapsed_panels.insert(String::from("terminals"));
+        view.collapsed_panels.insert(String::from("subagents"));
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 140, 36, "ayu-slate", "ayu-slate", &view);
+        let rendered = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        assert!(
+            regions
+                .regions()
+                .iter()
+                .any(|region| region.id == "panel:toggle:terminals")
+        );
+        assert!(
+            regions
+                .regions()
+                .iter()
+                .any(|region| region.id == "panel:toggle:subagents")
+        );
+        assert!(
+            rendered.contains("▸ Terminals (1) · 1 running · 2 unread"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("▸ Subagents (1) · 1 running"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("main  running"), "{rendered}");
+        assert!(!rendered.contains("child · running"), "{rendered}");
     }
 }
