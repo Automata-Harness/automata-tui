@@ -104,7 +104,7 @@ fn main() {
         .expect("theme")
         .clone();
     for blocks in sizes {
-        let snapshot = snapshot(blocks);
+        let mut snapshot = snapshot(blocks);
         println!("\n## blocks={blocks}");
         println!("| tab | cold_ms | cache_hit_ms | invalidated_ms | streaming_ms |");
         println!("|---|---:|---:|---:|---:|");
@@ -145,5 +145,34 @@ fn main() {
             }
             println!("| {tab:?} | {cold:.3} | {hit:.3} | {miss:.3} | {streaming:.3} |");
         }
+        let mut live = view(Tab::Conversation, theme.clone());
+        live.render_generation = Some(64);
+        let _ = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &live);
+        let started = Instant::now();
+        for _ in 0..50 {
+            let _ = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &live);
+        }
+        let idle = started.elapsed().as_secs_f64() * 1000.0 / 50.0;
+        live.search = Some(String::from("Paragraph"));
+        let started = Instant::now();
+        let _ = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &live);
+        let search = started.elapsed().as_secs_f64() * 1000.0;
+        live.search = None;
+        live.follow_live = false;
+        live.detached_top = Some(10);
+        let started = Instant::now();
+        let _ = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &live);
+        let scroll = started.elapsed().as_secs_f64() * 1000.0;
+        snapshot["session"]["id"] = json!("other");
+        snapshot["session"]["title"] = json!("Other session");
+        snapshot["transcript"][0]["text"] = json!("Other session prompt");
+        let mut switched = view(Tab::Conversation, theme.clone());
+        switched.render_generation = Some(65);
+        let started = Instant::now();
+        let _ = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &switched);
+        let switch = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "interaction: idle_avg_ms={idle:.3} search_ms={search:.3} scroll_ms={scroll:.3} switch_ms={switch:.3}"
+        );
     }
 }
