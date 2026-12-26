@@ -5335,10 +5335,10 @@ fn push_show_table(
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
     while columns > 1
-        && headers.get(columns - 1).map_or(true, String::is_empty)
+        && headers.get(columns - 1).is_none_or(String::is_empty)
         && rows
             .iter()
-            .all(|row| row.get(columns - 1).map_or(true, String::is_empty))
+            .all(|row| row.get(columns - 1).is_none_or(String::is_empty))
     {
         columns -= 1;
     }
@@ -5452,18 +5452,17 @@ fn push_show_tree_node(
     nodes: &[Value],
     children: &[Vec<usize>],
     index: usize,
-    ancestors: &mut Vec<bool>,
+    ancestors: &[bool],
     last: bool,
     wrap_w: usize,
     theme: &Theme,
     base: Style,
-    muted: Style,
     accent: Style,
     bg: Option<Style>,
 ) {
     let node = &nodes[index];
     let mut guide = String::from("  ");
-    for ancestor_last in ancestors.iter() {
+    for ancestor_last in ancestors {
         guide.push_str(if *ancestor_last { "   " } else { "\u{2502}  " });
     }
     guide.push_str(if last {
@@ -5503,7 +5502,7 @@ fn push_show_tree_node(
         line
     };
     show_line(flow, line, style, bg);
-    let mut next_ancestors = ancestors.clone();
+    let mut next_ancestors = ancestors.to_vec();
     next_ancestors.push(last);
     let mut kids = children[index].clone();
     show_tree_sort(nodes, &mut kids);
@@ -5514,12 +5513,11 @@ fn push_show_tree_node(
             nodes,
             children,
             *child,
-            &mut next_ancestors,
+            &next_ancestors,
             child_last,
             wrap_w,
             theme,
             base,
-            muted,
             accent,
             bg,
         );
@@ -5533,7 +5531,6 @@ fn push_show_tree(
     wrap_w: usize,
     theme: &Theme,
     base: Style,
-    muted: Style,
     accent: Style,
     bg: Option<Style>,
 ) -> (String, usize) {
@@ -5552,8 +5549,8 @@ fn push_show_tree(
         .collect();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut roots = Vec::new();
-    for index in 0..count {
-        if cyclic[index] {
+    for (index, is_cyclic) in cyclic.iter().enumerate() {
+        if *is_cyclic {
             roots.push(index);
             continue;
         }
@@ -5564,22 +5561,11 @@ fn push_show_tree(
         }
     }
     show_tree_sort(&nodes, &mut roots);
-    let mut ancestors = Vec::new();
+    let ancestors = Vec::new();
     for (position, index) in roots.iter().enumerate() {
         let last = position + 1 == roots.len();
         push_show_tree_node(
-            flow,
-            &nodes,
-            &children,
-            *index,
-            &mut ancestors,
-            last,
-            wrap_w,
-            theme,
-            base,
-            muted,
-            accent,
-            bg,
+            flow, &nodes, &children, *index, &ancestors, last, wrap_w, theme, base, accent, bg,
         );
     }
     (root.to_owned(), count)
@@ -5708,7 +5694,7 @@ fn push_show_block(
             "tree" => {
                 let start = flow.len();
                 let (root, count) =
-                    push_show_tree(flow, value, wrap_w, theme, base, muted, accent, surface);
+                    push_show_tree(flow, value, wrap_w, theme, base, accent, surface);
                 let header = if root.is_empty() {
                     format!("show \u{00b7} tree  {count} nodes")
                 } else {
