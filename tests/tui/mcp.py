@@ -2388,9 +2388,7 @@ def _():
         session = client.open("showcase", cols=120, rows=36)
         try:
             text = client.screen(session)["text"]
-            assert_true(
-                text.count("Plugins") == 1, f"duplicate plugin panel:\n{text}"
-            )
+            assert_true(text.count("Plugins") == 1, f"duplicate plugin panel:\n{text}")
             assert_true(
                 text.count("/workspace/automata") == 1,
                 f"duplicate workspace path:\n{text}",
