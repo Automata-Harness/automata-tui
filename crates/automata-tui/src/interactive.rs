@@ -532,7 +532,11 @@ pub fn run_interactive(
                                         .skip(lo)
                                         .take(hi.saturating_sub(lo))
                                         .collect();
-                                    copy_text_to_clipboard(&selected, "Nothing selected to copy", &mut view);
+                                    copy_text_to_clipboard(
+                                        &selected,
+                                        "Nothing selected to copy",
+                                        &mut view,
+                                    );
                                 }
                             }
                             if let Some(selection) = view.selection {
@@ -3650,10 +3654,11 @@ fn sync_graphics_overlay(
                 .map(|(_, _, png)| crate::image_protocol::kitty_png(1, 40, 20, &png)),
             GraphicsProtocol::Iterm2 => crate::image_protocol::to_png(bytes)
                 .map(|(_, _, png)| crate::image_protocol::iterm2_png(40, 20, &png)),
-            GraphicsProtocol::Sixel => crate::image_protocol::to_rgba(bytes)
-                .map(|(width, height, rgba)| {
+            GraphicsProtocol::Sixel => {
+                crate::image_protocol::to_rgba(bytes).map(|(width, height, rgba)| {
                     crate::image_protocol::sixel_rgba(width, height, &rgba)
-                }),
+                })
+            }
             GraphicsProtocol::None | GraphicsProtocol::Halfblocks => None,
         };
         if let Some(sequence) = sequence {
@@ -3718,9 +3723,11 @@ fn sync_graphics_overlay(
                     &png,
                 )
             }),
-            GraphicsProtocol::Sixel => crate::image_protocol::to_rgba(&bytes).map(
-                |(width, height, rgba)| crate::image_protocol::sixel_rgba(width, height, &rgba),
-            ),
+            GraphicsProtocol::Sixel => {
+                crate::image_protocol::to_rgba(&bytes).map(|(width, height, rgba)| {
+                    crate::image_protocol::sixel_rgba(width, height, &rgba)
+                })
+            }
             GraphicsProtocol::None | GraphicsProtocol::Halfblocks => None,
         };
         if let Some(sequence) = sequence {

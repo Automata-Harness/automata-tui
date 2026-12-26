@@ -52,7 +52,9 @@ impl GraphicsProtocol {
         {
             return Self::Kitty;
         }
-        let term = std::env::var("TERM").unwrap_or_default().to_ascii_lowercase();
+        let term = std::env::var("TERM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let program = std::env::var("TERM_PROGRAM")
             .unwrap_or_default()
             .to_ascii_lowercase();
@@ -133,9 +135,7 @@ pub fn kitty_png(image_id: u32, cols: u32, rows: u32, png: &[u8]) -> String {
         let last = index + 1 == chunks.len();
         out.push_str("\x1b_G");
         if index == 0 {
-            out.push_str(&format!(
-                "a=T,f=100,i={image_id},c={cols},r={rows},q=2,"
-            ));
+            out.push_str(&format!("a=T,f=100,i={image_id},c={cols},r={rows},q=2,"));
         }
         out.push_str(&format!("m={};", if last { 0 } else { 1 }));
         out.push_str(chunk);
@@ -219,7 +219,10 @@ mod tests {
 
     #[test]
     fn explicit_protocol_names_parse() {
-        assert_eq!(GraphicsProtocol::parse("none"), Some(GraphicsProtocol::None));
+        assert_eq!(
+            GraphicsProtocol::parse("none"),
+            Some(GraphicsProtocol::None)
+        );
         assert_eq!(
             GraphicsProtocol::parse("kitty"),
             Some(GraphicsProtocol::Kitty)

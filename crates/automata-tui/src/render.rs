@@ -1082,8 +1082,7 @@ fn attachment_chip_spans(draft: &str) -> Vec<(usize, usize, String)> {
         if chars[index..index + marker.len()] == marker[..] {
             let id_start = index + marker.len();
             let id_end = id_start + 64;
-            if id_end <= chars.len()
-                && chars[id_start..id_end].iter().all(char::is_ascii_hexdigit)
+            if id_end <= chars.len() && chars[id_start..id_end].iter().all(char::is_ascii_hexdigit)
             {
                 let mut end = id_end;
                 let mut name = chars[id_start..id_start + 8].iter().collect::<String>();
@@ -3894,14 +3893,8 @@ fn render_sidebar(
                         if y >= bottom_reserved {
                             break;
                         }
-                        let label = item
-                            .get(label_key)
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let state = item
-                            .get(state_key)
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
+                        let label = item.get(label_key).and_then(Value::as_str).unwrap_or("");
+                        let state = item.get(state_key).and_then(Value::as_str).unwrap_or("");
                         if label.is_empty() {
                             continue;
                         }
@@ -6087,14 +6080,7 @@ fn push_show_block(
                             crate::image_protocol::GraphicsProtocol::detect(),
                         )
                     {
-                        push_image_slot(
-                            flow,
-                            poster.clone(),
-                            &poster.label(),
-                            10,
-                            base,
-                            surface,
-                        );
+                        push_image_slot(flow, poster.clone(), &poster.label(), 10, base, surface);
                     } else {
                         show_packet_line(
                             flow,
@@ -8589,7 +8575,11 @@ fn render_composer(
                 let col = line
                     .chars()
                     .take(layout.cursor_char)
-                    .map(|ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1).max(1))
+                    .map(|ch| {
+                        unicode_width::UnicodeWidthChar::width(ch)
+                            .unwrap_or(1)
+                            .max(1)
+                    })
                     .sum::<usize>();
                 if col < input_w {
                     if col < text_width(line) {
@@ -10803,7 +10793,10 @@ mod selection_tests {
         ]));
         let view = crate::ViewState::default();
         let collapsed = rendered_text(&snapshot, &view);
-        assert!(collapsed.contains("Thinking summary \u{00b7} 1.4s"), "{collapsed}");
+        assert!(
+            collapsed.contains("Thinking summary \u{00b7} 1.4s"),
+            "{collapsed}"
+        );
         assert!(!collapsed.contains("secret first line"), "{collapsed}");
         let mut expanded_view = crate::ViewState::default();
         expanded_view.expanded_shows.insert(String::from("t1"));
