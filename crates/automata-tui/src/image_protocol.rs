@@ -37,10 +37,15 @@ impl GraphicsProtocol {
     /// Detect the best protocol from the environment.
     #[must_use]
     pub fn detect() -> Self {
-        if let Ok(explicit) = std::env::var("AUTOMATA_TUI_GRAPHICS") {
-            if let Some(protocol) = Self::parse_env(&explicit) {
-                return protocol;
-            }
+        use std::io::IsTerminal as _;
+        if let Ok(explicit) = std::env::var("AUTOMATA_TUI_GRAPHICS")
+            && let Some(protocol) = Self::parse_env(&explicit)
+        {
+            return protocol;
+        }
+        // Pipes and snapshot tests have no terminal to draw pixels on.
+        if !std::io::stdout().is_terminal() {
+            return Self::Halfblocks;
         }
         if std::env::var_os("KITTY_WINDOW_ID").is_some()
             || std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some()

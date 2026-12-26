@@ -98,6 +98,9 @@ pub fn run_interactive(
     let mut frame: Option<(CellBuffer, HitMap)> = None;
     let mut dirty = true;
     let mut graphics_active = false;
+    let mut graphics_key = String::new();
+    let mut graphics_cache: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
     let mut marquee_anim: Option<(String, usize, Instant)> = None;
     let mut editing_theme = view.theme_editor.is_some() || view.picker.as_deref() == Some("theme");
     let profile_log = std::env::var_os("AUTOMATA_TUI_PROFILE_LOG").map(std::path::PathBuf::from);
@@ -191,41 +194,14 @@ pub fn run_interactive(
                 }
                 previous = Some(buffer.clone());
             }
-            {
-                use crate::image_protocol::GraphicsProtocol;
-                let protocol = GraphicsProtocol::detect();
-                let want = view.modal.as_deref() == Some("attachment_preview")
-                    && view.attachment_preview_image.is_some()
-                    && crate::image_protocol::is_pixel(protocol);
-                if want && let Some((_mime, bytes)) = &view.attachment_preview_image {
-                    let sequence = match protocol {
-                        GraphicsProtocol::Kitty => crate::image_protocol::to_png(bytes)
-                            .map(|(_, _, png)| crate::image_protocol::kitty_png(1, 40, 20, &png)),
-                        GraphicsProtocol::Iterm2 => crate::image_protocol::to_png(bytes)
-                            .map(|(_, _, png)| crate::image_protocol::iterm2_png(40, 20, &png)),
-                        GraphicsProtocol::Sixel => crate::image_protocol::to_rgba(bytes)
-                            .map(|(width, height, rgba)| {
-                                crate::image_protocol::sixel_rgba(width, height, &rgba)
-                            }),
-                        GraphicsProtocol::None | GraphicsProtocol::Halfblocks => None,
-                    };
-                    if let Some(sequence) = sequence {
-                        let mut stdout = std::io::stdout();
-                        let _ = stdout.write_all(b"\x1b[2;2H");
-                        let _ = stdout.write_all(sequence.as_bytes());
-                        let _ = stdout.flush();
-                        graphics_active = true;
-                    }
-                } else if graphics_active {
-                    if protocol == GraphicsProtocol::Kitty {
-                        let mut stdout = std::io::stdout();
-                        let _ = stdout
-                            .write_all(crate::image_protocol::kitty_delete(1).as_bytes());
-                        let _ = stdout.flush();
-                    }
-                    graphics_active = false;
-                }
-            }
+            sync_graphics_overlay(
+                client,
+                &last_state,
+                &view,
+                &mut graphics_cache,
+                &mut graphics_key,
+                &mut graphics_active,
+            );
             frame = Some((buffer, regions));
             dirty = false;
             render_time += render_started.elapsed();
@@ -3612,6 +3588,150 @@ fn delete_word_forward(text: &mut String, cursor: &mut usize) {
     let mut next: String = chars[..start].iter().collect();
     next.extend(chars[end..].iter());
     *text = next;
+}
+
+fn slot_image_bytes(
+    client: &BackendClient,
+    snapshot: &Value,
+    source: &automata_ui::show_media::MediaSource,
+    cache: &mut std::collections::HashMap<String, Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let key = source.label();
+    if let Some(bytes) = cache.get(&key) {
+        return Some(bytes.clone());
+    }
+    let bytes = match source {
+        automata_ui::show_media::MediaSource::Attachment(id) => {
+            let value = client
+                .action(&serde_json::json!({"type": "attachment_get", "id": id}))
+                .ok()?;
+            let data = value.get("data").and_then(Value::as_str)?;
+            crate::clipboard::base64_decode(data).ok()?
+        }
+        automata_ui::show_media::MediaSource::Path(path) => {
+            let root = snapshot
+                .get("workspace")
+                .and_then(|workspace| workspace.get("path"))
+                .and_then(Value::as_str)?;
+            std::fs::read(std::path::Path::new(root).join(path)).ok()?
+        }
+    };
+    cache.insert(key, bytes.clone());
+    Some(bytes)
+}
+
+/// Draw the visible image slots (and an open attachment preview) through the
+/// terminal's pixel protocol after the cell diff has been written.
+fn sync_graphics_overlay(
+    client: &BackendClient,
+    snapshot: &Value,
+    view: &ViewState,
+    cache: &mut std::collections::HashMap<String, Vec<u8>>,
+    last_key: &mut String,
+    active: &mut bool,
+) {
+    use crate::image_protocol::{GraphicsProtocol, is_pixel};
+    let protocol = GraphicsProtocol::detect();
+    if !is_pixel(protocol) {
+        if *active && protocol == GraphicsProtocol::Kitty {
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(crate::image_protocol::kitty_delete(1).as_bytes());
+            let _ = stdout.flush();
+        }
+        *active = false;
+        last_key.clear();
+        return;
+    }
+    if view.modal.as_deref() == Some("attachment_preview")
+        && let Some((_mime, bytes)) = &view.attachment_preview_image
+    {
+        let sequence = match protocol {
+            GraphicsProtocol::Kitty => crate::image_protocol::to_png(bytes)
+                .map(|(_, _, png)| crate::image_protocol::kitty_png(1, 40, 20, &png)),
+            GraphicsProtocol::Iterm2 => crate::image_protocol::to_png(bytes)
+                .map(|(_, _, png)| crate::image_protocol::iterm2_png(40, 20, &png)),
+            GraphicsProtocol::Sixel => crate::image_protocol::to_rgba(bytes)
+                .map(|(width, height, rgba)| {
+                    crate::image_protocol::sixel_rgba(width, height, &rgba)
+                }),
+            GraphicsProtocol::None | GraphicsProtocol::Halfblocks => None,
+        };
+        if let Some(sequence) = sequence {
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(b"\x1b[2;2H");
+            let _ = stdout.write_all(sequence.as_bytes());
+            let _ = stdout.flush();
+            *active = true;
+        }
+        return;
+    }
+    let slots = view.graphics_slots.borrow().clone();
+    if slots.is_empty() {
+        if *active && protocol == GraphicsProtocol::Kitty {
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+            let _ = stdout.flush();
+        }
+        *active = false;
+        last_key.clear();
+        return;
+    }
+    let key = slots
+        .iter()
+        .map(|slot| {
+            format!(
+                "{}@{}:{}:{}x{}",
+                slot.source.label(),
+                slot.x,
+                slot.y,
+                slot.cols,
+                slot.rows
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    if key == *last_key && *active {
+        return;
+    }
+    let mut stdout = std::io::stdout();
+    if protocol == GraphicsProtocol::Kitty {
+        let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+    }
+    let mut emitted = false;
+    for (index, slot) in slots.iter().enumerate() {
+        let Some(bytes) = slot_image_bytes(client, snapshot, &slot.source, cache) else {
+            continue;
+        };
+        let sequence = match protocol {
+            GraphicsProtocol::Kitty => crate::image_protocol::to_png(&bytes).map(|(_, _, png)| {
+                crate::image_protocol::kitty_png(
+                    u32::try_from(index + 1).unwrap_or(1),
+                    u32::try_from(slot.cols).unwrap_or(1),
+                    u32::try_from(slot.rows).unwrap_or(1),
+                    &png,
+                )
+            }),
+            GraphicsProtocol::Iterm2 => crate::image_protocol::to_png(&bytes).map(|(_, _, png)| {
+                crate::image_protocol::iterm2_png(
+                    u32::try_from(slot.cols).unwrap_or(1),
+                    u32::try_from(slot.rows).unwrap_or(1),
+                    &png,
+                )
+            }),
+            GraphicsProtocol::Sixel => crate::image_protocol::to_rgba(&bytes).map(
+                |(width, height, rgba)| crate::image_protocol::sixel_rgba(width, height, &rgba),
+            ),
+            GraphicsProtocol::None | GraphicsProtocol::Halfblocks => None,
+        };
+        if let Some(sequence) = sequence {
+            let _ = stdout.write_all(format!("\x1b[{};{}H", slot.y + 1, slot.x + 1).as_bytes());
+            let _ = stdout.write_all(sequence.as_bytes());
+            emitted = true;
+        }
+    }
+    let _ = stdout.flush();
+    *active = emitted;
+    *last_key = key;
 }
 
 fn read_attach_path(path: &str) -> Result<(String, Vec<u8>), String> {

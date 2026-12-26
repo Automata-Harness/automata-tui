@@ -465,6 +465,8 @@ pub struct ViewState {
     pub attachment_preview: Vec<String>,
     /// Original bytes of the previewed image, for a pixel-capable terminal.
     pub attachment_preview_image: Option<(String, Vec<u8>)>,
+    /// Visible image placements for the current frame's graphics overlay.
+    pub graphics_slots: std::cell::RefCell<Vec<GraphicsSlot>>,
     /// Local file path draft for the attach-file modal.
     pub attach_path_draft: String,
     /// Latest rendered conversation row to Markdown source byte-range map.
@@ -656,6 +658,7 @@ impl Default for ViewState {
             attachment_metadata: std::collections::BTreeMap::new(),
             attachment_preview: Vec::new(),
             attachment_preview_image: None,
+            graphics_slots: std::cell::RefCell::new(Vec::new()),
             attach_path_draft: String::new(),
             conversation_source_rows: std::cell::RefCell::new(Vec::new()),
             conversation_sources: std::cell::RefCell::new(std::rc::Rc::new(Vec::new())),
@@ -4504,6 +4507,26 @@ pub(crate) struct FlowLine {
     /// Index into the conversation's markdown source table, when this line
     /// came from Markdown.
     source_block: Option<usize>,
+    /// An inline image this line reserves for a terminal graphics overlay.
+    image: Option<ImageSlot>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ImageSlot {
+    pub source: automata_ui::show_media::MediaSource,
+    pub label: String,
+    pub rows: usize,
+}
+
+/// One visible image placement for the interactive graphics overlay.
+#[derive(Debug, Clone)]
+pub struct GraphicsSlot {
+    pub source: automata_ui::show_media::MediaSource,
+    pub label: String,
+    pub x: usize,
+    pub y: usize,
+    pub cols: usize,
+    pub rows: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -4523,6 +4546,7 @@ impl FlowLine {
             align: FlowAlign::Left,
             source_range: None,
             source_block: None,
+            image: None,
         }
     }
 
@@ -4535,6 +4559,7 @@ impl FlowLine {
             align,
             source_range: None,
             source_block: None,
+            image: None,
         }
     }
 }
@@ -4567,6 +4592,7 @@ fn push_paragraph(
             align,
             source_range: None,
             source_block: None,
+            image: None,
         });
     }
 }
@@ -4588,6 +4614,7 @@ fn push_highlighted_block(
             align,
             source_range: None,
             source_block: None,
+            image: None,
         });
     }
 }
@@ -4987,6 +5014,7 @@ fn push_inline_lines(
             align,
             source_range,
             source_block: None,
+            image: None,
         });
     }
 }
@@ -5033,6 +5061,7 @@ fn push_prefixed_inline(
             align,
             source_range,
             source_block: None,
+            image: None,
         });
     }
 }
@@ -5319,6 +5348,7 @@ fn push_say_artifacts(
                     align: FlowAlign::Left,
                     source_range: None,
                     source_block: None,
+                    image: None,
                 });
             }
         } else {
@@ -5394,10 +5424,34 @@ fn show_spans_line(
         align: FlowAlign::Left,
         source_range: None,
         source_block: None,
+        image: None,
     });
 }
 
 const SHOW_INDENT: &str = "  ";
+
+/// Reserve a block of rows for one inline image overlay.
+fn push_image_slot(
+    flow: &mut Vec<FlowLine>,
+    source: automata_ui::show_media::MediaSource,
+    label: &str,
+    rows: usize,
+    base: Style,
+    surface: Option<Style>,
+) {
+    for row in 0..rows.max(1) {
+        let mut line = FlowLine::styled("", base, surface, FlowAlign::Left);
+        if row == 0 {
+            line.text = format!("{SHOW_INDENT}[image: {label}]");
+            line.image = Some(ImageSlot {
+                source: source.clone(),
+                label: label.to_owned(),
+                rows,
+            });
+        }
+        flow.push(line);
+    }
+}
 
 fn show_packet_line(flow: &mut Vec<FlowLine>, line: &str, style: Style, bg: Option<Style>) {
     show_line(flow, format!("{SHOW_INDENT}{line}"), style, bg);
@@ -5976,12 +6030,25 @@ fn push_show_block(
                     }
                     show_field(flow, "alt", &image.alt, wrap_w, base, surface);
                     show_field(flow, "caption", &image.caption, wrap_w, base, surface);
-                    show_packet_line(
-                        flow,
-                        "[image preview unavailable in terminal]",
-                        muted,
-                        surface,
-                    );
+                    if crate::image_protocol::is_pixel(
+                        crate::image_protocol::GraphicsProtocol::detect(),
+                    ) {
+                        push_image_slot(
+                            flow,
+                            image.source.clone(),
+                            &image.source.label(),
+                            10,
+                            base,
+                            surface,
+                        );
+                    } else {
+                        show_packet_line(
+                            flow,
+                            "[image preview unavailable in terminal]",
+                            muted,
+                            surface,
+                        );
+                    }
                 }
                 Err(error) => {
                     show_packet_line(flow, "show \u{00b7} image", header_style, surface);
@@ -6015,12 +6082,27 @@ fn push_show_block(
                     }
                     show_field(flow, "poster alt", &video.poster_alt, wrap_w, base, surface);
                     show_field(flow, "caption", &video.caption, wrap_w, base, surface);
-                    show_packet_line(
-                        flow,
-                        "[video playback unavailable in terminal]",
-                        muted,
-                        surface,
-                    );
+                    if let Some(poster) = &video.poster
+                        && crate::image_protocol::is_pixel(
+                            crate::image_protocol::GraphicsProtocol::detect(),
+                        )
+                    {
+                        push_image_slot(
+                            flow,
+                            poster.clone(),
+                            &poster.label(),
+                            10,
+                            base,
+                            surface,
+                        );
+                    } else {
+                        show_packet_line(
+                            flow,
+                            "[video playback unavailable in terminal]",
+                            muted,
+                            surface,
+                        );
+                    }
                 }
                 Err(error) => {
                     show_packet_line(flow, "show \u{00b7} video", header_style, surface);
@@ -7674,6 +7756,7 @@ fn conversation_document(
                                     align: FlowAlign::Left,
                                     source_range: None,
                                     source_block: None,
+                                    image: None,
                                 });
                             }
                         }
@@ -7994,6 +8077,7 @@ fn render_conversation(
     // Drop the previous frame's source handle before building: an incremental
     // document reuses its source table in place when it is the sole owner.
     *view.conversation_sources.borrow_mut() = std::rc::Rc::new(Vec::new());
+    view.graphics_slots.borrow_mut().clear();
     let document = conversation_document(snapshot, theme, view, spec, area, style);
     *view.conversation_sources.borrow_mut() = std::rc::Rc::clone(&document.sources);
     let flow = &document.flow;
@@ -8152,6 +8236,16 @@ fn render_conversation(
             }
             content_x = area.x + gutter;
             content_w = area.w.saturating_sub(gutter + 1);
+            if let Some(image) = &line.image {
+                view.graphics_slots.borrow_mut().push(GraphicsSlot {
+                    source: image.source.clone(),
+                    label: image.label.clone(),
+                    x: content_x + 1,
+                    y: row,
+                    cols: content_w.saturating_sub(2).min(64),
+                    rows: image.rows.min(area.bottom().saturating_sub(row)),
+                });
+            }
             if let Some(spans) = syntax_lines.get(&line_index) {
                 write_spans(
                     buffer,
