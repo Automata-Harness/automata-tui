@@ -8,16 +8,16 @@
  automata                   │ 028 │Decoder flow after the fix
  branch: fix/streamed-cells │ 029 │
                             │ 030 │Fixed
- // Terminals (1)           │ 031 │Cells now commit only when the block assembler reports a closed, valid input. The
+ ▾ // Terminals (1)         │ 031 │Cells now commit only when the block assembler reports a closed, valid input. The
    main  idle               │ 032 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
                             │ 033 │commit_ready stays annotated for compaction. The full patch and test log are
- // Subagents (2)           │ 034 │attached.
+ ▾ // Subagents (2)         │ 034 │attached.
    · complete · deepseek-f… │ 035 │diff patch.diff  +4 −2
    · running · deepseek-fl… │ 036 │@@ -186,7 +186,8 @@ def feed(chunk):
                             │ 037 │-     if guess_kind(entry):
- ▾ Plugins                │ 038 │-         commit(entry)
-  automata-ui               │ 039 │+     if block.closed and block.valid:
-  automata-tui-panel        │ 040 │+         dispatch(entry)
+ ▾ Plugins                  │ 038 │-         commit(entry)
+  automata-tui-panel        │ 039 │+     if block.closed and block.valid:
+                            │ 040 │+         dispatch(entry)
                             │ 041 │+     else:
                             │ 042 │+         assembler.queue(entry)
                             │ 043 │

@@ -12,7 +12,7 @@
  ⑂ Debug raw               │  14 passed, 2 skipped.                                 │ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱
                            │  commit_ready stays annotated for compaction. The      │ of 1,048,576 tokens
  ───────────────────────── │  full patch and test log are attached.                 │
- Terminals (1)             │  diff patch.diff  +4 −2                                │
+ ▾ Terminals (1)           │  diff patch.diff  +4 −2                                │
    main  idle              │  @@ -186,7 +186,8 @@ def feed(chunk):                  │
                            │  -     if guess_kind(entry):                           │
                            │  -         commit(entry)                               │

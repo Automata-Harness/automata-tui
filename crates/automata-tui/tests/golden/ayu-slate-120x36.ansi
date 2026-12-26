@@ -6,16 +6,16 @@
  automata                   │  [diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
  ⑂ fix/streamed-cells       │  result
                             │  Decoder flow after the fix
- Terminals (1)              │
+ ▾ Terminals (1)            │
    main  idle               │  Fixed
                             │  Cells now commit only when the block assembler reports a closed, valid input. The
- Subagents (2)              │  split-object regression is green, and the focused suite reports 14 passed, 2 skipped.
+ ▾ Subagents (2)            │  split-object regression is green, and the focused suite reports 14 passed, 2 skipped.
    · complete · deepseek-f… │  commit_ready stays annotated for compaction. The full patch and test log are
    · running · deepseek-fl… │  attached.
                             │  diff patch.diff  +4 −2
- ▾ Plugins                │  @@ -186,7 +186,8 @@ def feed(chunk):
-  automata-ui               │  -     if guess_kind(entry):
-  automata-tui-panel        │  -         commit(entry)
+ ▾ Plugins                  │  @@ -186,7 +186,8 @@ def feed(chunk):
+  automata-tui-panel        │  -     if guess_kind(entry):
+                            │  -         commit(entry)
                             │  +     if block.closed and block.valid:
                             │  +         dispatch(entry)
                             │  +     else:

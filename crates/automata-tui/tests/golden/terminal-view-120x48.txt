@@ -6,13 +6,13 @@
  workspace                  │ LLM-created terminals as separate tabs; select one to inspect its run transcript.
  ⑂ main                     │ ─────────────────────────────────────────────────────────────────────────────────────────
                             │  main · idle · 2 unread   worker · running   build · exited   retired · terminated
- Terminals (4)              │
+ ▾ Terminals (4)            │
  ▸ main  idle  2 unread     │ [main] primary python · idle · 2 unread
    worker  running          │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff, automata.knowledg
    build  exited            │
    retired  terminated      │   ▾ run 01 · main-run-1                                                           [ ok ]
                             │ ───────────────────────────────────────────────────────────────────────────────────────
- Subagents (0)              │    print('main ready')
+ ▾ Subagents (0)            │    print('main ready')
   none running              │    21 * 2
                             │ ─────────────────────────────────────────────────────────────────────────────────────
                             │    main ready
