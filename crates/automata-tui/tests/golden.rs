@@ -77,12 +77,12 @@ fn showcase() -> serde_json::Value {
         object.insert(
             String::from("plugin_control"),
             serde_json::json!({
-                "label": "Go UI plugin",
+                "label": "Automata UI",
                 "sidebar": [
                     {
                         "id": "plugin.activity",
                         "title": "Plugin activity",
-                        "items": ["Go ui-panels", "Automata.pty"]
+                        "items": ["automata-ui", "Automata.pty"]
                     }
                 ]
             }),

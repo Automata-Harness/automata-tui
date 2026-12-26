@@ -60,8 +60,8 @@ await post({ type: 'reset', scenario: 'showcase' });
 let text = frame('tui-interaction-showcase.txt');
 assert(text.includes('automata / harness') && text.includes('Subagents ('), 'showcase frame');
 assert(
-  text.includes('Plugin activity') && text.includes('Go ui-panels'),
-  'Go UI plugin pane projected into TUI sidebar: ' + text.slice(-400),
+  text.includes('Plugin activity') && text.includes('automata-ui'),
+  'Automata UI plugin pane projected into TUI sidebar: ' + text.slice(-400),
 );
 const loomColour = frame('tui-color-loom.ansi', 120, 36, true);
 await post({ type: 'set_style', style: 'folio' });

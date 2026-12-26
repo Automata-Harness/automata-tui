@@ -52,8 +52,10 @@ done
 CARGO_TARGET_DIR="$TARGET" cargo build -q -p automata-tui -p automata-tui-mcp
 CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$DAEMON/Cargo.toml" --locked -p automata-daemon -p automata-cli -p automata-web
 CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$BASE/Cargo.toml" --locked -p automata-sandbox-exec
-for name in ui-panels todo goal; do
-    src="$(resolve_plugin_source "$name")"
+for spec in ui-panels:automata-ui todo:automata-todo goal:automata-goal; do
+    src_name="${spec%%:*}"
+    plugin_id="${spec#*:}"
+    src="$(resolve_plugin_source "$src_name")"
     entry="$(
         python3 - "$src/plugin.toml" <<'PLUGIN_ENTRY'
 import sys, tomllib
@@ -61,9 +63,9 @@ with open(sys.argv[1], "rb") as handle:
     print(tomllib.load(handle)["entry"])
 PLUGIN_ENTRY
     )"
-    mkdir -p "$GATE_BUNDLE/$name"
-    cp "$src/plugin.toml" "$GATE_BUNDLE/$name/plugin.toml"
-    (cd "$src" && go build -o "$GATE_BUNDLE/$name/$entry" .)
+    mkdir -p "$GATE_BUNDLE/$plugin_id"
+    cp "$src/plugin.toml" "$GATE_BUNDLE/$plugin_id/plugin.toml"
+    (cd "$src" && go build -o "$GATE_BUNDLE/$plugin_id/$entry" .)
 done
 python3 tests/tui/mcp.py
 python3 tests/tui/mcp_terminal.py

@@ -841,7 +841,7 @@ def _():
                 assert_contains(top["text"], needle)
             client.keys(session, keys=["end"])
             bottom = client.wait(session, text="FIXED")
-            for needle in ["FIXED", "Go ui-panels"]:
+            for needle in ["FIXED", "automata-ui"]:
                 assert_contains(bottom["text"], needle)
             assert_true("Permission approved" not in bottom["text"])
             client.resize(session, 40, 10)
@@ -1048,7 +1048,7 @@ def _():
             try:
                 client.keys(session, keys=["alt+c"])
                 modal = client.wait(session, text="Plugin controls")
-                assert_contains(modal["text"], "plugin: Go UI plugin")
+                assert_contains(modal["text"], "plugin: Automata UI")
                 assert_contains(modal["text"], "styles: ayu-slate")
                 assert_contains(modal["text"], "paper-editorial")
                 assert_contains(modal["text"], "phosphor-lab")
@@ -1948,8 +1948,8 @@ def _():
             client.keys(session, text="/status")
             client.keys(session, keys=["enter"])
             action = wait_action(client, session, "plugin_command")
-            assert_true(action.get("id") == "ui-panels.status", str(action))
-            client.wait(session, text="Go ui-panels command active")
+            assert_true(action.get("id") == "automata-ui.status", str(action))
+            client.wait(session, text="automata-ui command active")
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
             client.keys(session, text="Plugin command")
@@ -2000,7 +2000,7 @@ def _():
             ).read_text()
             client.keys(session, keys=["alt+g"])
             action = wait_action(client, session, "plugin_action")
-            assert_true(action.get("id") == "ui-panels.cycle-theme", str(action))
+            assert_true(action.get("id") == "automata-ui.cycle-theme", str(action))
             time.sleep(0.2)
             after = Path(
                 client.screenshot(session, "plugin-after", directory=ARTIFACTS)[
@@ -2009,7 +2009,7 @@ def _():
             ).read_text()
             assert_true(before != after, "plugin keybinding apply_theme repaints frame")
             client.keys(session, keys=["alt+v"])
-            client.wait(session, text="Go ui-panels plugin active")
+            client.wait(session, text="automata-ui plugin active")
             client.keys(session, keys=["alt+b"])
             modal = client.wait(session, text="Plugin controls")
             assert_contains(modal["text"], "alt+g")
@@ -2041,7 +2041,7 @@ def _():
         try:
             keymap = directory / "keymap.json"
             keymap.write_text(
-                json.dumps({"plugin_bindings": {"ui-panels.cycle-theme": "alt+z"}})
+                json.dumps({"plugin_bindings": {"automata-ui.cycle-theme": "alt+z"}})
             )
             session = client.open("showcase", cols=120, rows=36, keymap=str(keymap))
             try:
@@ -2053,7 +2053,7 @@ def _():
                 )
                 client.keys(session, keys=["alt+z"])
                 action = wait_action(client, session, "plugin_action")
-                assert_true(action.get("id") == "ui-panels.cycle-theme", str(action))
+                assert_true(action.get("id") == "automata-ui.cycle-theme", str(action))
             finally:
                 client.close(session)
         finally:
@@ -2441,7 +2441,7 @@ def _():
             for needle in [
                 "Subagents",
                 "Plugin activity",
-                "Go ui-panels",
+                "automata-ui",
                 "Automata.pty",
             ]:
                 assert_contains(screen, needle)

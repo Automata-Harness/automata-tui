@@ -32,7 +32,7 @@ fn render_with(value: &serde_json::Value, expanded: &[&str]) -> String {
     for id in expanded {
         view.expanded_shows.insert((*id).to_owned());
     }
-    render_snapshot_view(value, 120, 72, "ayu-slate", "ayu-slate", &view).as_text()
+    render_snapshot_view(value, 120, 150, "ayu-slate", "ayu-slate", &view).as_text()
 }
 
 fn render(value: &serde_json::Value) -> String {
@@ -65,7 +65,14 @@ fn every_inert_show_kind_renders_its_value() {
         {"type": "show", "id": "s8", "show_kind": "plain",
          "value": "plain words", "fallback": "plain words", "targets": ["user"]},
         {"type": "show", "id": "s9", "show_kind": "code",
-         "value": "def f(): return 1", "fallback": "def f(): return 1", "targets": ["user"]}
+         "value": "def f(): return 1", "fallback": "def f(): return 1", "targets": ["user"]},
+        {"type": "show", "id": "s10", "show_kind": "image",
+         "value": {"path": "assets/chart.png", "alt": "Parser chart", "width": 320, "height": 180},
+         "fallback": "image fallback", "targets": ["user"]},
+        {"type": "show", "id": "s11", "show_kind": "video",
+         "value": {"attachment": "att-video", "mime": "video/mp4", "duration_ms": 1500,
+                   "poster": {"path": "media/poster.png"}, "caption": "Walkthrough"},
+         "fallback": "video fallback", "targets": ["user"]}
     ]));
     let text = render(&value);
     assert!(text.contains("Title"), "markdown missing: {text}");
@@ -75,7 +82,15 @@ fn every_inert_show_kind_renders_its_value() {
     );
     assert!(text.contains("value = 1"), "markdown code missing: {text}");
     assert!(!text.contains("```"), "markdown fence leaked: {text}");
-    assert!(text.contains("E = mc^2"), "latex missing: {text}");
+    assert!(text.contains("E = mc\u{00b2}"), "latex missing: {text}");
+    let latex_text = render(&snapshot(serde_json::json!([
+        {"type": "show", "id": "latex-frac", "show_kind": "latex",
+         "value": r"\frac{1}{3} + \sqrt{x^2}", "fallback": "", "targets": ["user"]}
+    ])));
+    assert!(
+        latex_text.contains("1/3 + \u{221a}(x\u{00b2})"),
+        "latex conversion missing: {latex_text}"
+    );
     assert!(
         text.contains("diff src/lib.rs"),
         "diff header missing: {text}"
@@ -93,6 +108,97 @@ fn every_inert_show_kind_renders_its_value() {
     assert!(text.contains("error: boom"), "log missing: {text}");
     assert!(text.contains("plain words"), "plain missing: {text}");
     assert!(text.contains("def f(): return 1"), "code missing: {text}");
+    assert!(text.contains("Parser chart"), "image alt missing: {text}");
+    assert!(
+        text.contains("path:assets/chart.png (image/png)"),
+        "image metadata missing: {text}"
+    );
+    assert!(
+        text.contains("size: 320x180"),
+        "image dimensions missing: {text}"
+    );
+    assert!(
+        text.contains("[image preview unavailable in terminal]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("attachment:att-video (video/mp4)"),
+        "video metadata missing: {text}"
+    );
+    assert!(
+        text.contains("duration: 1500 ms"),
+        "video duration missing: {text}"
+    );
+    assert!(
+        text.contains("poster: path:media/poster.png"),
+        "video poster missing: {text}"
+    );
+    assert!(
+        text.contains("Walkthrough"),
+        "video caption missing: {text}"
+    );
+    assert!(
+        text.contains("[video playback unavailable in terminal]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn every_show_header_and_body_share_base_indent() {
+    let value = snapshot(serde_json::json!([
+        {"type": "show", "id": "plain", "show_kind": "plain", "value": "plain body", "fallback": "plain body", "targets": ["user"]},
+        {"type": "show", "id": "md", "show_kind": "markdown", "value": "## Heading
+
+Body
+
+- item", "fallback": "Heading", "targets": ["user"]},
+        {"type": "show", "id": "tex", "show_kind": "latex", "value": r"\frac{1}{2}", "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "diff", "show_kind": "diff", "value": {"path": "a.rs", "hunks": [{"line": 1, "removed": ["old"], "added": ["new"]}]}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "tbl", "show_kind": "table", "value": {"headers": ["a", "b"], "rows": [["1", "2"]]}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "tree", "show_kind": "tree", "value": {"root": "src", "nodes": [{"path": "a.rs", "status": "M"}]}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "json", "show_kind": "json", "value": {"ok": true}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "log", "show_kind": "log", "value": {"lines": ["line one", "line two"]}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "code", "show_kind": "code", "value": "x = 1
+    y = 2", "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "img", "show_kind": "image", "value": {"path": "x.png"}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "vid", "show_kind": "video", "value": {"path": "x.mp4"}, "fallback": "", "targets": ["user"]},
+        {"type": "show", "id": "unknown", "show_kind": "custom-kind", "value": null, "fallback": "fallback body", "targets": ["user"]}
+    ]));
+    let text = render(&value);
+    let mut header_indents = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let body = line.split_once('\u{2502}').map_or(line, |(_, right)| right);
+        let trimmed = body.trim_start();
+        if !trimmed.starts_with("show \u{00b7} ") {
+            continue;
+        }
+        let indent = body.len() - trimmed.len();
+        header_indents.push(indent);
+        let mut body_indents = Vec::new();
+        while let Some(next) = lines.peek() {
+            let next_body = next
+                .split_once('\u{2502}')
+                .map_or(*next, |(_, right)| right);
+            let next_trimmed = next_body.trim_start();
+            if next_trimmed.starts_with("show \u{00b7} ") {
+                break;
+            }
+            if next_trimmed.is_empty() {
+                break;
+            }
+            body_indents.push(next_body.len() - next_trimmed.len());
+            lines.next();
+        }
+        if let Some(min) = body_indents.into_iter().min() {
+            assert_eq!(min, indent, "body indent drifted under header: {line}");
+        }
+    }
+    assert_eq!(header_indents.len(), 12, "missing show headers: {text}");
+    assert!(
+        header_indents.windows(2).all(|pair| pair[0] == pair[1]),
+        "show headers have divergent indentation: {header_indents:?}"
+    );
 }
 
 #[test]

@@ -1073,7 +1073,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
         }
         "plugin_action" => {
             let id = action.get("id").and_then(Value::as_str).unwrap_or("");
-            if id == "goal.command" {
+            if id == "automata-goal.command" || id == "goal.command" {
                 let args = action
                     .get("context")
                     .and_then(|context| context.get("args"))
@@ -1086,7 +1086,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 return Ok(None);
             }
             let effects: Vec<Value> = match id {
-                "ui-panels.cycle-theme" => {
+                "automata-ui.cycle-theme" | "ui-panels.cycle-theme" => {
                     const THEMES: [&str; 17] = [
                         "ayu-slate",
                         "paper-editorial",
@@ -1120,12 +1120,14 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                     }
                     vec![json!({"type": "apply_theme", "theme": next})]
                 }
-                "ui-panels.status" => vec![json!({
+                "automata-ui.status" | "ui-panels.status" => vec![json!({
                     "type": "notify",
-                    "text": "Go ui-panels plugin active: 17 skins, theme ".to_owned()
+                    "text": "automata-ui plugin active: 17 skins, theme ".to_owned()
                         + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
                 })],
-                "ui-panels.open-pane" => vec![json!({"type": "open_pane", "pane": "ui-panels"})],
+                "automata-ui.open-pane" | "ui-panels.open-pane" => {
+                    vec![json!({"type": "open_pane", "pane": "ui-panels"})]
+                }
                 other => return Err(format!("unknown plugin action `{other}`")),
             };
             if let Some(object) = state.as_object_mut() {
@@ -1218,9 +1220,9 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
         "plugin_command" => {
             let id = action.get("id").and_then(Value::as_str).unwrap_or("");
             let effects: Vec<Value> = match id {
-                "ui-panels.status" => vec![json!({
+                "automata-ui.status" | "ui-panels.status" => vec![json!({
                     "type": "notify",
-                    "text": "Go ui-panels command active: 17 skins, theme ".to_owned()
+                    "text": "automata-ui command active: 17 skins, theme ".to_owned()
                         + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
                 })],
                 other => return Err(format!("unknown plugin command `{other}`")),
@@ -1623,7 +1625,7 @@ fn sync_fixture_goal_panel(state: &mut Value) {
             items.push(json!({"id": "evidence", "label": format!("Evidence: {evidence}"), "state": "done"}));
         }
         Some(json!({
-            "id": "goal", "title": "Goal", "plugin": "goal", "items": items,
+            "id": "goal", "title": "Goal", "plugin": "automata-goal", "items": items,
         }))
     } else {
         None
@@ -1843,9 +1845,9 @@ fn base_snapshot() -> Value {
         "plugins": [],
         "plugin_commands": [
             {
-                "plugin": "ui-panels",
-                "id": "ui-panels.status",
-                "title": "Show Go plugin status",
+                "plugin": "automata-ui",
+                "id": "automata-ui.status",
+                "title": "Show automata-ui status",
                 "description": "Notify with the active plugin skin and theme",
                 "contexts": ["global", "palette", "slash"],
                 "surfaces": ["tui"],
@@ -1861,7 +1863,7 @@ fn base_snapshot() -> Value {
             "pending_approvals": [],
             "runs": []
         },
-        "plugin_pane": {"scene": {"nodes": [{"name": "go-ui-panels"}]}},
+        "plugin_pane": {"scene": {"nodes": [{"name": "automata-ui"}]}},
         "error": null
     })
 }
@@ -1873,7 +1875,7 @@ fn now_ms() -> u64 {
 }
 
 /// workspace DXXX @ HH:MM - Topic with the template configurable through the
-/// Go ui-panels plugin control document.
+/// automata-ui plugin control document.
 #[allow(clippy::literal_string_with_formatting_args)]
 fn session_title(state: &Value, topic: &str) -> String {
     let workspace = state
@@ -2306,7 +2308,7 @@ fn showcase() -> Value {
         {"n": 1, "name": "AGENTS.md", "kind": "workspace", "source": "/home/operator/.../AGENTS.md", "tokens": 1840, "active": true, "precedence": 1, "hash": "9f3c…a1e2", "injected": "turn 1", "preview": "# Global instructions\n## No sleep · use lsp-mcp for code intelligence ...\n## Workspace rules: keep gates green; never rewrite user style files."},
         {"n": 2, "name": "REPL instructions", "kind": "runtime", "source": "python/automata_runtime/repl.py", "tokens": 620, "active": true, "precedence": 2, "hash": "4b80…c7d1", "injected": "turn 1", "preview": "REPL cells run in the persistent Python runtime.\nAnnotate definitions to keep them across compaction."},
         {"n": 3, "name": "Tool policy", "kind": "harness", "source": "tools/permissions.json", "tokens": 1120, "active": true, "precedence": 3, "hash": "e1a9…77b0", "injected": "turn 1", "preview": "fs.write requires approval before touching workspace files.\nShell commands stay inside the sandbox."},
-        {"n": 4, "name": "Plugin controls", "kind": "go-ui-panels", "source": "ui.control", "tokens": 148, "active": true, "precedence": 4, "hash": "7c2d…9a44", "injected": "turn 1", "preview": "Four TUI presets and plugin hints are injected into the interface."},
+        {"n": 4, "name": "Plugin controls", "kind": "automata-ui", "source": "ui.control", "tokens": 148, "active": true, "precedence": 4, "hash": "7c2d…9a44", "injected": "turn 1", "preview": "Four TUI presets and plugin hints are injected into the interface."},
         {"n": 5, "name": "Session memory", "kind": "runtime", "source": "symbols + notes", "tokens": 310, "active": true, "precedence": 5, "hash": "b3e4…1f08", "injected": "turn 2", "preview": "decode_chunk, StreamDecoder, MAX_CHUNK, utf8_tail"}
     ]);
     state["symbols"] = json!([
@@ -2347,9 +2349,9 @@ fn showcase() -> Value {
         control.insert(
             String::from("keybindings"),
             json!([
-                {"id": "ui-panels.cycle-theme", "label": "Cycle plugin theme", "keys": ["alt+g"], "context": "global"},
-                {"id": "ui-panels.status", "label": "Show Go plugin status", "keys": ["alt+v"], "context": "conversation"},
-                {"id": "ui-panels.open-pane", "label": "Open Go plugin pane", "keys": ["alt+b"], "context": "conversation"}
+                {"id": "automata-ui.cycle-theme", "label": "Cycle plugin theme", "keys": ["alt+g"], "context": "global"},
+                {"id": "automata-ui.status", "label": "Show automata-ui status", "keys": ["alt+v"], "context": "conversation"},
+                {"id": "automata-ui.open-pane", "label": "Open automata-ui pane", "keys": ["alt+b"], "context": "conversation"}
             ]),
         );
     }

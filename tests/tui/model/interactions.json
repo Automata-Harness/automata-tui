@@ -1026,7 +1026,7 @@
           "text": "FIXED"
         },
         {
-          "text": "Go ui-panels"
+          "text": "automata-ui"
         }
       ]
     },
@@ -2155,7 +2155,7 @@
         },
         {
           "op": "wait",
-          "text": "Go ui-panels"
+          "text": "automata-ui"
         },
         {
           "op": "click_token",
@@ -2167,7 +2167,7 @@
         },
         {
           "op": "wait",
-          "absent": "Go ui-panels"
+          "absent": "automata-ui"
         },
         {
           "op": "click_token",
@@ -2175,12 +2175,12 @@
         },
         {
           "op": "wait",
-          "text": "Go ui-panels"
+          "text": "automata-ui"
         }
       ],
       "expect": [
         {
-          "text": "Go ui-panels"
+          "text": "automata-ui"
         }
       ]
     },
@@ -2372,7 +2372,7 @@
         {
           "action": {
             "type": "plugin_action",
-            "id": "goal.command",
+            "id": "automata-goal.command",
             "context": {
               "args": "ship the goal plugin"
             }
@@ -2381,7 +2381,7 @@
         {
           "action": {
             "type": "plugin_action",
-            "id": "goal.command",
+            "id": "automata-goal.command",
             "context": {
               "args": "pause"
             }
@@ -2390,7 +2390,7 @@
         {
           "action": {
             "type": "plugin_action",
-            "id": "goal.command",
+            "id": "automata-goal.command",
             "context": {
               "args": "clear"
             }

@@ -17,7 +17,7 @@ fn snapshot() -> Value {
         "version": 2,
         "label": "Session todolist",
         "sidebar": [{
-            "id": "todo", "title": "Todos", "plugin": "todo",
+            "id": "todo", "title": "Todos", "plugin": "automata-todo",
             "items": [
                 {
                     "id": "t1", "label": "t1 Write the store", "state": "active",

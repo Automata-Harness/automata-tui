@@ -14,7 +14,7 @@
    · running · deepseek-fl… │  attached.
                             │  diff patch.diff  +4 −2
  ▾ Plugin activity          │  @@ -186,7 +186,8 @@ def feed(chunk):
-  Go ui-panels              │  -     if guess_kind(entry):
+  automata-ui               │  -     if guess_kind(entry):
   Automata.pty              │  -         commit(entry)
                             │  +     if block.closed and block.valid:
                             │  +         dispatch(entry)

@@ -3896,7 +3896,7 @@ fn submit(
         // arguments and the plugin returns the typed GoalAction effect.
         let action = json!({
             "type": "plugin_action",
-            "id": "goal.command",
+            "id": "automata-goal.command",
             "context": {"args": args},
         });
         if report_action(client, action, view) {
@@ -4047,6 +4047,27 @@ fn command_context_matches(contexts: &[String], view: &ViewState) -> bool {
         .any(|context| plugin_context_matches(context, view))
 }
 
+fn canonical_plugin_action_id(id: &str) -> String {
+    for (legacy, canonical) in [
+        ("ui-panels.", "automata-ui."),
+        ("go-ui-panels.", "automata-ui."),
+        ("goal.", "automata-goal."),
+        ("todo.", "automata-todo."),
+    ] {
+        if let Some(rest) = id.strip_prefix(legacy) {
+            return format!("{canonical}{rest}");
+        }
+    }
+    id.to_owned()
+}
+
+fn has_plugin_binding(keymap: &Keymap, canonical_id: &str) -> bool {
+    keymap
+        .plugin_bindings
+        .keys()
+        .any(|key| canonical_plugin_action_id(key) == canonical_id)
+}
+
 fn match_plugin_key(
     snapshot: &Value,
     keymap: &Keymap,
@@ -4057,27 +4078,28 @@ fn match_plugin_key(
     let commands = plugin_commands(snapshot);
     // User bindings (action/command id -> key) override plugin defaults and
     // are consulted after built-in keys were already ruled out.
-    for (action_id, spec) in &keymap.plugin_bindings {
-        if let Some((_, _, _, context)) = bindings.iter().find(|(id, _, _, _)| id == action_id)
+    for (raw_action_id, spec) in &keymap.plugin_bindings {
+        let action_id = canonical_plugin_action_id(raw_action_id);
+        if let Some((_, _, _, context)) = bindings.iter().find(|(id, _, _, _)| *id == action_id)
             && plugin_context_matches(context, view)
         {
             let binding = crate::keymap::KeyBinding::from(spec.clone());
             if binding.matches(key.code, key.modifiers) {
-                return Some(PluginKeyTarget::Action(action_id.clone()));
+                return Some(PluginKeyTarget::Action(action_id));
             }
             continue;
         }
-        if let Some((_, _, contexts)) = commands.iter().find(|(id, _, _)| id == action_id)
+        if let Some((_, _, contexts)) = commands.iter().find(|(id, _, _)| *id == action_id)
             && command_context_matches(contexts, view)
         {
             let binding = crate::keymap::KeyBinding::from(spec.clone());
             if binding.matches(key.code, key.modifiers) {
-                return Some(PluginKeyTarget::Command(action_id.clone()));
+                return Some(PluginKeyTarget::Command(action_id));
             }
         }
     }
     for (id, _, keys, context) in bindings {
-        if keymap.plugin_bindings.contains_key(&id) {
+        if has_plugin_binding(keymap, &id) {
             continue;
         }
         if !plugin_context_matches(&context, view) {
@@ -4091,7 +4113,7 @@ fn match_plugin_key(
         }
     }
     for (id, keys, contexts) in commands {
-        if keymap.plugin_bindings.contains_key(&id) {
+        if has_plugin_binding(keymap, &id) {
             continue;
         }
         if !command_context_matches(&contexts, view) {
@@ -7523,8 +7545,8 @@ mod tests {
             "plugin_control": {
                 "label": "TUI controls",
                 "sidebar": [{
-                    "id": "plugin.activity", "title": "Plugin activity", "plugin": "ui-panels",
-                    "items": [{"id": "go", "label": "Go ui-panels", "state": "active"}]
+                    "id": "plugin.activity", "title": "Plugin activity", "plugin": "automata-ui",
+                    "items": [{"id": "go", "label": "automata-ui", "state": "active"}]
                 }]
             }
         });
@@ -7538,7 +7560,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(rendered.contains("Plugin activity"), "{rendered}");
-        assert!(rendered.contains("Go ui-panels"), "{rendered}");
+        assert!(rendered.contains("automata-ui"), "{rendered}");
         let header = regions
             .regions()
             .iter()
@@ -7572,7 +7594,7 @@ mod tests {
             .map(|row| buffer.row_text(row))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(!collapsed.contains("Go ui-panels"), "{collapsed}");
+        assert!(!collapsed.contains("automata-ui"), "{collapsed}");
         assert!(collapsed.contains("Plugin activity (1)"), "{collapsed}");
     }
 }

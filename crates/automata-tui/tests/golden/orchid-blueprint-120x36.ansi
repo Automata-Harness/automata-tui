@@ -31,6 +31,6 @@
                            │                                                        │
                            │ ┌────────────────────────────────────────────────────┐ │
                            │ │ ❯ Message the agent…                               │ │
-                           │ │  deepseek-flash ▾   effort low ▾          [ Send ] │ │ plugin Go UI plugin [trust unsign
+                           │ │  deepseek-flash ▾   effort low ▾          [ Send ] │ │ plugin Automata UI [trust unsigne
                            │ └────────────────────────────────────────────────────┘ │ Alt-C plugin controls
                            │  F1 help  Ctrl-P cmds  Enter send                      │               /workspace/automata

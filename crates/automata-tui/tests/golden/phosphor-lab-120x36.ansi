@@ -16,7 +16,7 @@
    · running · deepseek-fl… │ 036 │@@ -186,7 +186,8 @@ def feed(chunk):
                             │ 037 │-     if guess_kind(entry):
  ▾ Plugin activity          │ 038 │-         commit(entry)
-  Go ui-panels              │ 039 │+     if block.closed and block.valid:
+  automata-ui               │ 039 │+     if block.closed and block.valid:
   Automata.pty              │ 040 │+         dispatch(entry)
                             │ 041 │+     else:
                             │ 042 │+         assembler.queue(entry)

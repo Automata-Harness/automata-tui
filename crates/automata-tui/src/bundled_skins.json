@@ -10,7 +10,7 @@
     "Alt-C plugin controls",
     "Ctrl-P palette: plugin styles/themes"
   ],
-  "label": "Go UI plugin",
+  "label": "Automata UI",
   "panels": [
     {
       "controls": [
@@ -20,7 +20,7 @@
         }
       ],
       "id": "ui-panels",
-      "title": "Go UI plugin"
+      "title": "Automata UI"
     }
   ],
   "session_naming": {
@@ -34,7 +34,7 @@
     {
       "id": "plugin.activity",
       "items": [
-        "Go ui-panels",
+        "automata-ui",
         "Automata.pty"
       ],
       "title": "Plugin activity"

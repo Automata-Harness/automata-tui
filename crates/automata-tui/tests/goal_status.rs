@@ -20,14 +20,14 @@ fn the_goal_plugin_panel_renders_the_active_goal() {
             "sidebar": [{
                 "id": "goal",
                 "title": "Goal",
-                "plugin": "goal",
+                "plugin": "automata-goal",
                 "items": [
                     {"id": "objective", "label": "finish the migration", "state": "active"},
                     {"id": "tokens", "label": "Tokens 10/1000 (1%)", "state": ""}
                 ]
             }],
             "keybindings": [{
-                "id": "goal.command", "label": "Run /goal",
+                "id": "automata-goal.command", "label": "Run /goal",
                 "keys": ["/goal"], "context": "global"
             }]
         },

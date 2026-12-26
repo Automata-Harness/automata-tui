@@ -4581,6 +4581,7 @@ fn inline_style(kind: &automata_ui::markdown::InlineKind, theme: &Theme, base: S
     use automata_ui::markdown::InlineKind;
     match kind {
         InlineKind::Code => fg(theme, "accent"),
+        InlineKind::Math => fg(theme, "accent").italic(),
         InlineKind::Strong => base.bold(),
         InlineKind::Emphasis => base.italic(),
         InlineKind::Strikethrough => base.dim(),
@@ -5117,8 +5118,45 @@ fn show_spans_line(
     });
 }
 
+const SHOW_INDENT: &str = "  ";
+
 fn show_packet_line(flow: &mut Vec<FlowLine>, line: &str, style: Style, bg: Option<Style>) {
-    show_line(flow, format!("  {line}"), style, bg);
+    show_line(flow, format!("{SHOW_INDENT}{line}"), style, bg);
+}
+
+fn insert_show_header(
+    flow: &mut Vec<FlowLine>,
+    start: usize,
+    header: &str,
+    style: Style,
+    bg: Option<Style>,
+) {
+    flow.insert(
+        start,
+        FlowLine::styled(format!("{SHOW_INDENT}{header}"), style, bg, FlowAlign::Left),
+    );
+}
+
+fn indent_flow_lines(flow: &mut [FlowLine], start: usize, base: Style) {
+    for line in &mut flow[start..] {
+        line.text.insert_str(0, SHOW_INDENT);
+        if let Some(spans) = &mut line.spans {
+            spans.insert(0, (String::from(SHOW_INDENT), base));
+        }
+    }
+}
+
+fn show_field(
+    flow: &mut Vec<FlowLine>,
+    label: &str,
+    value: &str,
+    wrap_w: usize,
+    base: Style,
+    bg: Option<Style>,
+) {
+    if !value.is_empty() {
+        push_show_plain(flow, &format!("{label}: {value}"), wrap_w, base, bg);
+    }
 }
 
 fn push_show_plain(
@@ -5617,6 +5655,7 @@ fn push_show_block(
             "markdown" => {
                 let source = value.as_str().unwrap_or(fallback);
                 show_packet_line(flow, "show \u{00b7} markdown", header_style, surface);
+                let start = flow.len();
                 push_markdown_with_fences(
                     flow,
                     source,
@@ -5627,12 +5666,89 @@ fn push_show_block(
                     FlowAlign::Left,
                     true,
                 );
+                indent_flow_lines(flow, start, base);
             }
             "latex" => {
                 let source = value.as_str().unwrap_or(fallback);
                 show_packet_line(flow, "show \u{00b7} latex", header_style, surface);
-                push_show_plain(flow, source, wrap_w, accent, surface);
+                let rendered = automata_ui::math::render_latex(source);
+                push_show_plain(flow, &rendered, wrap_w, accent, surface);
             }
+            "image" => match automata_ui::show_media::parse_image(value) {
+                Ok(image) => {
+                    show_packet_line(flow, "show \u{00b7} image", header_style, surface);
+                    show_field(
+                        flow,
+                        "source",
+                        &format!("{} ({})", image.source.label(), image.mime),
+                        wrap_w,
+                        base,
+                        surface,
+                    );
+                    if let (Some(width), Some(height)) = (image.width, image.height) {
+                        show_field(
+                            flow,
+                            "size",
+                            &format!("{width}x{height}"),
+                            wrap_w,
+                            base,
+                            surface,
+                        );
+                    }
+                    show_field(flow, "alt", &image.alt, wrap_w, base, surface);
+                    show_field(flow, "caption", &image.caption, wrap_w, base, surface);
+                    show_packet_line(
+                        flow,
+                        "[image preview unavailable in terminal]",
+                        muted,
+                        surface,
+                    );
+                }
+                Err(error) => {
+                    show_packet_line(flow, "show \u{00b7} image", header_style, surface);
+                    push_show_plain(flow, fallback, wrap_w, base, surface);
+                    show_field(flow, "media error", &error, wrap_w, muted, surface);
+                }
+            },
+            "video" => match automata_ui::show_media::parse_video(value) {
+                Ok(video) => {
+                    show_packet_line(flow, "show \u{00b7} video", header_style, surface);
+                    show_field(
+                        flow,
+                        "source",
+                        &format!("{} ({})", video.source.label(), video.mime),
+                        wrap_w,
+                        base,
+                        surface,
+                    );
+                    if let Some(duration) = video.duration_ms {
+                        show_field(
+                            flow,
+                            "duration",
+                            &format!("{duration} ms"),
+                            wrap_w,
+                            base,
+                            surface,
+                        );
+                    }
+                    if let Some(poster) = &video.poster {
+                        show_field(flow, "poster", &poster.label(), wrap_w, base, surface);
+                    }
+                    show_field(flow, "poster alt", &video.poster_alt, wrap_w, base, surface);
+                    show_field(flow, "caption", &video.caption, wrap_w, base, surface);
+                    show_packet_line(
+                        flow,
+                        "[video playback unavailable in terminal]",
+                        muted,
+                        surface,
+                    );
+                }
+                Err(error) => {
+                    show_packet_line(flow, "show \u{00b7} video", header_style, surface);
+                    push_show_plain(flow, fallback, wrap_w, base, surface);
+                    show_field(flow, "media error", &error, wrap_w, muted, surface);
+                }
+            },
             "log" => {
                 let lines: Vec<String> =
                     if let Some(items) = value.get("lines").and_then(Value::as_array) {
@@ -5676,20 +5792,14 @@ fn push_show_block(
                 } else {
                     format!("show \u{00b7} diff {path}  +{added} -{removed}")
                 };
-                flow.insert(
-                    start,
-                    FlowLine::styled(header, header_style, surface, FlowAlign::Left),
-                );
+                insert_show_header(flow, start, &header, header_style, surface);
             }
             "table" => {
                 let start = flow.len();
                 let (columns, rows) =
                     push_show_table(flow, value, wrap_w, base, muted, accent, surface);
                 let header = format!("show \u{00b7} table  {columns} cols \u{00b7} {rows} rows");
-                flow.insert(
-                    start,
-                    FlowLine::styled(header, header_style, surface, FlowAlign::Left),
-                );
+                insert_show_header(flow, start, &header, header_style, surface);
             }
             "tree" => {
                 let start = flow.len();
@@ -5700,10 +5810,7 @@ fn push_show_block(
                 } else {
                     format!("show \u{00b7} tree {root}  {count} nodes")
                 };
-                flow.insert(
-                    start,
-                    FlowLine::styled(header, header_style, surface, FlowAlign::Left),
-                );
+                insert_show_header(flow, start, &header, header_style, surface);
             }
             "json" => {
                 let pretty =
