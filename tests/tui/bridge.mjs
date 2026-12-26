@@ -62,7 +62,7 @@ try {
     'opened frame',
   );
   assert(
-    opened.result.text.includes('Plugins') && opened.result.text.includes('automata-ui'),
+    opened.result.text.includes('Plugins') && opened.result.text.includes('automata-tui-panel'),
     'plugin pane projected',
   );
   fs.writeFileSync(path.join(artifacts, 'tui-bridge-open.txt'), opened.result.text);
