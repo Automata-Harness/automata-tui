@@ -4643,7 +4643,7 @@ fn push_markdown_cached(
     push_markdown_with_fences(flow, source, theme, wrap_w, base, bg, align, strip_markers);
     let rendered = flow[before..].to_vec();
     let mut cache = view.markdown_cache.borrow_mut();
-    if cache.len() >= 256 {
+    if cache.len() >= 4096 {
         cache.clear();
     }
     cache.insert(key, rendered);
@@ -5954,12 +5954,26 @@ fn show_cell_text(value: &Value) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct ConversationKey {
     generation: u64,
-    fingerprint: u64,
+    fingerprint: Option<u64>,
     width: usize,
     style: String,
     theme: String,
     expanded: Vec<String>,
     transparent: bool,
+    terminals_present: bool,
+}
+
+impl ConversationKey {
+    /// Layout and display settings must match before an old document can be
+    /// reused as the prefix of a new generation.
+    fn same_layout(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.style == other.style
+            && self.theme == other.theme
+            && self.expanded == other.expanded
+            && self.transparent == other.transparent
+            && self.terminals_present == other.terminals_present
+    }
 }
 
 fn hash_conversation_value<H: std::hash::Hasher>(value: Option<&Value>, state: &mut H) {
@@ -6010,6 +6024,13 @@ fn conversation_fingerprint(snapshot: &Value) -> u64 {
     hasher.finish()
 }
 
+fn conversation_block_fingerprint(block: &Value) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_conversation_value(Some(block), &mut hasher);
+    hasher.finish()
+}
+
 /// One clickable region anchored to a rendered conversation line.
 #[derive(Clone, Debug)]
 struct ActionRegion {
@@ -6021,6 +6042,22 @@ struct ActionRegion {
     id: String,
 }
 
+/// Mutable lengths of the derived conversation structures at a block
+/// boundary, used to reuse an unchanged transcript prefix in place.
+#[derive(Clone, Copy, Default)]
+struct ConversationBoundary {
+    flow: usize,
+    actions: usize,
+    sources: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BlockSpan {
+    block_index: usize,
+    fingerprint: u64,
+    start: ConversationBoundary,
+}
+
 struct ConversationDocument {
     flow: Vec<FlowLine>,
     syntax_lines: std::collections::BTreeMap<usize, Vec<(String, Style)>>,
@@ -6028,6 +6065,11 @@ struct ConversationDocument {
     actions: Vec<ActionRegion>,
     /// Markdown source text per source id carried by rendered lines.
     sources: std::rc::Rc<Vec<String>>,
+    /// Rendered transcript blocks in display order, with the boundary at which
+    /// each starts and a content fingerprint for incremental suffix rebuilds.
+    blocks: Vec<BlockSpan>,
+    /// End of the transcript section, before queued prompt bubbles.
+    transcript_end: ConversationBoundary,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6752,20 +6794,88 @@ fn conversation_document(
     area: Rect,
     style: &str,
 ) -> std::rc::Rc<ConversationDocument> {
+    let terminals_present = snapshot
+        .get("terminals")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
     let key = if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
         None
     } else {
+        let generation = view.render_generation;
         Some(ConversationKey {
-            generation: view.render_generation.unwrap_or(0),
-            fingerprint: conversation_fingerprint(snapshot),
+            generation: generation.unwrap_or(0),
+            // The interactive loop advances `render_generation` on every
+            // committed state change and leaves it alone for animation-only
+            // frames. Trust that token instead of hashing the whole transcript
+            // on every spinner tick. Public/test callers leave it unset and
+            // keep the content fingerprint for cache invalidation.
+            fingerprint: generation
+                .is_none()
+                .then(|| conversation_fingerprint(snapshot)),
             width: area.w,
             style: style.to_owned(),
             theme: theme.name.clone(),
             expanded: view.expanded_shows.iter().cloned().collect(),
             transparent: view.transparent_background,
+            terminals_present,
         })
     };
-    let build = || {
+    let transcript_blocks = snapshot.get("transcript").and_then(Value::as_array);
+    // Permission asks stay below every transcript block, including cells that
+    // arrive after the ask. Display-only ordering; the original block index is
+    // preserved for actions, selection and rewind. Fingerprints align the
+    // previous document's rendered prefix with the current display order.
+    let order: Vec<(usize, u64)> = transcript_blocks.map_or_else(Vec::new, |blocks| {
+        let mut order: Vec<usize> = (0..blocks.len()).collect();
+        order.sort_by_key(|&index| (text(&blocks[index], "type") == "permission", index));
+        order
+            .into_iter()
+            .filter_map(|index| {
+                let block = &blocks[index];
+                let kind = text(block, "type");
+                if kind == "permission"
+                    && text(block, "action") != "operator.ask"
+                    && text(block, "state") != "pending"
+                {
+                    return None;
+                }
+                Some((index, conversation_block_fingerprint(block)))
+            })
+            .collect()
+    });
+    if let Some(key) = &key {
+        let hit = CONVERSATION_CACHE.with(|cell| {
+            let slot = cell.borrow();
+            slot.as_ref().and_then(|(existing, document)| {
+                (existing == key).then(|| std::rc::Rc::clone(document))
+            })
+        });
+        if let Some(document) = hit {
+            return document;
+        }
+    }
+    // A new generation with the same layout can reuse the unchanged transcript
+    // prefix in place instead of re-wrapping every historical block. Keep the
+    // simpler full rebuild when a terminal summary leads the document.
+    let mut seeded: Option<ConversationDocument> =
+        if view.render_generation.is_some() && !terminals_present {
+            CONVERSATION_CACHE.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let reusable = slot.as_ref().is_some_and(|(existing, _)| {
+                    key.as_ref().is_some_and(|key| {
+                        existing.same_layout(key) && existing.generation != key.generation
+                    })
+                });
+                if !reusable {
+                    return None;
+                }
+                let (_, document) = slot.take()?;
+                std::rc::Rc::try_unwrap(document).ok()
+            })
+        } else {
+            None
+        };
+    let mut build = move || {
         let glyphs = spec.glyphs();
         let fg_style = fg(theme, "text");
         let muted = fg(theme, "muted");
@@ -6776,20 +6886,67 @@ fn conversation_document(
         let border = fg(theme, "border");
         let surface = solid(theme, "surface", "text");
         let raised = solid(theme, "surface-raised", "text");
-        let mut flow: Vec<FlowLine> = Vec::new();
-        let mut syntax_lines: std::collections::BTreeMap<usize, Vec<(String, Style)>> =
-            std::collections::BTreeMap::new();
-        let mut toggle_lines: std::collections::BTreeMap<usize, String> =
-            std::collections::BTreeMap::new();
-        let mut actions: Vec<ActionRegion> = Vec::new();
-        let mut sources: Vec<String> = Vec::new();
         let wrap_w = area.w.saturating_sub(4).max(16);
         let gutter = if spec.line_numbers { 5 } else { 1 };
+        let seeded_existing = seeded.is_some();
+        let mut keep_blocks = 0usize;
+        let (mut flow, mut syntax_lines, mut toggle_lines, mut actions, mut sources, mut spans) =
+            if let Some(previous) = seeded.take() {
+                let mut keep = 0usize;
+                while keep < previous.blocks.len() && keep < order.len() {
+                    let span = previous.blocks[keep];
+                    let (block_index, fingerprint) = order[keep];
+                    if span.block_index != block_index || span.fingerprint != fingerprint {
+                        break;
+                    }
+                    keep += 1;
+                }
+                let cut = if keep < previous.blocks.len() {
+                    previous.blocks[keep].start
+                } else {
+                    previous.transcript_end
+                };
+                let ConversationDocument {
+                    mut flow,
+                    mut syntax_lines,
+                    mut toggle_lines,
+                    mut actions,
+                    sources,
+                    mut blocks,
+                    ..
+                } = previous;
+                flow.truncate(cut.flow);
+                actions.truncate(cut.actions);
+                syntax_lines.retain(|line, _| *line < cut.flow);
+                toggle_lines.retain(|line, _| *line < cut.flow);
+                let mut owned_sources =
+                    std::rc::Rc::try_unwrap(sources).unwrap_or_else(|sources| (*sources).clone());
+                owned_sources.truncate(cut.sources);
+                blocks.truncate(keep);
+                keep_blocks = keep;
+                (
+                    flow,
+                    syntax_lines,
+                    toggle_lines,
+                    actions,
+                    owned_sources,
+                    blocks,
+                )
+            } else {
+                (
+                    Vec::new(),
+                    std::collections::BTreeMap::new(),
+                    std::collections::BTreeMap::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            };
         let has_terminals = snapshot
             .get("terminals")
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty());
-        if has_terminals {
+        if !seeded_existing && has_terminals {
             let terminals = terminal_list(snapshot);
             let running = terminals
                 .iter()
@@ -6855,22 +7012,19 @@ fn conversation_document(
             }
             flow.push(FlowLine::plain("", fg_style));
         }
-        if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
-            // Permission asks stay below every transcript block, including cells
-            // that arrive after the ask. Display-only ordering; the original
-            // block index is preserved for actions, selection and rewind.
-            let mut order: Vec<usize> = (0..blocks.len()).collect();
-            order.sort_by_key(|&index| (text(&blocks[index], "type") == "permission", index));
-            for block_index in order {
-                let block = &blocks[block_index];
-                let block_kind = text(block, "type");
-                if block_kind == "permission"
-                    && text(block, "action") != "operator.ask"
-                    && text(block, "state") != "pending"
-                {
+        if let Some(blocks) = transcript_blocks {
+            for (position, (block_index, fingerprint)) in order.iter().copied().enumerate() {
+                if position < keep_blocks {
                     continue;
                 }
+                let block = &blocks[block_index];
+                let block_kind = text(block, "type");
                 let block_start = flow.len();
+                let block_boundary = ConversationBoundary {
+                    flow: flow.len(),
+                    actions: actions.len(),
+                    sources: sources.len(),
+                };
                 match block_kind {
                     "user" => {
                         // User prompts always fill the conversation width. The
@@ -6981,6 +7135,11 @@ fn conversation_document(
                                     id: format!("message:{block_index}"),
                                 });
                             }
+                            spans.push(BlockSpan {
+                                block_index,
+                                fingerprint,
+                                start: block_boundary,
+                            });
                             continue;
                         }
                         let expanded = view.expanded_shows.contains(&thought_id);
@@ -7421,8 +7580,18 @@ fn conversation_document(
                         });
                     }
                 }
+                spans.push(BlockSpan {
+                    block_index,
+                    fingerprint,
+                    start: block_boundary,
+                });
             }
         }
+        let transcript_end = ConversationBoundary {
+            flow: flow.len(),
+            actions: actions.len(),
+            sources: sources.len(),
+        };
         // Queued prompts render as message bubbles: pending items use warning
         // styling with edit/cancel controls, claimed items use the sending
         // style, and a claimed item already present as a transcript message is
@@ -7536,6 +7705,8 @@ fn conversation_document(
             toggle_lines,
             actions,
             sources: std::rc::Rc::new(sources),
+            blocks: spans,
+            transcript_end,
         }
     };
     if let Some(key) = key {
@@ -7568,6 +7739,9 @@ fn render_conversation(
     regions: &mut HitMap,
     show_context: bool,
 ) {
+    // Drop the previous frame's source handle before building: an incremental
+    // document reuses its source table in place when it is the sole owner.
+    *view.conversation_sources.borrow_mut() = std::rc::Rc::new(Vec::new());
     let document = conversation_document(snapshot, theme, view, spec, area, style);
     *view.conversation_sources.borrow_mut() = std::rc::Rc::clone(&document.sources);
     let flow = &document.flow;
@@ -7645,10 +7819,16 @@ fn render_conversation(
         let row = area.y + offset;
         let line = &flow[line_index];
         source_rows.push((row, line.source_block, line.source_range));
-        for action in document
+        // Action regions are appended in line order. Locate this row once
+        // instead of scanning every historical block's regions per row.
+        let first_action = document
             .actions
+            .partition_point(|action| action.line < line_index);
+        let line_actions = &document.actions[first_action..];
+        for action in line_actions
             .iter()
-            .filter(|action| action.line == line_index && action.width == 0)
+            .take_while(|action| action.line == line_index)
+            .filter(|action| action.width == 0)
         {
             regions.push(
                 action.id.clone(),
@@ -7661,10 +7841,10 @@ fn render_conversation(
                 Rect::new(area.x + gutter, row, area.w.saturating_sub(gutter + 1), 1),
             );
         }
-        for action in document
-            .actions
+        for action in line_actions
             .iter()
-            .filter(|action| action.line == line_index && action.width > 0)
+            .take_while(|action| action.line == line_index)
+            .filter(|action| action.width > 0)
         {
             regions.push(
                 action.id.clone(),
@@ -10411,6 +10591,69 @@ mod selection_tests {
         assert!(rendered.contains("░▒▓█"), "{rendered}");
     }
     #[test]
+    fn incremental_streaming_matches_a_fresh_full_render() {
+        use super::{ViewState, render_snapshot_view_frame};
+        let mut snapshot = serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [
+                {"type": "user", "id": "u", "text": "Start"},
+                {"type": "say", "id": "say-1", "say_kind": "markdown", "title": "", "text": "first **answer**"},
+                {"type": "cell", "id": "cell-1", "n": 1, "code": "print('one')", "state": "ok", "stdout": "one\n", "result": "", "annotations": []},
+                {"type": "say", "id": "say-2", "say_kind": "markdown", "title": "", "text": "streaming"}
+            ],
+            "context": {"rounds": []}
+        });
+        let mut view = ViewState::default();
+        view.render_generation = Some(1);
+        let first = render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view)
+            .0
+            .as_text();
+        assert!(first.contains("streaming"));
+
+        // Suffix update: only the last block changes.
+        snapshot["transcript"][3]["text"] = serde_json::json!("streaming continued");
+        view.render_generation = Some(2);
+        let streamed = render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view)
+            .0
+            .as_text();
+        let fresh = render_snapshot_view_frame(
+            &snapshot,
+            100,
+            30,
+            "loom",
+            "ayu-slate",
+            &ViewState::default(),
+        )
+        .0
+        .as_text();
+        assert_eq!(
+            streamed, fresh,
+            "incremental suffix must match a cold render"
+        );
+
+        // Rewind/removal in the middle must discard the stale suffix too.
+        snapshot["transcript"].as_array_mut().unwrap().truncate(2);
+        snapshot["transcript"][1]["text"] = serde_json::json!("rewritten **answer**");
+        view.render_generation = Some(3);
+        let rewound = render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view)
+            .0
+            .as_text();
+        let fresh = render_snapshot_view_frame(
+            &snapshot,
+            100,
+            30,
+            "loom",
+            "ayu-slate",
+            &ViewState::default(),
+        )
+        .0
+        .as_text();
+        assert_eq!(rewound, fresh, "rewind must match a cold render");
+    }
+
+    #[test]
     fn markdown_blocks_are_cached_until_streamed_text_changes() {
         use super::ViewState;
         let snapshot = serde_json::json!({
@@ -11046,7 +11289,7 @@ mod session_tab_tests {
 
 #[cfg(test)]
 mod slash_system_tests {
-    use super::render_snapshot_view_frame;
+    use super::{render_snapshot_view_frame, session_day_label};
     use crate::ViewState;
 
     fn snapshot(

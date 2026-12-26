@@ -18,9 +18,9 @@ use automata_tui::tabs::Tab;
 use automata_tui::{ViewState, render_snapshot_view};
 use serde_json::{Value, json};
 
-fn snapshot() -> Value {
+fn snapshot(blocks: usize) -> Value {
     let mut transcript = vec![json!({"type": "user", "id": "u", "text": "Audit the harness"})];
-    for n in 0..160 {
+    for n in 0..blocks {
         if n % 2 == 0 {
             transcript.push(json!({
                 "type": "cell", "id": format!("cell-{n}"), "n": n,
@@ -67,7 +67,7 @@ fn snapshot() -> Value {
         "epoch": 1, "revision": 1,
         "status": "complete", "style": "ayu-slate", "theme": "ayu-slate",
         "session": {"id": "s", "title": "Bench", "branch": "main", "model": "m", "provider": "p", "agent": "implementer", "status": "complete", "effort": "medium"},
-        "sessions": [{"id": "s", "title": "Bench", "status": "complete", "cells": 80, "active": true, "updated_at": 1}],
+        "sessions": [{"id": "s", "title": "Bench", "status": "complete", "cells": blocks, "active": true, "updated_at": 1}],
         "open_sessions": [{"id": "s", "title": "Bench", "status": "complete", "cells": 80, "active": true, "updated_at": 1}],
         "workspace": {"name": "workspace", "path": "/tmp/opencode/workspace"},
         "transcript": transcript,
@@ -93,32 +93,57 @@ fn view(tab: Tab, theme: automata_ui::Theme) -> ViewState {
 }
 
 fn main() {
-    let snapshot = snapshot();
+    let sizes: Vec<usize> = std::env::args()
+        .skip(1)
+        .map(|arg| arg.parse().expect("block count"))
+        .collect();
+    let sizes = if sizes.is_empty() { vec![160] } else { sizes };
     let theme = UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
         .expect("theme")
         .clone();
-    println!("| tab | cold_ms | cache_hit_ms | invalidated_ms |");
-    println!("|---|---:|---:|---:|");
-    for tab in Tab::ALL {
-        let mut view = view(tab, theme.clone());
-        let started = Instant::now();
-        let first = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
-        let cold = started.elapsed().as_secs_f64() * 1000.0;
-        let started = Instant::now();
-        let second = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
-        let hit = started.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(first.as_text(), second.as_text(), "{tab:?} cache drift");
-        view.render_generation = Some(2);
-        let started = Instant::now();
-        let third = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
-        let miss = started.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(
-            first.as_text(),
-            third.as_text(),
-            "{tab:?} invalidation drift"
-        );
-        println!("| {tab:?} | {cold:.3} | {hit:.3} | {miss:.3} |");
+    for blocks in sizes {
+        let snapshot = snapshot(blocks);
+        println!("\n## blocks={blocks}");
+        println!("| tab | cold_ms | cache_hit_ms | invalidated_ms | streaming_ms |");
+        println!("|---|---:|---:|---:|---:|");
+        for tab in Tab::ALL {
+            let mut view = view(tab, theme.clone());
+            let started = Instant::now();
+            let first = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
+            let cold = started.elapsed().as_secs_f64() * 1000.0;
+            let started = Instant::now();
+            let second = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
+            let hit = started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(first.as_text(), second.as_text(), "{tab:?} cache drift");
+            view.render_generation = Some(2);
+            let started = Instant::now();
+            let third = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
+            let miss = started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(
+                first.as_text(),
+                third.as_text(),
+                "{tab:?} invalidation drift"
+            );
+            // A streaming chunk changes the last transcript block and bumps
+            // the generation just like the interactive loop. Everything before
+            // that block is unchanged and should stay cached.
+            let mut streamed = snapshot.clone();
+            if let Some(transcript) = streamed.get_mut("transcript").and_then(Value::as_array_mut)
+                && let Some(last) = transcript.last_mut()
+            {
+                let text = last.get("text").and_then(Value::as_str).unwrap_or("");
+                last["text"] = json!(format!("{text} more"));
+            }
+            view.render_generation = Some(3);
+            let started = Instant::now();
+            let fourth = render_snapshot_view(&streamed, 120, 40, "ayu-slate", "ayu-slate", &view);
+            let streaming = started.elapsed().as_secs_f64() * 1000.0;
+            if tab == Tab::Conversation {
+                assert_ne!(first.as_text(), fourth.as_text(), "{tab:?} streaming drift");
+            }
+            println!("| {tab:?} | {cold:.3} | {hit:.3} | {miss:.3} | {streaming:.3} |");
+        }
     }
 }

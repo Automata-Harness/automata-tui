@@ -41,6 +41,7 @@ struct DocumentKey {
 struct DocumentCache {
     repl: Option<(DocumentKey, Rc<Document>)>,
     context: Option<(DocumentKey, Rc<Document>)>,
+    terminal: Option<(DocumentKey, Rc<Document>)>,
 }
 
 thread_local! {
@@ -90,10 +91,10 @@ fn cached_document(
     };
     DOCUMENT_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        let slot = if key.kind == 1 {
-            &mut cache.repl
-        } else {
-            &mut cache.context
+        let slot = match key.kind {
+            1 => &mut cache.repl,
+            2 => &mut cache.terminal,
+            _ => &mut cache.context,
         };
         if let Some((existing, document)) = slot.as_ref()
             && existing == &key
@@ -1365,10 +1366,25 @@ fn render_terminal_repl(
         .get("terminals")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let lines: Vec<BlockLine> = terminals.get(selected).map_or_else(Vec::new, |terminal| {
-        terminal_cells_lines(snapshot, terminal, theme, view, area.w.saturating_sub(2))
+    // Rebuilding all visible terminal cells is O(terminal history); cache it by
+    // generation/layout so spinner and caret frames do not repeat that work.
+    let key = document_cache_key(
+        view,
+        2,
+        pane.w,
+        selected,
+        false,
+        view.transparent_background,
+        theme,
+    );
+    let document = cached_document(key, || {
+        let lines = terminals.get(selected).map_or_else(Vec::new, |terminal| {
+            terminal_cells_lines(snapshot, terminal, theme, view, area.w.saturating_sub(2))
+        });
+        (lines, Vec::new(), Vec::new())
     });
-    let max_scroll = draw_lines(buffer, &lines, pane, view.scroll, bg);
+    let lines = &document.lines;
+    let max_scroll = draw_lines(buffer, lines, pane, view.scroll, bg);
     let top = view.scroll.min(max_scroll);
     let indicator = format!(
         "terminal {}/{} \u{00b7} line {}/{} ",

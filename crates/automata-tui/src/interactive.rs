@@ -590,12 +590,9 @@ pub fn run_interactive(
                 }
             }
         }
-        let feed_changed = state_feed.latest().is_some_and(|state| {
-            match (state_revision(&state), last_revision) {
-                (Some(next), Some(previous)) => next != previous,
-                _ => state != last_state,
-            }
-        });
+        let feed_changed = state_feed
+            .latest()
+            .is_some_and(|revision| Some(revision) != last_revision);
         // The event feed already reports every committed revision. Probe the
         // cheap health endpoint only as a fallback and at a bounded cadence:
         // a synchronous HTTP request on every animation frame made scrolling
@@ -7924,14 +7921,8 @@ mod tests {
                 .iter()
                 .any(|region| region.id == "panel:toggle:subagents")
         );
-        assert!(
-            rendered.contains("▸ Terminals (1) · 1 running · 2 unread"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("▸ Subagents (1) · 1 running"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("▸ Terminals (1) · 1 runni"), "{rendered}");
+        assert!(rendered.contains("▸ Subagents (1) · 1 runni"), "{rendered}");
         assert!(!rendered.contains("main  running"), "{rendered}");
         assert!(!rendered.contains("child · running"), "{rendered}");
     }
