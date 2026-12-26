@@ -353,6 +353,10 @@ pub struct ViewState {
     pub draft: String,
     /// Cursor position in draft characters.
     pub cursor: usize,
+    /// Selected row of the composer slash-command menu.
+    pub slash_selected: usize,
+    /// Whether the slash menu was dismissed for the current draft.
+    pub slash_dismissed: bool,
     /// Palette fuzzy-filter query.
     pub palette_query: String,
     /// Selected palette item index.
@@ -564,6 +568,8 @@ impl Default for ViewState {
             panel_selected: 0,
             draft: String::new(),
             cursor: 0,
+            slash_selected: 0,
+            slash_dismissed: false,
             palette_query: String::new(),
             palette_selected: 0,
             sidebar_visible: true,
@@ -574,7 +580,7 @@ impl Default for ViewState {
             conversation_metrics: std::cell::Cell::new(ConversationMetrics::default()),
             selection: None,
             copy_on_select: true,
-            queue_next_round: false,
+            queue_next_round: true,
             pending_send_now: None,
             notice: None,
             rewind_selected: 0,
@@ -4249,6 +4255,7 @@ pub(crate) struct FlowLine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum FlowAlign {
     Left,
+    #[allow(dead_code)]
     Right(usize),
 }
 
@@ -6814,18 +6821,17 @@ fn conversation_document(
                 let block_start = flow.len();
                 match block_kind {
                     "user" => {
-                        let left_block = spec.bubble == BubbleStyle::Left;
-                        let bubble_w = if left_block {
-                            area.w
+                        // User prompts always fill the conversation width. The
+                        // skin's legacy bubble field is accepted for config
+                        // compatibility but no longer narrows or right-aligns
+                        // the prompt.
+                        let bubble_w = area.w;
+                        let align = FlowAlign::Left;
+                        let bubble_bg = if spec.bubble == BubbleStyle::Left {
+                            surface
                         } else {
-                            (area.w * 3 / 4).max(30).min(82).min(area.w)
+                            raised
                         };
-                        let align = if left_block {
-                            FlowAlign::Left
-                        } else {
-                            FlowAlign::Right(bubble_w)
-                        };
-                        let bubble_bg = if left_block { surface } else { raised };
                         let label = if spec.tabs == TabStyle::Numbered {
                             "YOU  prompt"
                         } else {
@@ -6849,6 +6855,48 @@ fn conversation_document(
                             false,
                             &mut sources,
                         );
+                        flow.push(FlowLine::plain("", fg_style));
+                    }
+                    "system" => {
+                        let system_id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| format!("system-{block_index}"), str::to_owned);
+                        let expanded = view.expanded_shows.contains(&system_id);
+                        let kind = text(block, "system_kind");
+                        let title = text(block, "title");
+                        let heading = if title.is_empty() {
+                            if kind.is_empty() {
+                                String::from("System")
+                            } else {
+                                format!("System · {kind}")
+                            }
+                        } else if kind.is_empty() {
+                            format!("System · {title}")
+                        } else {
+                            format!("System · {kind} · {title}")
+                        };
+                        let body = text(block, "text");
+                        let summary = text(block, "summary");
+                        let summary = if summary.is_empty() {
+                            body.lines().next().unwrap_or("").to_owned()
+                        } else {
+                            summary.to_owned()
+                        };
+                        let marker = if expanded { "▾" } else { "▸" };
+                        let index = flow.len();
+                        toggle_lines.insert(index, format!("show:toggle:{system_id}"));
+                        flow.push(FlowLine::plain(
+                            format!("{marker} {heading}  {summary}"),
+                            muted,
+                        ));
+                        if expanded {
+                            for line in body.lines().skip(1) {
+                                for wrapped in wrap(line, wrap_w.saturating_sub(2)) {
+                                    flow.push(FlowLine::plain(format!("  {wrapped}"), muted));
+                                }
+                            }
+                        }
                         flow.push(FlowLine::plain("", fg_style));
                     }
                     "thought" => {
@@ -7308,7 +7356,10 @@ fn conversation_document(
                         flow.push(FlowLine::plain("", fg_style));
                     }
                 }
-                if matches!(block_kind, "user" | "say" | "closing" | "thought") {
+                if matches!(
+                    block_kind,
+                    "user" | "say" | "closing" | "thought" | "system"
+                ) {
                     for line in block_start..flow.len() {
                         actions.push(ActionRegion {
                             line,
@@ -7337,21 +7388,9 @@ fn conversation_document(
                 .iter()
                 .filter_map(automata_ui::projection::QueueItemProjection::from_json)
                 .collect();
-            let left_block = spec.bubble == BubbleStyle::Left;
-            let bubble_w = if left_block {
-                area.w
-            } else {
-                (area.w * 3 / 4).max(30).min(82).min(area.w)
-            };
-            let align = if left_block {
-                FlowAlign::Left
-            } else {
-                FlowAlign::Right(bubble_w)
-            };
-            let line_base = match align {
-                FlowAlign::Right(width) => area.w.saturating_sub(width).saturating_add(2),
-                FlowAlign::Left => gutter,
-            };
+            let bubble_w = area.w;
+            let align = FlowAlign::Left;
+            let line_base: usize = gutter;
             let mut rendered_any = false;
             for (index, item) in items.iter().enumerate() {
                 let already_sent = item.claimed
@@ -7956,6 +7995,92 @@ fn render_composer(
         regions.push(id, Rect::new(x, chips_y, chip_w, 1));
         x += chip_w + 1;
     }
+    render_slash_menu(buffer, snapshot, theme, view, rect, regions);
+}
+
+fn render_slash_menu(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    composer: Rect,
+    regions: &mut HitMap,
+) {
+    if view.modal.is_some()
+        || view.picker.is_some()
+        || view.theme_editor.is_some()
+        || view.slash_dismissed
+    {
+        return;
+    }
+    let Some(query) = automata_ui::slash::menu_query(&view.draft) else {
+        return;
+    };
+    let entries =
+        automata_ui::slash::menu_entries(snapshot, automata_ui::slash::SlashSurface::Tui, query);
+    if entries.is_empty() || composer.w < 24 || composer.y == 0 {
+        return;
+    }
+    let visible = entries.len().min(8);
+    let selected = view.slash_selected.min(entries.len().saturating_sub(1));
+    let first = if selected >= visible {
+        selected + 1 - visible
+    } else {
+        0
+    };
+    let height = visible + 2;
+    let y = composer.y.saturating_sub(height);
+    let width = composer
+        .w
+        .max(24)
+        .min(buffer.width().saturating_sub(composer.x));
+    let surface = solid(theme, "surface-raised", "text");
+    let border = fg(theme, "border");
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent");
+    for row in y..(y + height).min(composer.y) {
+        fill(buffer, Rect::new(composer.x, row, width, 1), surface);
+    }
+    write(buffer, composer.x, y, " Commands ", width, accent.bold());
+    write(
+        buffer,
+        composer.x,
+        y + height.saturating_sub(1),
+        " ↑↓ select  Tab complete  Enter run  Esc close ",
+        width,
+        muted,
+    );
+    for (offset, entry) in entries.iter().enumerate().skip(first).take(visible) {
+        let row = y + 1 + (offset - first);
+        if row + 1 >= y + height {
+            break;
+        }
+        let is_selected = offset == selected;
+        let style = if is_selected {
+            solid(theme, "selection", "text").bold()
+        } else {
+            fg(theme, "text")
+        };
+        let mut line = format!(" {}  {}", entry.name, entry.description);
+        if let Some(arguments) = &entry.arguments {
+            line.push(' ');
+            line.push_str(arguments);
+        }
+        let label = format!(" {line}");
+        if is_selected {
+            fill(
+                buffer,
+                Rect::new(composer.x, row, width, 1),
+                solid(theme, "selection", "text"),
+            );
+        }
+        write_ellipsis(buffer, composer.x, row, &label, width, style);
+        regions.push(
+            format!("slash:pick:{offset}"),
+            Rect::new(composer.x, row, width, 1),
+        );
+    }
+    let _ = border;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9114,6 +9239,7 @@ fn draw_modal(
                 let kind = text(block, "type");
                 let label = match kind {
                     "user" => "You",
+                    "system" => "System",
                     "say" => "Assistant",
                     "closing" => "Closing summary",
                     "thought" => "Thinking summary",
@@ -10857,5 +10983,114 @@ mod session_tab_tests {
         assert!(labels[1].contains("unsigned"), "{labels:?}");
         assert!(labels[1].contains("runs UNSANDBOXED"), "{labels:?}");
         assert!(plugin_footer_label(&snapshot, "signed").contains("signed:acme"));
+    }
+}
+
+#[cfg(test)]
+mod slash_system_tests {
+    use super::render_snapshot_view_frame;
+    use crate::ViewState;
+
+    fn snapshot(
+        transcript: serde_json::Value,
+        plugin_commands: serde_json::Value,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "plugin_commands": plugin_commands,
+            "transcript": transcript,
+            "context": {"rounds": []},
+            "workspace": {"name": "w", "path": "/tmp"}
+        })
+    }
+
+    #[test]
+    fn slash_menu_lists_builtin_and_plugin_commands() {
+        let snapshot = snapshot(
+            serde_json::json!([]),
+            serde_json::json!([{
+                "id": "automata-ui.status",
+                "title": "Show status",
+                "description": "Notify status",
+                "contexts": ["global", "slash"],
+                "slash": "/status"
+            }]),
+        );
+        let mut view = ViewState::default();
+        view.draft = String::from("/go");
+        view.cursor = 3;
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text: String = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Commands"), "{text}");
+        assert!(text.contains("/goal"), "{text}");
+        view.draft = String::from("/sta");
+        view.cursor = 4;
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text: String = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("/status"), "{text}");
+    }
+
+    #[test]
+    fn system_blocks_render_collapsed_and_expand() {
+        let snapshot = snapshot(
+            serde_json::json!([{
+                "type": "system",
+                "id": "system-1",
+                "system_kind": "wake",
+                "title": "Harness wake",
+                "summary": "1 job finished",
+                "text": "The harness woke this turn: 1 job finished\nsecret detail line",
+                "collapsed": true
+            }]),
+            serde_json::json!([]),
+        );
+        let view = ViewState::default();
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let text: String = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("▸ System · wake · Harness wake  1 job finished"),
+            "{text}"
+        );
+        assert!(!text.contains("secret detail line"), "{text}");
+        let mut expanded = ViewState::default();
+        expanded.expanded_shows.insert(String::from("system-1"));
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &expanded);
+        let text: String = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("secret detail line"), "{text}");
+    }
+
+    #[test]
+    fn user_prompt_box_starts_at_the_left_gutter() {
+        let snapshot = snapshot(
+            serde_json::json!([{"type": "user", "id": "u1", "text": "Test"}]),
+            serde_json::json!([]),
+        );
+        let view = ViewState::default();
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let row = (0..buffer.height())
+            .find(|row| buffer.row_text(*row).contains("Test"))
+            .expect("user row");
+        let col = buffer.row_text(row).find("Test").expect("text col");
+        assert!(col < 45, "user prompt must not be right aligned: col {col}");
     }
 }

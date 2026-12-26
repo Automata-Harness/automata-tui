@@ -277,6 +277,7 @@ pub fn run_interactive(
                     } else {
                         match view.modal.as_deref() {
                             None => {
+                                let was_empty = view.draft.is_empty();
                                 let clean = crate::clipboard::sanitize_pasted(&text);
                                 if let Some(mention) = crate::clipboard::file_mention(&clean) {
                                     insert_text(&mut view.draft, &mut view.cursor, &mention);
@@ -285,6 +286,10 @@ pub fn run_interactive(
                                 } else {
                                     insert_text(&mut view.draft, &mut view.cursor, &clean);
                                 }
+                                if was_empty {
+                                    view.slash_dismissed = false;
+                                }
+                                view.slash_selected = 0;
                             }
                             Some("search") => view.search_query.push_str(&text),
                             Some("rename") => view.rename_draft.push_str(&text),
@@ -895,6 +900,22 @@ fn handle_key(
         handle_modal_key(client, key, snapshot, style, theme, keymap, view, catalogs);
         return;
     }
+    if let Some(query) = slash_menu_active(view)
+        && handle_slash_key(
+            client,
+            key,
+            snapshot,
+            style,
+            theme,
+            view,
+            history,
+            history_index,
+            catalogs,
+            &query,
+        )
+    {
+        return;
+    }
     if let Some(tab) = tab_shortcut(keymap, key, view) {
         view.switch_tab(tab);
         return;
@@ -1197,6 +1218,18 @@ fn handle_key(
         }
         if matches!(
             action,
+            SemanticAction::DeleteCharBack
+                | SemanticAction::DeleteCharForward
+                | SemanticAction::DeleteWordBack
+                | SemanticAction::DeleteWordForward
+        ) {
+            view.slash_selected = 0;
+            if view.draft.is_empty() {
+                view.slash_dismissed = false;
+            }
+        }
+        if matches!(
+            action,
             SemanticAction::MoveCharLeft
                 | SemanticAction::MoveCharRight
                 | SemanticAction::MoveWordLeft
@@ -1246,6 +1279,8 @@ fn handle_key(
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             view.draft.clear();
             view.cursor = 0;
+            view.slash_selected = 0;
+            view.slash_dismissed = false;
             *history_index = None;
         }
         KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1261,7 +1296,12 @@ fn handle_key(
                 && !key.modifiers.contains(KeyModifiers::ALT) =>
         {
             if !ch.is_control() {
+                let was_empty = view.draft.is_empty();
                 insert_text(&mut view.draft, &mut view.cursor, &ch.to_string());
+                if was_empty {
+                    view.slash_dismissed = false;
+                }
+                view.slash_selected = 0;
                 *history_index = None;
             }
         }
@@ -3960,6 +4000,164 @@ fn composer_click_position(
     Some((view.draft.clone(), cursor))
 }
 
+fn slash_menu_active(view: &ViewState) -> Option<String> {
+    if view.modal.is_some()
+        || view.picker.is_some()
+        || view.theme_editor.is_some()
+        || view.slash_dismissed
+        || view.tab != Tab::Conversation
+    {
+        return None;
+    }
+    automata_ui::slash::menu_query(&view.draft).map(str::to_owned)
+}
+
+fn accept_slash_submission(
+    view: &mut ViewState,
+    history: &mut Vec<String>,
+    history_index: &mut Option<usize>,
+    trimmed: String,
+) {
+    history.push(trimmed);
+    *history_index = None;
+    view.draft.clear();
+    view.cursor = 0;
+    view.scroll = 0;
+    view.search = None;
+    view.slash_selected = 0;
+    view.slash_dismissed = false;
+}
+
+fn run_slash_command(
+    client: &BackendClient,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+    token: &str,
+    args: &str,
+) -> bool {
+    if let Some(command) =
+        automata_ui::slash::find_builtin(automata_ui::slash::SlashSurface::Tui, token)
+    {
+        match command.action {
+            "harness_pause" => {
+                if report_action(client, json!({"type": "harness_pause"}), view) {
+                    view.notice = Some(String::from("Harness paused; resume with /resume"));
+                    return true;
+                }
+                return false;
+            }
+            "harness_resume" => {
+                if report_action(client, json!({"type": "harness_resume"}), view) {
+                    view.notice = Some(String::from("Harness resumed"));
+                    return true;
+                }
+                return false;
+            }
+            "goal" => {
+                let args = args.trim().to_owned();
+                let action = json!({
+                    "type": "plugin_action",
+                    "id": "automata-goal.command",
+                    "context": {"args": args},
+                });
+                return report_action(client, action, view);
+            }
+            "queue_toggle_mode" => {
+                toggle_queue_mode(view);
+                return true;
+            }
+            action => {
+                execute_palette(client, action, snapshot, style, theme, view, catalogs);
+                return true;
+            }
+        }
+    }
+    if let Some((command_id, _description)) = automata_ui::slash::find_plugin(snapshot, token) {
+        return invoke_plugin_command_args(
+            client,
+            &command_id,
+            args,
+            snapshot,
+            style,
+            theme,
+            view,
+            catalogs,
+        );
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_slash_key(
+    client: &BackendClient,
+    key: KeyEvent,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    history: &mut Vec<String>,
+    history_index: &mut Option<usize>,
+    catalogs: &mut UiCatalogs,
+    query: &str,
+) -> bool {
+    let entries =
+        automata_ui::slash::menu_entries(snapshot, automata_ui::slash::SlashSurface::Tui, query);
+    match key.code {
+        KeyCode::Esc => {
+            view.slash_dismissed = true;
+            true
+        }
+        KeyCode::Up => {
+            if !entries.is_empty() {
+                let last = entries.len().saturating_sub(1);
+                view.slash_selected = view.slash_selected.saturating_sub(1).min(last);
+            }
+            true
+        }
+        KeyCode::Down => {
+            if !entries.is_empty() {
+                view.slash_selected = (view.slash_selected + 1).min(entries.len() - 1);
+            }
+            true
+        }
+        KeyCode::Tab => {
+            if let Some(entry) =
+                entries.get(view.slash_selected.min(entries.len().saturating_sub(1)))
+            {
+                view.draft = format!("{} ", entry.name);
+                view.cursor = view.draft.chars().count();
+                view.slash_selected = 0;
+                view.slash_dismissed = true;
+            }
+            true
+        }
+        KeyCode::Enter => {
+            let Some(entry) = entries
+                .get(view.slash_selected.min(entries.len().saturating_sub(1)))
+                .cloned()
+            else {
+                return false;
+            };
+            if entry.arguments.is_some() {
+                view.draft = format!("{} ", entry.name);
+                view.cursor = view.draft.chars().count();
+                view.slash_selected = 0;
+                view.slash_dismissed = true;
+                return true;
+            }
+            let trimmed = entry.name.clone();
+            if run_slash_command(client, snapshot, style, theme, view, catalogs, &trimmed, "") {
+                accept_slash_submission(view, history, history_index, trimmed);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn submit(
     client: &BackendClient,
@@ -3975,81 +4173,10 @@ fn submit(
     if trimmed.is_empty() || fault::active("swallow-submit") {
         return;
     }
-    if trimmed == "/pause" || trimmed == "/resume" {
-        let paused = trimmed == "/pause";
-        let action = if paused {
-            json!({"type": "harness_pause"})
-        } else {
-            json!({"type": "harness_resume"})
-        };
-        if report_action(client, action, view) {
-            history.push(trimmed);
-            *history_index = None;
-            view.draft.clear();
-            view.cursor = 0;
-            view.scroll = 0;
-            view.search = None;
-            view.notice = Some(String::from(if paused {
-                "Harness paused; resume with /resume"
-            } else {
-                "Harness resumed"
-            }));
-        }
-        return;
-    }
-    if trimmed == "/goal" || trimmed.starts_with("/goal ") {
-        let args = trimmed
-            .strip_prefix("/goal")
-            .unwrap_or("")
-            .trim()
-            .to_owned();
-        // The goal command is owned by the Go goal plugin: the TUI sends the
-        // arguments and the plugin returns the typed GoalAction effect.
-        let action = json!({
-            "type": "plugin_action",
-            "id": "automata-goal.command",
-            "context": {"args": args},
-        });
-        if report_action(client, action, view) {
-            history.push(trimmed);
-            *history_index = None;
-            view.draft.clear();
-            view.cursor = 0;
-            view.scroll = 0;
-            view.search = None;
-        }
-        return;
-    }
-    // Plugin slash commands run after built-in commands and keep their own
-    // declared slash spelling; only commands declaring slash context apply.
-    if let Some(command_id) = snapshot
-        .get("plugin_commands")
-        .and_then(Value::as_array)
-        .and_then(|commands| {
-            commands.iter().find_map(|command| {
-                let slash = command.get("slash").and_then(Value::as_str);
-                let slash_ok = command
-                    .get("contexts")
-                    .and_then(Value::as_array)
-                    .is_some_and(|contexts| {
-                        contexts
-                            .iter()
-                            .any(|context| context.as_str() == Some("slash"))
-                    });
-                (slash == Some(trimmed.as_str()) && slash_ok)
-                    .then(|| command.get("id").and_then(Value::as_str).map(str::to_owned))
-                    .flatten()
-            })
-        })
+    if let Some((token, args)) = automata_ui::slash::split_input(&trimmed)
+        && run_slash_command(client, snapshot, style, theme, view, catalogs, token, args)
     {
-        if invoke_plugin_command(client, &command_id, snapshot, style, theme, view, catalogs) {
-            history.push(trimmed);
-            *history_index = None;
-            view.draft.clear();
-            view.cursor = 0;
-            view.scroll = 0;
-            view.search = None;
-        }
+        accept_slash_submission(view, history, history_index, trimmed);
         return;
     }
     // Send the mention id unchanged; the daemon resolves it from the
@@ -4059,6 +4186,8 @@ fn submit(
         *history_index = None;
         view.draft.clear();
         view.cursor = 0;
+        view.slash_selected = 0;
+        view.slash_dismissed = false;
         view.jump_to_current();
         view.search = None;
         view.search_selected = 0;
@@ -4249,7 +4378,7 @@ fn invoke_plugin_action(
     view: &mut ViewState,
     catalogs: &mut UiCatalogs,
 ) {
-    let context = plugin_action_context(view, style, theme);
+    let context = plugin_action_context(view, style, theme, "");
     let action = json!({"type": "plugin_action", "id": action_id, "context": context});
     let _ = invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs);
 }
@@ -4263,17 +4392,37 @@ fn invoke_plugin_command(
     view: &mut ViewState,
     catalogs: &mut UiCatalogs,
 ) -> bool {
-    let context = plugin_action_context(view, style, theme);
+    invoke_plugin_command_args(
+        client, command_id, "", snapshot, style, theme, view, catalogs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_plugin_command_args(
+    client: &BackendClient,
+    command_id: &str,
+    args: &str,
+    snapshot: &Value,
+    style: &mut String,
+    theme: &mut String,
+    view: &mut ViewState,
+    catalogs: &mut UiCatalogs,
+) -> bool {
+    let context = plugin_action_context(view, style, theme, args);
     let action = json!({"type": "plugin_command", "id": command_id, "context": context});
     invoke_plugin_effect_action(client, action, snapshot, style, theme, view, catalogs)
 }
 
-fn plugin_action_context(view: &ViewState, style: &str, theme: &str) -> Value {
-    json!({
+fn plugin_action_context(view: &ViewState, style: &str, theme: &str, args: &str) -> Value {
+    let mut context = json!({
         "tab": view.tab.label().to_lowercase(),
         "style": style,
         "theme": theme,
-    })
+    });
+    if !args.is_empty() {
+        context["args"] = json!(args);
+    }
+    context
 }
 
 fn invoke_plugin_effect_action(
@@ -7210,7 +7359,18 @@ mod tests {
     #[test]
     fn queue_delivery_mode_toggles_and_is_forwarded_on_submit() {
         let mut view = ViewState::default();
+        assert!(
+            view.queue_next_round,
+            "steer at the next model round is the default"
+        );
+        let action = super::submit_action("hello", view.queue_next_round);
+        assert_eq!(action["type"], "submit");
+        assert_eq!(action["mode"], "next_round");
+        super::toggle_queue_mode(&mut view);
         assert!(!view.queue_next_round);
+        assert!(view.notice.as_deref().unwrap_or("").contains("next turn"));
+        let action = super::submit_action("hello", view.queue_next_round);
+        assert_eq!(action["mode"], "queue");
         super::toggle_queue_mode(&mut view);
         assert!(view.queue_next_round);
         assert!(
@@ -7220,12 +7380,7 @@ mod tests {
                 .contains("next model round")
         );
         let action = super::submit_action("hello", view.queue_next_round);
-        assert_eq!(action["type"], "submit");
         assert_eq!(action["mode"], "next_round");
-        super::toggle_queue_mode(&mut view);
-        assert!(!view.queue_next_round);
-        let action = super::submit_action("hello", view.queue_next_round);
-        assert_eq!(action["mode"], "queue");
     }
 
     #[test]
