@@ -13,7 +13,7 @@ scope or public launch.
 
 | # | Milestone | State | Items | Notes |
 |---|-----------|-------|-------|-------|
-| - | *(none approved)* | - | - | index seeded; awaiting operator input |
+| M1 | Runtime state hygiene: ignore the vault lock and knowledge index, gate tracked runtime state | built | 4 (M1.1=t1, M1.2=t5, M1.4=t4 done; t2 cancelled and re-issued as t5; M1.3 record closed) | items in [M1-runtime-state-hygiene.md](M1-runtime-state-hygiene.md); upstream harness gap recorded, not owned here |
 
 ## How an item is written
 
@@ -26,6 +26,8 @@ The plan agent composes the decomposition; it never moves an item between states
 1. Which ROADMAP theme becomes the first milestone in this repo.
 2. Whether `crates/automata-tui-mcp` is registered as its own project (child of
    `automata-tui`) or stays covered by the root project.
-3. Runtime lock at `.automata/vault/.automata-vault.lock` is unignored; add
-   `/.automata/vault/.automata-vault.lock` to `.gitignore` (see
-   `vault/internal/harness-observations.md`).
+
+Resolved: the runtime lock at `.automata/vault/.automata-vault.lock` is ignored
+by the tracked root `.gitignore` (line 12, M1.1), together with
+`/.automata/knowledge/` (line 13, M1.4); see
+`vault/internal/harness-observations.md` and `M1-runtime-state-hygiene.md`.

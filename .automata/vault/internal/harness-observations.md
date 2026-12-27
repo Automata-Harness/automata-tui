@@ -94,3 +94,23 @@ A check object accepts only `description`, `command`, `expect_exit`,
 `timeout_s` must be > 0 and <= 20 seconds. The store is
 `.automata/sessions/<session>/todo.json`, so it does not outlive the session
 and is not the `accept_plan`/`schedule_plan` surface the build loop claims.
+
+## Plan-agent pass: M1 record closed; commit-msg hook not executable
+
+- The M1 items survive in `.automata/sessions/sess_01masgb6fyacfax70000000009/todo.json`.
+  Session todo stores outlive the session directory listing and are the only
+  copy of item text when the per-milestone markdown file was never written.
+  `.automata/todo/M1-runtime-state-hygiene.md` was written from it with the
+  M1.1/M1.2/M1.4 descriptions verbatim and their recorded check results, and
+  the `INDEX.md` row was corrected: it had read `built` while `M1.3` (the record
+  item that was supposed to create the file) was still `active`.
+- Blocker seen while committing the record: `.git/hooks/commit-msg` exists (the
+  shim written by `scripts/install-hooks.sh`) but is **not executable**, so
+  every commit fails with `fatal: cannot exec '.git/hooks/commit-msg':
+  Permission denied`. `automata.git.commit` runs hooks and exposes no
+  `--no-verify`, so the two todo files are written and staged but uncommitted.
+  Host fix: `chmod +x .git/hooks/commit-msg` (or re-run
+  `sh scripts/install-hooks.sh`, which does it) and check that
+  `scripts/check-commit-msg` is executable too.
+- `ai.proc.run` for that `chmod` did not return: the cell hit its deadline while
+  the call was still pending, so the plan agent cannot repair the mode itself.
