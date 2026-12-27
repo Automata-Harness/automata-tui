@@ -166,11 +166,11 @@ pub fn sixel_rgba(width: u32, height: u32, rgba: &[u8]) -> String {
     let mut out = String::from("\x1bPq");
     out.push_str("\"1;1;");
     out.push_str(&width.to_string());
-    out.push_str(";");
+    out.push(';');
     out.push_str(&height.to_string());
     // 16 gray levels from black to white.
     for level in 0..16u32 {
-        let value = (level * 17) as u32;
+        let value = level * 17;
         out.push_str(&format!("#{level};2;{value};{value};{value}"));
     }
     let pixels = |x: u32, y: u32| -> u32 {

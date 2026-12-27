@@ -95,6 +95,10 @@ fn draw_context_meter(
     }
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "the compact form is a display estimate, not a persisted count"
+)]
 fn compact_tokens(count: u64) -> String {
     if count >= 1_000_000 {
         format!("{:.1}M", count as f64 / 1_000_000.0)
@@ -131,10 +135,7 @@ pub fn budget_summary(snapshot: &Value) -> String {
         .get("money")
         .and_then(|money| money.get("micros"))
         .and_then(Value::as_u64)
-        .map_or_else(
-            || String::from("cost unknown"),
-            |micros| format_money_micros(micros),
-        );
+        .map_or_else(|| String::from("cost unknown"), format_money_micros);
     format!(
         "in {} out {} \u{00b7} {} weighted \u{00b7} {money}",
         compact_tokens(input),
@@ -10548,7 +10549,7 @@ fn draw_modal(
                         };
                         lines.push(format!("{marker} {glyph}{label}"));
                     }
-                    lines.push(String::from("─".repeat(60)));
+                    lines.push("─".repeat(60));
                     lines.push(format!("{}/{} selected", selected + 1, items.len()));
                     if let Some(detail) = items[selected].get("detail") {
                         let title = text(detail, "title");

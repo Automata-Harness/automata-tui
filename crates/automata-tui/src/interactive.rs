@@ -2219,7 +2219,7 @@ fn handle_modal_key(
                                     .unwrap_or("")
                                     .to_owned();
                                 view.attachment_preview_image =
-                                    mime.starts_with("image/").then(|| (mime, bytes));
+                                    mime.starts_with("image/").then_some((mime, bytes));
                                 view.attachment_metadata.insert(id.clone(), meta);
                                 view.modal = Some(String::from("attachment_preview"));
                             }
