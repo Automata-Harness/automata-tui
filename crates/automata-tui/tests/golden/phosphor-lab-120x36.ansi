@@ -15,7 +15,7 @@
    · complete · deepseek-f… │ 091 │diff patch.diff  +4 −2
    · running · deepseek-fl… │ 092 │@@ -186,7 +186,8 @@ def feed(chunk):
                             │ 093 │-     if guess_kind(entry):
- ▾ Plugins                  │ 094 │-         commit(entry)
+ ▾ Plugins (1)              │ 094 │-         commit(entry)
   automata-tui-panel        │ 095 │+     if block.closed and block.valid:
                             │ 096 │+         dispatch(entry)
  ▾ REPL-Tools               │ 097 │+     else:

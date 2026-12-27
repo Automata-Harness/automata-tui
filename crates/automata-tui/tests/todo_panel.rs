@@ -43,6 +43,14 @@ fn snapshot() -> Value {
                             {"label": "Depends on", "items": ["t1 (active)"]}
                         ]
                     }
+                },
+                {
+                    "id": "t3", "label": "t3 Complete", "state": "complete",
+                    "detail": {
+                        "title": "t3 · Complete",
+                        "subtitle": "implement · complete",
+                        "sections": [{"label": "Description", "text": "Done work."}]
+                    }
                 }
             ]
         }]
@@ -55,10 +63,11 @@ fn todo_sidebar_rows_and_panel_inspector_render() {
     let snapshot = snapshot();
     let frame = render_snapshot_with_modal(&snapshot, 120, 36, "ayu-slate", None);
     let body = row_text(&frame);
-    assert!(body.contains("Todos"), "{body}");
+    assert!(body.contains("Todos (3)"), "{body}");
     assert!(body.contains("t1 Write the store"), "{body}");
     assert!(body.contains("t2 Panel"), "{body}");
     assert!(body.contains('●'), "active glyph missing:\n{body}");
+    assert!(body.contains('✓'), "complete glyph missing:\n{body}");
 
     let opened = render_snapshot_with_modal(&snapshot, 120, 36, "ayu-slate", Some("panel:todo"));
     let modal = row_text(&opened);

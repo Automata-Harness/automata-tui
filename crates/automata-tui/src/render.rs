@@ -3313,11 +3313,12 @@ fn plugin_display_name(snapshot: &Value) -> Option<String> {
 
 fn sidebar_state_glyph(state: &str) -> &'static str {
     match state {
-        "active" => "●",
-        "done" => "✓",
-        "open" => "○",
+        "active" | "running" => "●",
+        "complete" | "done" | "ok" | "success" => "✓",
+        "open" | "pending" => "○",
         "blocked" => "⊘",
-        "cancelled" => "×",
+        "cancelled" | "canceled" => "×",
+        "paused" => "◌",
         _ => "·",
     }
 }
@@ -3759,7 +3760,11 @@ fn render_sidebar(
         .and_then(|control| control.get("sidebar"))
         .and_then(Value::as_array)
     {
-        for panel in panels {
+        // Session-provided panels (the todolist, for example) come before the
+        // static plugin activity panel, which is informational only.
+        let mut ordered: Vec<&Value> = panels.iter().collect();
+        ordered.sort_by_key(|panel| text(panel, "id") == "plugin.activity");
+        for panel in ordered {
             if y + 2 >= bottom_reserved {
                 break;
             }
@@ -3778,10 +3783,10 @@ fn render_sidebar(
                 .and_then(Value::as_array)
                 .map_or(&[][..], Vec::as_slice);
             let marker = if collapsed { "▸" } else { "▾" };
-            let header = if collapsed && !items.is_empty() {
-                format!("{marker} {title} ({})", items.len())
-            } else {
+            let header = if items.is_empty() {
                 format!("{marker} {title}")
+            } else {
+                format!("{marker} {title} ({})", items.len())
             };
             write(
                 buffer,
@@ -3794,7 +3799,8 @@ fn render_sidebar(
             regions.push(format!("panel:toggle:{id}"), Rect::new(x, y, inner_w, 1));
             y += 1;
             if !collapsed {
-                for item in items.iter().take(6) {
+                let mut shown = 0usize;
+                for item in items {
                     if y >= bottom_reserved {
                         break;
                     }
@@ -3809,10 +3815,12 @@ fn render_sidebar(
                         continue;
                     }
                     let style = match state {
-                        "active" => fg(theme, "warning").bold(),
-                        "done" => fg(theme, "success"),
+                        "active" | "running" => fg(theme, "warning").bold(),
+                        "complete" | "done" | "ok" | "success" => fg(theme, "success"),
                         "blocked" => fg(theme, "danger").bold(),
-                        "paused" | "pending" => fg(theme, "muted").italic(),
+                        "cancelled" | "canceled" | "paused" | "pending" => {
+                            fg(theme, "muted").italic()
+                        }
                         _ => fg(theme, "text"),
                     };
                     let line = if state.is_empty() {
@@ -3829,13 +3837,14 @@ fn render_sidebar(
                         style,
                     );
                     y += 1;
+                    shown += 1;
                 }
-                if items.len() > 6 {
+                if shown < items.len() && y < bottom_reserved {
                     write(
                         buffer,
                         x + 1,
                         y,
-                        &format!("… {} more", items.len() - 6),
+                        &format!("… {} more", items.len() - shown),
                         inner_w.saturating_sub(1),
                         faint,
                     );
@@ -3889,7 +3898,8 @@ fn render_sidebar(
                     );
                     y += 1;
                 } else {
-                    for item in items.iter().take(6) {
+                    let mut shown = 0usize;
+                    for item in items {
                         if y >= bottom_reserved {
                             break;
                         }
@@ -3910,6 +3920,18 @@ fn render_sidebar(
                             &clip_ellipsis(&line, inner_w.saturating_sub(1)),
                             inner_w.saturating_sub(1),
                             muted,
+                        );
+                        y += 1;
+                        shown += 1;
+                    }
+                    if shown < items.len() && y < bottom_reserved {
+                        write(
+                            buffer,
+                            x + 1,
+                            y,
+                            &format!("… {} more", items.len() - shown),
+                            inner_w.saturating_sub(1),
+                            faint,
                         );
                         y += 1;
                     }
@@ -10389,7 +10411,8 @@ fn draw_modal(
                         };
                         lines.push(format!("{marker} {glyph}{label}"));
                     }
-                    lines.push(String::new());
+                    lines.push(String::from("─".repeat(60)));
+                    lines.push(format!("{}/{} selected", selected + 1, items.len()));
                     if let Some(detail) = items[selected].get("detail") {
                         let title = text(detail, "title");
                         if !title.is_empty() {
@@ -10470,7 +10493,10 @@ fn draw_modal(
     );
     buffer.write_text(x, y, &top, box_width, accent);
     for (index, line) in lines.iter().take(box_height.saturating_sub(3)).enumerate() {
-        let style = if modal == "palette" && index > 0 && line.starts_with("▸ ") {
+        let style = if (modal == "palette" || modal.starts_with("panel:"))
+            && index > 0
+            && line.starts_with("▸ ")
+        {
             accent.bold()
         } else {
             text_style
