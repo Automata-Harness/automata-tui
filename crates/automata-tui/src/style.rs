@@ -297,11 +297,11 @@ fn default_inspector_width() -> usize {
 
 impl Default for StyleSpec {
     fn default() -> Self {
-        Self::builtin("loom").unwrap_or(Self {
-            name: String::from("loom"),
-            label: String::from("Loom"),
+        Self::builtin("pulse").unwrap_or(Self {
+            name: String::from("pulse"),
+            label: String::from("Pulse"),
             description: String::new(),
-            sidebar: true,
+            sidebar: false,
             sidebar_width: 28,
             sidebar_min_width: 100,
             footer_hints: true,
@@ -617,8 +617,7 @@ impl StyleCatalog {
     #[must_use]
     pub fn bundled() -> Self {
         let mut catalog = Self {
-            styles: ["loom", "folio", "signal"]
-                .into_iter()
+            styles: std::iter::once("pulse")
                 .filter_map(StyleSpec::builtin)
                 .collect(),
         };
@@ -653,7 +652,7 @@ impl StyleCatalog {
     #[must_use]
     pub fn next(&self, current: &str) -> String {
         if self.styles.is_empty() {
-            return String::from("loom");
+            return String::from("pulse");
         }
         let index = self
             .styles
@@ -669,6 +668,12 @@ impl StyleCatalog {
     /// Returns a validation message.
     pub fn insert(&mut self, style: StyleSpec) -> Result<(), String> {
         style.validate()?;
+        if style.sidebar || style.inspector {
+            return Err(format!(
+                "style '{}' uses the retired sidebar layout; use the Pulse layout",
+                style.name
+            ));
+        }
         let mut style = style;
         style.label = if style.label.trim().is_empty() {
             style.name.clone()
@@ -737,26 +742,24 @@ fn parse_style_file(path: &Path, text: &str) -> Result<Vec<StyleSpec>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderStyle, Navigation, ReplStyle, StyleCatalog, StyleSpec, TabStyle};
+    use super::{HeaderStyle, ReplStyle, StyleCatalog, StyleSpec};
 
     #[test]
     fn builtins_cycle_and_validate() {
         let catalog = StyleCatalog::bundled();
         let names = catalog.names();
-        assert_eq!(names[0], "loom");
-        assert_eq!(names[1], "folio");
-        assert_eq!(names[2], "signal");
-        assert!(names.contains(&"ayu-slate"));
+        assert_eq!(names[0], "pulse");
+        assert_eq!(names[1], "ember-atelier");
+        assert_eq!(names[2], "mono-press");
         assert!(names.contains(&"paper-editorial"));
-        assert!(names.contains(&"phosphor-lab"));
-        assert!(names.contains(&"orchid-blueprint"));
-        assert_eq!(catalog.next("loom"), "folio");
-        assert_eq!(catalog.next("signal"), "ayu-slate");
-        assert!(StyleSpec::builtin("folio").is_some_and(|style| !style.sidebar));
-        let orchid = StyleSpec::builtin("orchid-blueprint").expect("orchid");
-        assert_eq!(orchid.navigation, Navigation::LeftRail);
-        assert_eq!(orchid.tabs, TabStyle::Rail);
-        assert!(orchid.inspector);
+        assert!(names.contains(&"nocturne"));
+        assert!(!names.contains(&"ayu-slate"));
+        assert!(!names.contains(&"orchid-blueprint"));
+        assert_eq!(catalog.next("pulse"), "ember-atelier");
+        assert_eq!(catalog.next("solarized-daylight"), "pulse");
+        let pulse = StyleSpec::builtin("pulse").expect("pulse");
+        assert!(!pulse.sidebar);
+        assert_eq!(catalog.names().first().copied(), Some("pulse"));
         let paper = StyleSpec::builtin("paper-editorial").expect("paper");
         assert_eq!(paper.header, HeaderStyle::Editorial);
         assert_eq!(paper.content_width, 104);
@@ -768,27 +771,17 @@ mod tests {
         let catalog = StyleCatalog::bundled();
         let names = catalog.names();
         for skin in [
-            "ayu-slate",
-            "paper-editorial",
-            "phosphor-lab",
-            "orchid-blueprint",
-            "nord-fjord",
-            "gruvbox-cabin",
-            "solarized-daylight",
-            "tokyo-signal",
-            "mono-press",
-            "ember-atelier",
-            "cobalt-ledger",
-            "rose-dusk",
-            "verdant-field",
-            "base16-tomorrow",
-            "atrium",
-            "foundry",
-            "nocturne",
             "pulse",
+            "ember-atelier",
+            "mono-press",
+            "nocturne",
+            "paper-editorial",
+            "solarized-daylight",
         ] {
             assert!(names.contains(&skin), "missing skin {skin}");
             assert!(catalog.get(skin).is_some());
+            let style = catalog.get(skin).expect("skin");
+            assert!(!style.sidebar, "sidebar style {skin} must be retired");
         }
     }
 
@@ -814,7 +807,7 @@ mod tests {
             .insert(StyleSpec {
                 name: String::from("compact"),
                 label: String::from("Compact"),
-                sidebar: true,
+                sidebar: false,
                 sidebar_width: 22,
                 sidebar_min_width: 90,
                 footer_hints: false,

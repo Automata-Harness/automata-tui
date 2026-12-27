@@ -378,7 +378,7 @@ pub(crate) fn context_blocks(snapshot: &Value, round: Option<&Value>) -> Vec<Con
             };
             blocks.push(ContextBlockView {
                 label,
-                kind: String::from("instructions"),
+                kind: String::from("system prompts"),
                 role: String::from("prompt"),
                 message: 0,
                 start_line: 0,
@@ -390,6 +390,37 @@ pub(crate) fn context_blocks(snapshot: &Value, round: Option<&Value>) -> Vec<Con
         }
     }
     blocks
+}
+
+fn is_system_prompt_block(block: &ContextBlockView) -> bool {
+    if block.instruction.is_some() || block.kind == "instructions" {
+        return true;
+    }
+    if block.role.eq_ignore_ascii_case("system") {
+        return true;
+    }
+    matches!(
+        block.kind.as_str(),
+        "system" | "tools" | "repl-tools" | "skills" | "activated" | "plan"
+    )
+}
+
+/// System prompts only: system/tool-surface blocks from the selected round plus
+/// injected prompt fragments. User context, prompt answers, assistant replies,
+/// tool results and pinned user context are excluded from the System tab.
+pub(crate) fn system_prompt_blocks(
+    snapshot: &Value,
+    round: Option<&Value>,
+) -> Vec<ContextBlockView> {
+    context_blocks(snapshot, round)
+        .into_iter()
+        .filter(is_system_prompt_block)
+        .collect()
+}
+
+pub(crate) fn system_prompt_count(snapshot: &Value) -> usize {
+    let rounds = context_rounds(snapshot);
+    system_prompt_blocks(snapshot, rounds.last()).len()
 }
 
 fn context_block_text(snapshot: &Value, round: Option<&Value>, block: &ContextBlockView) -> String {
@@ -506,7 +537,7 @@ fn context_outline_rows(
 
 fn context_outline_height(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
     let round = selected_context_round(snapshot, view).map(|(_, round)| round);
-    let blocks = context_blocks(snapshot, round);
+    let blocks = system_prompt_blocks(snapshot, round);
     if blocks.is_empty() {
         return 0;
     }
@@ -1431,14 +1462,7 @@ fn render_terminal_repl(
     area: Rect,
     regions: &mut crate::render::HitMap,
 ) {
-    let body_y = heading(
-        buffer,
-        theme,
-        area,
-        "Terminals",
-        "LLM-created terminals as separate tabs; select one to inspect its run transcript.",
-        None,
-    );
+    let body_y = heading(buffer, theme, area, "Terminals", "", None);
     let status_y = area.bottom().saturating_sub(1);
     let terminal_count = snapshot
         .get("terminals")
@@ -1569,14 +1593,7 @@ pub(crate) fn render_repl(
     } else {
         "[ Raw file ]"
     };
-    let body_y = heading(
-        buffer,
-        theme,
-        area,
-        "REPL",
-        "Live repl.py cells for this session; every cell runs in the persistent runtime.",
-        Some(action),
-    );
+    let body_y = heading(buffer, theme, area, "Terminals", "", Some(action));
     if cells_len == 0 {
         empty_state(
             buffer,
@@ -1648,7 +1665,12 @@ pub(crate) fn render_repl(
     }
 }
 
-fn context_summary_height(snapshot: &Value) -> usize {
+fn context_summary_height(_snapshot: &Value) -> usize {
+    0
+}
+
+#[allow(dead_code)]
+fn legacy_context_summary_height(snapshot: &Value) -> usize {
     let ctx = snapshot.get("context").unwrap_or(&Value::Null);
     if ctx.get("used").is_some() || ctx.get("window").is_some() || ctx.get("percent").is_some() {
         let mut parts = 0usize;
@@ -1690,7 +1712,7 @@ fn context_lines(
     let inner_w = width_cols.saturating_sub(4).max(8);
     let mut lines = Vec::new();
     let mut ranges = Vec::new();
-    for block in context_blocks(snapshot, round) {
+    for block in system_prompt_blocks(snapshot, round) {
         let start = lines.len();
         let accent = match block.kind.as_str() {
             "system" | "plan" => fg(theme, "accent").bold(),
@@ -1752,81 +1774,27 @@ pub(crate) fn render_context(
         buffer,
         theme,
         area,
-        "Context",
-        "Exact messages sent to the model plus injected prompt fragments. Up/Down jumps labels, Left/Right switches round.",
-        Some("[ Copy round ]"),
+        "System",
+        "System prompts sent to the model; user context and prompt answers are not shown here.",
+        Some("[ Copy prompt ]"),
     );
     let status_y = area.bottom().saturating_sub(1);
     let mut y = area.y + 3;
-    let ctx = snapshot.get("context").unwrap_or(&Value::Null);
-    if ctx.get("used").is_some() || ctx.get("window").is_some() || ctx.get("percent").is_some() {
-        let percent_label = crate::render::context_percent_label(ctx);
-        let used = ctx.get("used").and_then(Value::as_u64);
-        let window = ctx.get("window").and_then(Value::as_u64).unwrap_or(0);
-        let line = match used {
-            Some(used) => format!(
-                "context {percent_label} \u{00b7} {} / {} tokens",
-                thousands(used),
-                thousands(window)
-            ),
-            None => format!(
-                "context {percent_label} \u{00b7} unmeasured (window {} tokens)",
-                thousands(window)
-            ),
-        };
-        write(
-            buffer,
-            area.x + 1,
-            y,
-            &line,
-            area.w.saturating_sub(2),
-            fg(theme, "accent").bold(),
-        );
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(model) = ctx.get("model").and_then(Value::as_str) {
-            parts.push(format!("model {model}"));
-        }
-        for (key, label) in [
-            ("input", "input"),
-            ("cache_read", "cache read"),
-            ("cache_write", "cache write"),
-            ("output", "output"),
-            ("reasoning", "reasoning"),
-        ] {
-            if let Some(value) = ctx.get(key).and_then(Value::as_u64) {
-                parts.push(format!("{label} {}", thousands(value)));
-            }
-        }
-        if let Some(source) = ctx.get("source").and_then(Value::as_str) {
-            parts.push(format!("source {source}"));
-        }
-        if !parts.is_empty() {
-            write(
-                buffer,
-                area.x + 1,
-                y + 1,
-                &parts.join(" \u{00b7} "),
-                area.w.saturating_sub(2),
-                fg(theme, "muted"),
-            );
-        }
-        y += context_summary_height(snapshot);
-    }
     let selected = if rounds.is_empty() {
         0
     } else {
         view.context_selected.min(rounds.len() - 1)
     };
     let round = rounds.get(selected);
-    let blocks = context_blocks(snapshot, round);
+    let blocks = system_prompt_blocks(snapshot, round);
     if blocks.is_empty() {
         let body = Rect::new(area.x, y, area.w, status_y.saturating_sub(y));
         empty_state(
             buffer,
             theme,
             body,
-            "No context rounds captured yet",
-            "Messages appear here once a turn reaches the model.",
+            "No system prompts captured yet",
+            "System prompt fragments appear here once a turn reaches the model.",
         );
         return;
     }
@@ -1905,7 +1873,7 @@ pub(crate) fn render_context(
         .get(selected_block)
         .map_or("", |block| block.label.as_str());
     let scope = if rounds.is_empty() {
-        String::from("instructions")
+        String::from("system prompts")
     } else {
         format!("round {}/{}", selected + 1, rounds.len())
     };
@@ -1955,7 +1923,7 @@ fn body_height(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
                 status_y.saturating_sub(body_y)
             }
         }
-        crate::tabs::Tab::Context => {
+        crate::tabs::Tab::System => {
             let body_y = context_body_top(snapshot, view, area);
             status_y.saturating_sub(body_y)
         }
@@ -1994,7 +1962,7 @@ pub(crate) fn scroll_limit(snapshot: &Value, theme: &Theme, view: &ViewState, ar
             );
             document.lines.len().saturating_sub(body_h)
         }
-        crate::tabs::Tab::Context => {
+        crate::tabs::Tab::System => {
             let rounds = snapshot
                 .get("context")
                 .and_then(|context| context.get("rounds"))
@@ -2079,7 +2047,7 @@ pub(crate) fn focus_selected_block(
             );
             (document, selected)
         }
-        crate::tabs::Tab::Context => {
+        crate::tabs::Tab::System => {
             let rounds = context_rounds(snapshot);
             if rounds.is_empty()
                 && !snapshot

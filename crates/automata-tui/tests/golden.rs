@@ -108,11 +108,11 @@ fn assert_width(buffer: &CellBuffer) {
 fn showcase_frames_fit_at_every_target_size_and_keep_identity() {
     let snapshot = showcase();
     for (width, height) in [(120, 36), (100, 30), (80, 24), (60, 20)] {
-        let buffer = render_snapshot(&snapshot, width, height, "loom");
+        let buffer = render_snapshot(&snapshot, width, height, "pulse");
         assert_width(&buffer);
         let text = buffer.as_text();
         assert!(
-            text.contains("automata / harness"),
+            text.contains("automata /"),
             "brand missing at {width}x{height}"
         );
         assert!(
@@ -123,16 +123,20 @@ fn showcase_frames_fit_at_every_target_size_and_keep_identity() {
             text.contains("Complete"),
             "status missing at {width}x{height}"
         );
+        assert!(
+            text.contains("System"),
+            "System tab missing at {width}x{height}"
+        );
         if width >= 100 {
             assert!(
-                text.contains("Subagents ("),
-                "sidebar missing at {width}x{height}"
-            );
-            assert!(
-                text.contains("Context") && text.contains("53,760 / 1,048,576 tokens"),
-                "context missing at {width}x{height}"
+                text.contains("Plugins") && text.contains("MCP"),
+                "plugin tabs missing at {width}x{height}"
             );
         }
+        assert!(
+            !text.contains("Debug raw"),
+            "Debug raw tab must be removed at {width}x{height}"
+        );
     }
 }
 
@@ -143,7 +147,7 @@ fn every_block_kind_reaches_the_frame_at_120x36() {
         object.remove("terminals");
         object.remove("terminal_snapshot");
     }
-    let buffer = render_snapshot(&snapshot, 140, 120, "loom");
+    let buffer = render_snapshot(&snapshot, 140, 120, "pulse");
     let text = buffer.as_text();
     for needle in ["You", "Thinking summary", "REPL cell", "patch"] {
         assert!(
@@ -160,7 +164,7 @@ fn every_block_kind_reaches_the_frame_at_120x36() {
 #[test]
 fn floor_reports_terminal_too_small_with_minimum() {
     let snapshot = showcase();
-    let buffer = render_snapshot(&snapshot, 40, 10, "loom");
+    let buffer = render_snapshot(&snapshot, 40, 10, "pulse");
     let text = buffer.as_text();
     assert!(text.contains("terminal too small"));
     assert!(text.contains("60x16"));
@@ -169,17 +173,17 @@ fn floor_reports_terminal_too_small_with_minimum() {
 #[test]
 fn coloured_frame_uses_ansi_and_respects_theme() {
     let snapshot = showcase();
-    let coloured = render_snapshot_coloured(&snapshot, 100, 30, "folio");
+    let coloured = render_snapshot_coloured(&snapshot, 100, 30, "pulse");
     assert!(coloured.contains("\x1b[38;2;"));
-    let plain = render_snapshot(&snapshot, 100, 30, "folio").as_text();
+    let plain = render_snapshot(&snapshot, 100, 30, "pulse").as_text();
     assert!(!plain.contains("\x1b["));
-    assert!(plain.contains("automata / harness"));
+    assert!(plain.contains("automata /"));
 }
 
 #[test]
 fn dirty_diff_only_reaches_changed_cells() {
     let snapshot = showcase();
-    let before = render_snapshot(&snapshot, 100, 30, "loom");
+    let before = render_snapshot(&snapshot, 100, 30, "pulse");
     let mut after = before.clone();
     after.set(2, 2, 'X', automata_tui::Style::default());
     let diff = after.ansi_diff(&before);
@@ -193,7 +197,7 @@ fn frame_render_meets_16ms_budget() {
     let snapshot = showcase();
     let start = std::time::Instant::now();
     for _ in 0..30 {
-        let frame = render_snapshot(&snapshot, 120, 36, "loom");
+        let frame = render_snapshot(&snapshot, 120, 36, "pulse");
         std::hint::black_box(frame);
     }
     let average_ms = start.elapsed().as_secs_f64() * 1000.0 / 30.0;
@@ -206,14 +210,22 @@ fn frame_render_meets_16ms_budget() {
 #[test]
 fn ast_syntax_roles_emit_theme_colours_and_themes_differ() {
     let snapshot = showcase();
-    let tokyo = render_snapshot_themed(&snapshot, 120, 40, "loom", "tokyo-night", None).ansi_full();
+    let tokyo = render_snapshot_themed(&snapshot, 120, 40, "paper-editorial", "tokyo-night", None)
+        .ansi_full();
     // tokyo-night keyword colour is #7aa2f7 = 122;162;247
     assert!(
         tokyo.contains("38;2;122;162;247"),
         "missing tokyo keyword colour"
     );
-    let mocha =
-        render_snapshot_themed(&snapshot, 120, 40, "loom", "catppuccin-mocha", None).ansi_full();
+    let mocha = render_snapshot_themed(
+        &snapshot,
+        120,
+        40,
+        "paper-editorial",
+        "catppuccin-mocha",
+        None,
+    )
+    .ansi_full();
     // catppuccin-mocha keyword colour is #89b4fa = 137;180;250
     assert!(
         mocha.contains("38;2;137;180;250"),
@@ -225,19 +237,23 @@ fn ast_syntax_roles_emit_theme_colours_and_themes_differ() {
 #[test]
 fn layout_styles_are_distinct_and_fit() {
     let snapshot = showcase();
-    let loom = render_snapshot(&snapshot, 120, 36, "loom");
-    let folio = render_snapshot(&snapshot, 120, 36, "folio");
-    let signal = render_snapshot(&snapshot, 120, 36, "signal");
-    assert_width(&loom);
-    assert_width(&folio);
-    assert_width(&signal);
-    assert!(loom.as_text().contains("Subagents ("));
-    assert!(
-        !folio.as_text().contains("Subagents ("),
-        "folio hides the sidebar"
-    );
-    assert!(folio.as_text().contains("automata / harness"));
-    assert!(signal.as_text().contains("Subagents ("));
+    let pulse = render_snapshot(&snapshot, 120, 36, "pulse");
+    let nocturne = render_snapshot(&snapshot, 120, 36, "nocturne");
+    let paper = render_snapshot(&snapshot, 120, 36, "paper-editorial");
+    assert_width(&pulse);
+    assert_width(&nocturne);
+    assert_width(&paper);
+    assert!(pulse.as_text().contains("Plugins"));
+    assert!(pulse.as_text().contains("MCP"));
+    assert_ne!(pulse.as_text(), nocturne.as_text());
+    assert_ne!(nocturne.as_text(), paper.as_text());
+    for style in ["pulse", "nocturne", "paper-editorial"] {
+        let text = render_snapshot(&snapshot, 120, 36, style).as_text();
+        assert!(
+            !text.contains("Subagents ("),
+            "the retired sidebar must not render for {style}"
+        );
+    }
 }
 
 #[test]
@@ -262,7 +278,7 @@ fn modal_overlays_render_and_keep_width() {
         ("artifact", "patch.diff"),
         ("permission", "fs.write"),
     ] {
-        let buffer = render_snapshot_with_modal(&snapshot, 100, 30, "loom", Some(modal));
+        let buffer = render_snapshot_with_modal(&snapshot, 100, 30, "pulse", Some(modal));
         assert_width(&buffer);
         let text = buffer.as_text();
         assert!(
@@ -280,15 +296,17 @@ fn backend_client_parses_loopback_only() {
 }
 
 #[test]
-fn four_ported_skins_match_golden_frames() {
+fn bundled_skins_match_golden_frames() {
     let snapshot = showcase();
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     std::fs::create_dir_all(&dir).ok();
     for skin in [
-        "ayu-slate",
+        "pulse",
+        "ember-atelier",
+        "mono-press",
+        "nocturne",
         "paper-editorial",
-        "phosphor-lab",
-        "orchid-blueprint",
+        "solarized-daylight",
     ] {
         let buffer = render_snapshot(&snapshot, 120, 36, skin);
         let text = format!("{}\n", buffer.as_text());
@@ -339,14 +357,6 @@ fn conversation_ergonomics_fixtures_fit_at_60x16_80x24_and_120x36() {
         let text = buffer.as_text();
         assert!(
             text.contains("Thinking summary"),
-            "{width}x{height}: {text}"
-        );
-        assert!(
-            text.contains("queued") || text.contains("QUEUED"),
-            "{width}x{height}: {text}"
-        );
-        assert!(
-            text.contains("next model round"),
             "{width}x{height}: {text}"
         );
         assert!(

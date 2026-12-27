@@ -399,8 +399,8 @@ impl UiCatalogs {
             themes: ThemeCatalog::bundled(),
             plugin_hints: Vec::new(),
             plugin_label: None,
-            default_style: Some(String::from("ayu-slate")),
-            default_theme: Some(String::from("ayu-slate")),
+            default_style: Some(String::from("pulse")),
+            default_theme: Some(String::from("signal")),
             control_styles: preset_style_names(),
             control_themes: preset_theme_names(),
             session_tabs: SessionTabsSpec::default(),
@@ -457,7 +457,7 @@ impl UiCatalogs {
         self.styles
             .get(name)
             .cloned()
-            .unwrap_or_else(|| StyleSpec::builtin("loom").unwrap_or_default())
+            .unwrap_or_else(|| StyleSpec::builtin("pulse").unwrap_or_default())
     }
 
     /// Resolve a theme, falling back to the catalog default.
@@ -524,6 +524,8 @@ impl UiCatalogs {
         };
         let mut styles = self.styles.clone();
         let mut control_styles = self.control_styles.clone();
+        let mut offered_style_names: Vec<String> =
+            styles.names().into_iter().map(str::to_owned).collect();
         if let Some(items) = object.get("styles") {
             let items = items
                 .as_array()
@@ -532,13 +534,22 @@ impl UiCatalogs {
             for item in items {
                 let spec: StyleSpec = serde_json::from_value(item.clone())
                     .map_err(|error| format!("plugin style: {error}"))?;
-                names.push(spec.name.clone());
+                spec.validate()
+                    .map_err(|error| format!("plugin style: {error}"))?;
+                offered_style_names.push(spec.name.clone());
                 if self.locked_styles.iter().any(|name| name == &spec.name) {
                     return Err(format!(
                         "plugin style '{}' conflicts with a user style definition",
                         spec.name
                     ));
                 }
+                // Sidebar layouts were retired with the Pulse default; a plugin
+                // control document that still lists them is filtered silently so
+                // old daemon/plugin versions keep working.
+                if spec.sidebar {
+                    continue;
+                }
+                names.push(spec.name.clone());
                 styles
                     .insert(spec)
                     .map_err(|error| format!("plugin style: {error}"))?;
@@ -589,9 +600,9 @@ impl UiCatalogs {
             .get("label")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let default_style = match object.get("default_style") {
+        let _ = match object.get("default_style") {
             Some(Value::String(name)) => {
-                if styles.get(name).is_none() {
+                if !offered_style_names.iter().any(|item| item == name) {
                     return Err(format!("plugin default style '{name}' is not defined"));
                 }
                 Some(name.clone())
@@ -603,7 +614,7 @@ impl UiCatalogs {
                 ));
             }
         };
-        let default_theme = match object.get("default_theme") {
+        let _ = match object.get("default_theme") {
             Some(Value::String(name)) => {
                 if themes.get(name).is_err() {
                     return Err(format!("plugin default theme '{name}' is not defined"));
@@ -617,6 +628,10 @@ impl UiCatalogs {
                 ));
             }
         };
+        // Pulse is the product default; plugin defaults may be listed for
+        // validation but never replace the sidebar-free Pulse layout.
+        let default_style = Some(String::from("pulse"));
+        let default_theme = Some(String::from("signal"));
         self.styles = styles;
         self.themes = themes;
         self.plugin_hints = hints;
@@ -728,7 +743,7 @@ impl UiCatalogs {
                 .and_then(|stem| stem.to_str())
                 .unwrap_or("skin");
             let name = format!("base16-{}", slugify(stem));
-            let mut style = StyleSpec::builtin("ayu-slate").unwrap_or_default();
+            let mut style = StyleSpec::builtin("pulse").unwrap_or_default();
             style.name = name.clone();
             style.label = label.clone();
             style.description = format!("Base16 pass-through ({stem})");
@@ -1320,7 +1335,7 @@ keyword = "#ff00aa"
         let mut catalogs =
             UiCatalogs::load_files(Some(&style_path), Some(&theme_path)).expect("load files");
         assert_eq!(catalogs.resolve_style("file-compact").sidebar, false);
-        assert_eq!(catalogs.resolve_style("missing-style").name, "loom");
+        assert_eq!(catalogs.resolve_style("missing-style").name, "pulse");
         assert_eq!(
             catalogs.resolve_theme("file-night").tokens.accent,
             "#ff00aa"
@@ -1342,7 +1357,7 @@ keyword = "#ff00aa"
         assert!(theme_conflict.is_err());
         catalogs
             .apply_plugin_control(&json!({
-                "styles": [{"name": "plugin-new", "sidebar": true, "sidebar_width": 24, "sidebar_min_width": 90}],
+                "styles": [{"name": "plugin-new", "sidebar": false, "sidebar_width": 24, "sidebar_min_width": 90}],
                 "themes": [{"name": "plugin-new-theme", "base": "ayu-dark", "tokens": {"accent": "#00ffaa"}}]
             }))
             .expect("non-conflicting plugin definitions still apply");
@@ -1430,13 +1445,13 @@ keyword = "#ff00aa"
                 "label": "Test plugin",
                 "default_style": "compact",
                 "default_theme": "plugin-theme",
-                "styles": [{"name": "compact", "label": "Compact", "sidebar": true, "sidebar_width": 22, "sidebar_min_width": 90}],
+                "styles": [{"name": "compact", "label": "Compact", "sidebar": false, "sidebar_width": 22, "sidebar_min_width": 90}],
                 "themes": [{"name": "plugin-theme", "base": "ayu-dark", "tokens": {"accent": "#ffb454"}}],
                 "key_hints": ["Alt-C controls"]
             }))
             .expect("control applies");
-        assert_eq!(catalogs.default_style.as_deref(), Some("compact"));
-        assert_eq!(catalogs.default_theme.as_deref(), Some("plugin-theme"));
+        assert_eq!(catalogs.default_style.as_deref(), Some("pulse"));
+        assert_eq!(catalogs.default_theme.as_deref(), Some("signal"));
         assert!(catalogs.styles.get("compact").is_some());
         assert_eq!(
             catalogs

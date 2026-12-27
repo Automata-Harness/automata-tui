@@ -284,13 +284,13 @@ fn colour_profiles_quantize_and_mono_keeps_reverse_selection() {
     let catalogs = UiCatalogs::bundled();
     let style = bundled_skins()
         .into_iter()
-        .find(|style| style.name == "ayu-slate")
-        .expect("ayu-slate");
-    let theme = catalogs.themes.get("ayu-slate").expect("ayu-slate theme");
+        .find(|style| style.name == "nocturne")
+        .expect("nocturne");
+    let theme = catalogs.themes.get("rose-pine").expect("rose-pine theme");
     let mut view = ViewState::default();
     view.style_spec = style;
     view.theme_override = Some(theme.clone());
-    let buffer = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", "ayu-slate", &view);
+    let buffer = render_snapshot_view(&snapshot, 120, 36, "nocturne", "rose-pine", &view);
     let base_bg = Colour::hex(&theme.tokens.bg);
     let ansi256 = buffer.ansi_full_profile(ColourProfile::Ansi256, Some(base_bg));
     assert!(ansi256.contains("38;5;"), "256 profile missing colour");
@@ -317,13 +317,12 @@ fn user_skins_roundtrip_through_print_and_discovery() {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut catalogs = UiCatalogs::bundled();
-    let exported = catalogs
-        .export_skin("nord-fjord")
-        .expect("export nord-fjord");
+    let exported = catalogs.export_skin("nocturne").expect("export nocturne");
     assert!(exported.contains("schema = 1"));
     let skin = exported
-        .replace("name = \"nord-fjord\"", "name = \"user-skin\"")
-        .replace("#88c0d0", "#ff00aa");
+        .replace("name = \"nocturne\"", "name = \"user-skin\"")
+        .replace("name = \"rose-pine\"", "name = \"user-skin\"")
+        .replace("#c4a7e7", "#ff00aa");
     let skin_path = dir.join("user-skin.toml");
     std::fs::write(&skin_path, skin).expect("write skin");
     let names = catalogs.load_skin_file(&skin_path).expect("load skin");
@@ -503,57 +502,6 @@ fn bundled_themes_keep_designed_syntax_palettes() {
 }
 
 #[test]
-fn debug_raw_json_uses_theme_syntax_colours() {
-    let snapshot = serde_json::json!({
-        "status": "complete",
-        "style": "ayu-slate",
-        "theme": "ayu-slate",
-        "session": {"id": "s", "title": "Debug", "branch": "main", "model": "m", "status": "complete"},
-        "sessions": [],
-        "debug_raw": {"key": "value", "count": 42, "ready": true},
-        "context": {"used": 10, "window": 1000, "percent": 1},
-        "repl": {"count": 0, "annotations": []}
-    });
-    let theme = UiCatalogs::bundled()
-        .themes
-        .get("ayu-slate")
-        .expect("theme")
-        .clone();
-    let mut view = ViewState::default();
-    view.tab = automata_tui::tabs::Tab::DebugRaw;
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
-    view.theme_override = Some(theme.clone());
-    let buffer = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", "ayu-slate", &view);
-    let key = cell_at(&buffer, "\"key\"", "\"key\"");
-    assert_eq!(
-        key.style.fg,
-        Some(Colour::hex(&theme.syntax_style("variable").fg))
-    );
-    let value = cell_at(&buffer, "\"key\"", "value");
-    assert_eq!(
-        value.style.fg,
-        Some(Colour::hex(&theme.syntax_style("string").fg))
-    );
-    let number = cell_at(&buffer, "42", "42");
-    assert_eq!(
-        number.style.fg,
-        Some(Colour::hex(&theme.syntax_style("number").fg))
-    );
-    let constant = cell_at(&buffer, "true", "true");
-    assert_eq!(
-        constant.style.fg,
-        Some(Colour::hex(&theme.syntax_style("constant").fg))
-    );
-    assert!(constant.style.bold);
-    let punctuation = cell_at(&buffer, "{", "{");
-    assert_eq!(
-        punctuation.style.fg,
-        Some(Colour::hex(&theme.syntax_style("punctuation").fg))
-    );
-    assert!(punctuation.style.dim);
-}
-
-#[test]
 fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
     let snapshot = serde_json::json!({
         "status": "complete",
@@ -572,18 +520,15 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
         }],
         "context": {"used": 10, "window": 1000, "percent": 1}
     });
-    let theme = UiCatalogs::bundled()
-        .themes
-        .get("ayu-slate")
-        .expect("theme")
-        .clone();
+    let catalogs = UiCatalogs::bundled();
+    let theme = catalogs.themes.get("rose-pine").expect("theme").clone();
     let mut view = ViewState::default();
     view.tab = automata_tui::tabs::Tab::Repl;
     view.repl_raw = true;
     view.toggle_cell("cell:0", false);
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = catalogs.styles.get("nocturne").cloned().expect("style");
     view.theme_override = Some(theme.clone());
-    let buffer = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
+    let buffer = render_snapshot_view(&snapshot, 120, 40, "nocturne", "rose-pine", &view);
     let key = cell_at(&buffer, "\"state\"", "\"state\"");
     assert_eq!(
         key.style.fg,
@@ -597,7 +542,8 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
 
     view.tab = automata_tui::tabs::Tab::Symbols;
     view.repl_raw = false;
-    let buffer = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);
+    view.expanded_symbols.insert(String::from("main:demo"));
+    let buffer = render_snapshot_view(&snapshot, 120, 40, "nocturne", "rose-pine", &view);
     let keyword = cell_at(&buffer, "def demo", "def");
     assert_eq!(
         keyword.style.fg,
@@ -621,7 +567,7 @@ fn user_prompt_and_context_fences_use_ast_syntax() {
         ],
         "context": {"used": 10, "window": 1000, "percent": 1, "rounds": [{
             "turn": 1, "round": 1, "prompt_tokens": 1, "completion_tokens": 1,
-            "messages": [{"role": "assistant", "n": 1, "tokens_est": 5,
+            "messages": [{"role": "system", "n": 1, "tokens_est": 5,
                 "text": "```rust\nfn context_demo() {}\n```"}]
         }]},
         "repl": {"count": 0, "annotations": []}
@@ -646,7 +592,7 @@ fn user_prompt_and_context_fences_use_ast_syntax() {
         Some(Colour::hex(&theme.syntax_style("string").fg))
     );
 
-    view.tab = automata_tui::tabs::Tab::Context;
+    view.tab = automata_tui::tabs::Tab::System;
     let buffer = render_snapshot_view(&snapshot, 120, 44, "ayu-slate", "ayu-slate", &view);
     let context_keyword = cell_at(&buffer, "fn context_demo", "fn");
     assert_eq!(

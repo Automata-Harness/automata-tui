@@ -178,7 +178,7 @@ def oracle_wrong_tab(client):
     session = client.open("showcase", env={"AUTOMATA_TUI_FAULT": "wrong-tab"})
     try:
         client.keys(session, keys=["alt+2"])
-        client.wait(session, text="Live repl.py cells", timeout_ms=1200)
+        client.wait(session, text="Raw file", timeout_ms=1200)
     finally:
         try:
             client.close(session)
@@ -223,8 +223,8 @@ def oracle_ignore_plugin_default(client):
             session, "ignore-default", directory=ARTIFACTS / "faults"
         )
         ansi = Path(shot["artifacts"]["ansi"]).read_text()
-        assert "89;194;255" in ansi, "Ayu Slate accent preset missing"
-        assert "11;14;20" in ansi, "Ayu Slate background preset missing"
+        assert "90;216;230" in ansi, "Pulse accent preset missing"
+        assert "2;2;3" in ansi, "Pulse background preset missing"
     finally:
         try:
             client.close(session)

@@ -120,9 +120,9 @@ fn context_round_scrolls_to_the_bottom_of_long_messages() {
         .join("\n");
     snapshot["context"]["rounds"] = json!([{
         "turn": 1, "round": 1, "prompt_tokens": 10, "completion_tokens": 2,
-        "messages": [{"role": "user", "n": 1, "tokens_est": 20, "text": body}]
+        "messages": [{"role": "system", "n": 1, "tokens_est": 20, "text": body}]
     }]);
-    let mut view = view(Tab::Context);
+    let mut view = view(Tab::System);
     let top = render(&snapshot, &view);
     assert!(top.contains("instruction_00"), "{top}");
     assert!(!top.contains("instruction_49"), "{top}");
@@ -142,9 +142,9 @@ fn cached_tab_documents_match_uncached_and_invalidate_on_generation() {
     });
     snapshot["context"]["rounds"] = json!([{
         "turn": 1, "round": 1, "prompt_tokens": 1, "completion_tokens": 1,
-        "messages": [{"role": "user", "n": 1, "tokens_est": 2, "text": "hello context"}]
+        "messages": [{"role": "system", "n": 1, "tokens_est": 2, "text": "hello context"}]
     }]);
-    for tab in [Tab::Conversation, Tab::Repl, Tab::Context] {
+    for tab in [Tab::Conversation, Tab::Repl, Tab::System] {
         let mut fresh = view(tab);
         let mut cached = view(tab);
         cached.render_generation = Some(1);
@@ -160,7 +160,7 @@ fn cached_tab_documents_match_uncached_and_invalidate_on_generation() {
         if tab == Tab::Repl {
             snapshot["repl"]["cells"][0]["code"] = json!("value = 2");
         }
-        if tab == Tab::Context {
+        if tab == Tab::System {
             snapshot["context"]["rounds"][0]["messages"][0]["text"] = json!("new context");
         }
         if tab == Tab::Conversation {
@@ -177,7 +177,7 @@ fn cached_tab_documents_match_uncached_and_invalidate_on_generation() {
         });
         snapshot["context"]["rounds"] = json!([{
             "turn": 1, "round": 1, "prompt_tokens": 1, "completion_tokens": 1,
-            "messages": [{"role": "user", "n": 1, "tokens_est": 2, "text": "hello context"}]
+            "messages": [{"role": "system", "n": 1, "tokens_est": 2, "text": "hello context"}]
         }]);
     }
 }

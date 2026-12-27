@@ -32,7 +32,7 @@ async function wait(predicate, timeout = 14000) {
   }
   throw new Error('state condition not met');
 }
-function frame(name, width = 120, height = 36, color = false, style = 'loom', theme = '') {
+function frame(name, width = 120, height = 36, color = false, style = 'pulse', theme = '', view = '') {
   const args = [
     '--backend',
     base,
@@ -45,6 +45,7 @@ function frame(name, width = 120, height = 36, color = false, style = 'loom', th
     style,
   ];
   if (theme) args.push('--theme', theme);
+  if (view) args.push('--view', view);
   if (color) args.push('--color');
   const env = { ...process.env };
   if (color) delete env.NO_COLOR;
@@ -58,28 +59,36 @@ function assert(condition, message) {
 
 await post({ type: 'reset', scenario: 'showcase' });
 let text = frame('tui-interaction-showcase.txt');
-assert(text.includes('automata / harness') && text.includes('Subagents ('), 'showcase frame');
 assert(
-  text.includes('Plugins') && text.includes('automata-tui-panel'),
-  'Automata UI plugin pane projected into TUI sidebar: ' + text.slice(-400),
+  text.includes('automata /') &&
+    text.includes('System') &&
+    text.includes('Plugins') &&
+    text.includes('MCP') &&
+    !text.includes('Debug raw'),
+  'showcase frame',
 );
-const loomColour = frame('tui-color-loom.ansi', 120, 36, true);
-await post({ type: 'set_style', style: 'folio' });
-const folioColour = frame('tui-color-folio.ansi', 120, 36, true, 'folio');
-assert(loomColour !== folioColour, 'style changes ANSI theme output');
-const folioPlain = frame('tui-style-folio.txt', 120, 36, false, 'folio');
+const plugins = frame('tui-interaction-plugins.txt', 120, 36, false, 'pulse', '', 'plugins');
 assert(
-  folioPlain.includes('automata / harness') && !folioPlain.includes('Subagents ('),
-  'folio reading layout hides sidebar',
+  plugins.includes('automata-tui-panel') || plugins.includes('automata-ui'),
+  'plugin tab renders plugin activity: ' + plugins.slice(-400),
 );
-const tokyo = frame('tui-color-tokyo.ansi', 120, 36, true, 'loom', 'tokyo-night');
+const pulseColour = frame('tui-color-pulse.ansi', 120, 36, true);
+await post({ type: 'set_style', style: 'nocturne' });
+const nocturneColour = frame('tui-color-nocturne.ansi', 120, 36, true, 'nocturne');
+assert(pulseColour !== nocturneColour, 'style changes ANSI theme output');
+const nocturnePlain = frame('tui-style-nocturne.txt', 120, 36, false, 'nocturne');
+assert(
+  nocturnePlain.includes('automata /') && !nocturnePlain.includes('Subagents ('),
+  'retired sidebar must not render',
+);
+const tokyo = frame('tui-color-tokyo.ansi', 120, 36, true, 'paper-editorial', 'tokyo-night');
 assert(tokyo.includes('38;2;122;162;247'), 'AST syntax keyword colour in Tokyo Night frame');
-const mocha = frame('tui-color-mocha.ansi', 120, 36, true, 'loom', 'catppuccin-mocha');
+const mocha = frame('tui-color-mocha.ansi', 120, 36, true, 'paper-editorial', 'catppuccin-mocha');
 assert(
   tokyo !== mocha && mocha.includes('38;2;137;180;250'),
   'Catppuccin Mocha syntax colours differ',
 );
-await post({ type: 'set_style', style: 'loom' });
+await post({ type: 'set_style', style: 'pulse' });
 
 await post({ type: 'new_session' });
 const created = await state();
@@ -121,7 +130,7 @@ await wait(
   (s) => s.status === 'complete' && s.transcript.filter((b) => b.type === 'cell').length >= 6,
 );
 text = frame('tui-interaction-rerun.txt');
-assert(text.includes('automata / harness'), 'rerun cell frame');
+assert(text.includes('automata /'), 'rerun cell frame');
 
 text = frame('tui-interaction-too-small.txt', 40, 10);
 assert(text.includes('terminal too small') && text.includes('60x16'), 'too small floor');

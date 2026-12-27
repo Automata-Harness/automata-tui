@@ -40,13 +40,34 @@
       "alt+s",
       "alt+m",
       "f2",
-      "alt+g"
+      "alt+g",
+      "alt+7",
+      "alt+8",
+      "alt+9",
+      "alt+o"
     ],
     "text": "printable ASCII/Unicode text, shortcut characters a/t/?/s, multiline paste",
-    "mouse": ["click", "down", "up", "move", "wheel_up", "wheel_down"],
+    "mouse": [
+      "click",
+      "down",
+      "up",
+      "move",
+      "wheel_up",
+      "wheel_down"
+    ],
     "resize": true,
-    "signals": ["SIGINT", "SIGTERM", "SIGHUP"],
-    "events": ["Paste", "KeyPress", "KeyRepeat", "Resize", "Mouse"]
+    "signals": [
+      "SIGINT",
+      "SIGTERM",
+      "SIGHUP"
+    ],
+    "events": [
+      "Paste",
+      "KeyPress",
+      "KeyRepeat",
+      "Resize",
+      "Mouse"
+    ]
   },
   "covered_keymap_actions": [
     "palette",
@@ -108,7 +129,11 @@
     "tab_5",
     "tab_6",
     "next_tab",
-    "prev_tab"
+    "prev_tab",
+    "expand_all",
+    "tab_7",
+    "tab_8",
+    "tab_9"
   ],
   "categories": [
     "launch",
@@ -133,7 +158,13 @@
       "id": "launch-once",
       "category": "launch",
       "scenario": "showcase",
-      "args": ["--once", "--width", "100", "--height", "30"],
+      "args": [
+        "--once",
+        "--width",
+        "100",
+        "--height",
+        "30"
+      ],
       "wait_text": null,
       "steps": [
         {
@@ -143,10 +174,16 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         },
         {
-          "text": "Subagents ("
+          "text": "System"
+        },
+        {
+          "text": "Plugins"
+        },
+        {
+          "absent": "Debug raw"
         }
       ]
     },
@@ -206,7 +243,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["f2"]
+          "keys": [
+            "f2"
+          ]
         },
         {
           "op": "wait",
@@ -214,7 +253,9 @@
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         },
         {
           "op": "wait",
@@ -222,7 +263,9 @@
         },
         {
           "op": "keys",
-          "keys": ["f4"]
+          "keys": [
+            "f4"
+          ]
         },
         {
           "op": "wait_action",
@@ -266,7 +309,13 @@
         },
         {
           "op": "keys",
-          "keys": ["home", "right", "delete", "end", "backspace"]
+          "keys": [
+            "home",
+            "right",
+            "delete",
+            "end",
+            "backspace"
+          ]
         },
         {
           "op": "wait",
@@ -290,7 +339,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -298,7 +349,9 @@
         },
         {
           "op": "keys",
-          "keys": ["up"]
+          "keys": [
+            "up"
+          ]
         },
         {
           "op": "wait",
@@ -327,7 +380,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
@@ -350,7 +405,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["f1"]
+          "keys": [
+            "f1"
+          ]
         },
         {
           "op": "wait",
@@ -358,7 +415,9 @@
         },
         {
           "op": "keys",
-          "keys": ["f1"]
+          "keys": [
+            "f1"
+          ]
         },
         {
           "op": "wait",
@@ -367,7 +426,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -378,7 +437,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+p"]
+          "keys": [
+            "ctrl+p"
+          ]
         },
         {
           "op": "wait",
@@ -394,7 +455,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
@@ -402,7 +465,9 @@
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         },
         {
           "op": "wait",
@@ -418,7 +483,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+o"]
+          "keys": [
+            "ctrl+o"
+          ]
         },
         {
           "op": "wait",
@@ -438,7 +505,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+o"]
+          "keys": [
+            "ctrl+o"
+          ]
         },
         {
           "op": "wait",
@@ -454,7 +523,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+p"]
+          "keys": [
+            "alt+p"
+          ]
         },
         {
           "op": "wait",
@@ -474,7 +545,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["pageup"]
+          "keys": [
+            "pageup"
+          ]
         },
         {
           "op": "wait",
@@ -482,7 +555,9 @@
         },
         {
           "op": "keys",
-          "keys": ["pagedown"]
+          "keys": [
+            "pagedown"
+          ]
         },
         {
           "op": "wait",
@@ -500,7 +575,9 @@
         },
         {
           "op": "keys",
-          "keys": ["end"]
+          "keys": [
+            "end"
+          ]
         },
         {
           "op": "wait",
@@ -516,7 +593,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["home"]
+          "keys": [
+            "home"
+          ]
         },
         {
           "op": "wait",
@@ -542,7 +621,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+f"]
+          "keys": [
+            "ctrl+f"
+          ]
         },
         {
           "op": "wait",
@@ -554,7 +635,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_regex",
@@ -562,11 +645,15 @@
         },
         {
           "op": "keys",
-          "keys": ["alt+n"]
+          "keys": [
+            "alt+n"
+          ]
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         },
         {
           "op": "wait",
@@ -582,22 +669,26 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+b"]
+          "keys": [
+            "ctrl+b"
+          ]
         },
         {
           "op": "wait",
           "absent": "Subagents ("
-        },
-        {
-          "op": "keys",
-          "keys": ["ctrl+b"]
-        },
-        {
-          "op": "wait",
-          "text": "Subagents ("
         }
       ],
-      "expect": []
+      "expect": [
+        {
+          "text": "Conversation"
+        },
+        {
+          "text": "System"
+        },
+        {
+          "absent": "Subagents ("
+        }
+      ]
     },
     {
       "id": "sessions-switch",
@@ -606,7 +697,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+j"]
+          "keys": [
+            "alt+j"
+          ]
         },
         {
           "op": "wait",
@@ -614,7 +707,9 @@
         },
         {
           "op": "keys",
-          "keys": ["alt+k"]
+          "keys": [
+            "alt+k"
+          ]
         },
         {
           "op": "wait",
@@ -630,7 +725,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+r"]
+          "keys": [
+            "alt+r"
+          ]
         },
         {
           "op": "wait",
@@ -638,7 +735,9 @@
         },
         {
           "op": "keys",
-          "keys": ["ctrl+u"]
+          "keys": [
+            "ctrl+u"
+          ]
         },
         {
           "op": "keys",
@@ -650,7 +749,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -666,7 +767,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+x"]
+          "keys": [
+            "alt+x"
+          ]
         },
         {
           "op": "wait",
@@ -674,7 +777,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -690,7 +795,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+a"]
+          "keys": [
+            "alt+a"
+          ]
         },
         {
           "op": "wait",
@@ -713,7 +820,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+d"]
+          "keys": [
+            "alt+d"
+          ]
         },
         {
           "op": "wait",
@@ -759,11 +868,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+s"]
-        },
-        {
-          "op": "wait",
-          "absent": "Subagents ("
+          "keys": [
+            "alt+s"
+          ]
         },
         {
           "op": "wait_action",
@@ -772,7 +879,10 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
+        },
+        {
+          "text": "System"
         }
       ]
     },
@@ -784,7 +894,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+t"]
+          "keys": [
+            "alt+t"
+          ]
         },
         {
           "op": "wait",
@@ -792,7 +904,9 @@
         },
         {
           "op": "keys",
-          "keys": ["down"]
+          "keys": [
+            "down"
+          ]
         },
         {
           "op": "screenshot",
@@ -800,12 +914,14 @@
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         }
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -830,7 +946,7 @@
         },
         {
           "op": "wait",
-          "text": "Subagents ("
+          "text": "System"
         }
       ],
       "expect": []
@@ -848,7 +964,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -859,7 +975,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         },
         {
           "op": "wait",
@@ -879,7 +997,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+c"]
+          "keys": [
+            "ctrl+c"
+          ]
         },
         {
           "op": "wait_exit",
@@ -915,7 +1035,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+p"]
+          "keys": [
+            "ctrl+p"
+          ]
         },
         {
           "op": "wait",
@@ -940,7 +1062,7 @@
       "steps": [],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -951,7 +1073,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+c"]
+          "keys": [
+            "alt+c"
+          ]
         },
         {
           "op": "wait",
@@ -959,7 +1083,9 @@
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         },
         {
           "op": "wait",
@@ -967,7 +1093,9 @@
         },
         {
           "op": "keys",
-          "keys": ["ctrl+p"]
+          "keys": [
+            "ctrl+p"
+          ]
         },
         {
           "op": "wait",
@@ -983,7 +1111,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -1003,6 +1133,12 @@
               "theme": "phosphor-lab"
             }
           }
+        },
+        {
+          "text": "automata /"
+        },
+        {
+          "text": "System"
         }
       ]
     },
@@ -1013,19 +1149,21 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["end"]
+          "keys": [
+            "end"
+          ]
         },
         {
           "op": "wait",
-          "text": "FIXED"
+          "text": "Fixed"
         }
       ],
       "expect": [
         {
-          "text": "FIXED"
+          "text": "Fixed"
         },
         {
-          "text": "automata-tui-panel"
+          "text": "All checks are green"
         }
       ]
     },
@@ -1034,20 +1172,101 @@
       "category": "tabs",
       "scenario": "showcase",
       "steps": [
-        { "op": "keys", "keys": ["alt+2"] },
-        { "op": "wait", "text": "Live repl.py cells" },
-        { "op": "keys", "keys": ["alt+3"] },
-        { "op": "wait", "text": "Exact messages sent to the model" },
-        { "op": "keys", "keys": ["alt+4"] },
-        { "op": "wait", "text": "decode_chunk" },
-        { "op": "keys", "keys": ["alt+5"] },
-        { "op": "wait", "text": "Find UTF-8 split edge cases" },
-        { "op": "keys", "keys": ["alt+6"] },
-        { "op": "wait", "text": "Raw session snapshot" },
-        { "op": "keys", "keys": ["alt+1"] },
-        { "op": "wait", "text": "Message the agent" }
+        {
+          "op": "keys",
+          "keys": [
+            "alt+2"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Raw file"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+3"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "System prompts sent to the model"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+4"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "decode_chunk"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+5"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Find UTF-8 split edge cases"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+6"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Plugin activity, registered plugins"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+9"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "REPL-Tool packages active"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+7"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "MCP servers available to this session"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+1"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Message the agent"
+        }
       ],
-      "expect": [{ "text": "Conversation" }, { "text": "Alt-1..6 switch tab" }]
+      "expect": [
+        {
+          "text": "Conversation"
+        },
+        {
+          "text": "Plugins"
+        },
+        {
+          "text": "MCP"
+        },
+        {
+          "absent": "Debug raw"
+        }
+      ]
     },
     {
       "id": "tabs-cycle",
@@ -1056,27 +1275,33 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+tab"]
+          "keys": [
+            "ctrl+tab"
+          ]
         },
         {
           "op": "wait",
-          "text": "Live repl.py cells"
+          "text": "Raw file"
         },
         {
           "op": "keys",
-          "keys": ["ctrl+tab"]
+          "keys": [
+            "ctrl+tab"
+          ]
         },
         {
           "op": "wait",
-          "text": "Exact messages sent to the model"
+          "text": "System prompts sent to the model"
         },
         {
           "op": "keys",
-          "keys": ["ctrl+shift+tab"]
+          "keys": [
+            "ctrl+shift+tab"
+          ]
         },
         {
           "op": "wait",
-          "text": "Live repl.py cells"
+          "text": "Raw file"
         }
       ],
       "expect": [
@@ -1092,7 +1317,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+p"]
+          "keys": [
+            "ctrl+p"
+          ]
         },
         {
           "op": "wait",
@@ -1108,15 +1335,19 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "text": "Live repl.py cells"
+          "text": "Raw file"
         },
         {
           "op": "keys",
-          "keys": ["ctrl+p"]
+          "keys": [
+            "ctrl+p"
+          ]
         },
         {
           "op": "wait",
@@ -1132,16 +1363,21 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "text": "Exact messages sent to the model"
+          "text": "System prompts sent to the model"
         }
       ],
       "expect": [
         {
-          "text": "Context"
+          "text": "System"
+        },
+        {
+          "absent": "Context"
         }
       ]
     },
@@ -1150,12 +1386,31 @@
       "category": "tabs",
       "scenario": "showcase",
       "steps": [
-        { "op": "click_token", "token": "Symbols" },
-        { "op": "wait", "text": "Symbols register automatically from REPL cells" },
-        { "op": "click_token", "token": "Debug raw" },
-        { "op": "wait", "text": "Raw session snapshot" }
+        {
+          "op": "click_token",
+          "token": "Symbols"
+        },
+        {
+          "op": "wait",
+          "text": "Symbols from REPL cells"
+        },
+        {
+          "op": "click_token",
+          "token": "MCP"
+        },
+        {
+          "op": "wait",
+          "text": "MCP servers available to this session"
+        }
       ],
-      "expect": [{ "text": "Raw session snapshot" }]
+      "expect": [
+        {
+          "text": "MCP servers available"
+        },
+        {
+          "absent": "Debug raw"
+        }
+      ]
     },
     {
       "id": "view-repl",
@@ -1164,31 +1419,39 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+2"]
+          "keys": [
+            "alt+2"
+          ]
         },
         {
           "op": "wait",
-          "text": "Live repl.py cells"
+          "text": "Raw file"
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "text": "\"state\": \"ok\""
+          "text": "Rendered"
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "text": "REPL cell 0 · DONE"
+          "text": "Raw file"
         },
         {
           "op": "keys",
-          "keys": ["r"]
+          "keys": [
+            "r"
+          ]
         },
         {
           "op": "wait_action",
@@ -1208,6 +1471,9 @@
         },
         {
           "text": "Raw file"
+        },
+        {
+          "absent": "select one to inspect"
         }
       ]
     },
@@ -1216,22 +1482,51 @@
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        { "op": "keys", "keys": ["alt+3"] },
-        { "op": "wait", "text": "Exact messages sent to the model" },
-        { "op": "keys", "keys": ["down"] },
-        { "op": "wait", "text": "2/11 Tool surface" },
-        { "op": "click_token", "token": "Agent context" },
-        { "op": "wait", "text": "5/11 Agent context" },
-        { "op": "click_token", "token": "AGENTS.md" },
-        { "op": "wait", "text": "precedence 1" },
-        { "op": "screenshot", "name": "explorer-view-context" }
+        {
+          "op": "keys",
+          "keys": [
+            "alt+3"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "System prompts sent to the model"
+        },
+        {
+          "op": "click_token",
+          "token": "AGENTS.md"
+        },
+        {
+          "op": "wait",
+          "text": "precedence 1"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-view-system"
+        }
       ],
       "expect": [
-        { "text": "System instructions" },
-        { "text": "REPL-Tools" },
-        { "text": "User context" },
-        { "text": "precedence 1" },
-        { "text": "1,840 tok" }
+        {
+          "text": "System instructions"
+        },
+        {
+          "text": "REPL-Tools"
+        },
+        {
+          "text": "precedence 1"
+        },
+        {
+          "text": "1,840 tok"
+        },
+        {
+          "absent": "User context"
+        },
+        {
+          "absent": "Agent context"
+        },
+        {
+          "absent": "Context parts"
+        }
       ]
     },
     {
@@ -1239,20 +1534,38 @@
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        { "op": "keys", "keys": ["alt+3"] },
-        { "op": "wait", "text": "Exact messages sent to the model" },
-        { "op": "keys", "keys": ["right"] },
-        { "op": "wait", "text": "round 2/2" },
-        { "op": "keys", "keys": ["left"] },
-        { "op": "wait", "text": "round 1/2" },
-        { "op": "keys", "keys": ["down"] },
-        { "op": "wait", "text": "2/11 Tool surface" },
-        { "op": "screenshot", "name": "explorer-view-context-labels" }
+        {
+          "op": "keys",
+          "keys": [
+            "alt+3"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "System prompts sent to the model"
+        },
+        {
+          "op": "wait",
+          "text": "System instructions"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-view-system-labels"
+        }
       ],
       "expect": [
-        { "text": "System instructions" },
-        { "text": "2/11 Tool surface" },
-        { "text": "AGENTS.md" }
+        {
+          "text": "System instructions"
+        },
+        {
+          "text": "Tool surface"
+        },
+        {
+          "text": "AGENTS.md"
+        },
+        {
+          "absent": "User context"
+        }
       ]
     },
     {
@@ -1260,91 +1573,211 @@
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        { "op": "keys", "keys": ["alt+4"] },
-        { "op": "wait", "text": "Symbols register automatically from REPL cells" },
-        { "op": "keys", "keys": ["down"] },
-        { "op": "wait", "text": "class StreamDecoder:" },
-        { "op": "keys", "keys": ["right"] },
-        { "op": "wait", "text": "terminal 2/2" },
-        { "op": "wait", "text": "split_utf8" },
-        { "op": "screenshot", "name": "explorer-view-symbols" }
+        {
+          "op": "keys",
+          "keys": [
+            "alt+4"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Symbols from REPL cells"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "down"
+          ]
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "enter"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "class StreamDecoder:"
+        },
+        {
+          "op": "wait",
+          "text": "value:"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-view-symbols-expanded"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "^"
+          ]
+        },
+        {
+          "op": "wait",
+          "absent": "value:"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "right"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "terminal 2/2"
+        },
+        {
+          "op": "wait",
+          "text": "split_utf8"
+        }
       ],
-      "expect": [{ "text": "boundaries" }, { "text": "SIZE" }]
+      "expect": [
+        {
+          "text": "boundaries"
+        },
+        {
+          "text": "SIZE"
+        },
+        {
+          "absent": "Annotate"
+        }
+      ]
     },
     {
       "id": "view-subagents",
       "category": "views",
       "scenario": "showcase",
       "steps": [
-        { "op": "keys", "keys": ["alt+5"] },
-        { "op": "wait", "text": "Find UTF-8 split edge cases" },
-        { "op": "keys", "keys": ["enter"] },
-        { "op": "wait", "text": "trace:" },
-        { "op": "wait", "text": "read crates/automata-events/src/decode.rs" },
-        { "op": "screenshot", "name": "explorer-view-subagents" },
-        { "op": "keys", "keys": ["s"] },
-        { "op": "wait_action", "type": "stop_subagent" },
-        { "op": "wait", "text": "stopped" }
+        {
+          "op": "keys",
+          "keys": [
+            "alt+5"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Find UTF-8 split edge cases"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "enter"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "trace:"
+        },
+        {
+          "op": "wait",
+          "text": "read crates/automata-events/src/decode.rs"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-view-subagents"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "s"
+          ]
+        },
+        {
+          "op": "wait_action",
+          "type": "stop_subagent"
+        },
+        {
+          "op": "wait",
+          "text": "stopped"
+        }
       ],
-      "expect": [{ "action": { "type": "stop_subagent", "id": "sess_child_1" } }]
+      "expect": [
+        {
+          "action": {
+            "type": "stop_subagent",
+            "id": "sess_child_1"
+          }
+        },
+        {
+          "absent": "Delegate via ai.agents"
+        }
+      ]
     },
     {
-      "id": "view-debug",
+      "id": "view-plugins",
       "category": "views",
       "scenario": "showcase",
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+6"]
+          "keys": [
+            "alt+6"
+          ]
         },
         {
           "op": "wait",
-          "text": "Raw session snapshot"
+          "text": "Plugin activity, registered plugins"
         },
         {
           "op": "wait",
-          "text": "\"session\""
-        },
-        {
-          "op": "keys",
-          "keys": ["pagedown"]
-        },
-        {
-          "op": "keys",
-          "keys": ["ctrl+f"]
-        },
-        {
-          "op": "wait",
-          "text": "Search transcript"
-        },
-        {
-          "op": "keys",
-          "text": "context"
-        },
-        {
-          "op": "keys",
-          "keys": ["enter"]
-        },
-        {
-          "op": "wait",
-          "text": "Search: context"
+          "text": "automata-tui-panel"
         },
         {
           "op": "screenshot",
-          "name": "explorer-view-debug-search"
+          "name": "explorer-view-plugins"
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "alt+7"
+          ]
         },
         {
           "op": "wait",
-          "absent": "Search: context"
+          "text": "MCP servers available to this session"
+        },
+        {
+          "op": "wait",
+          "text": "filesystem"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-view-mcp"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+8"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "t1 Inspect parser boundary"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+9"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "REPL-Tool packages active"
         }
       ],
       "expect": [
         {
-          "text": "Raw session snapshot"
+          "text": "REPL-Tool packages active"
+        },
+        {
+          "text": "todo"
+        },
+        {
+          "absent": "Debug raw"
+        },
+        {
+          "absent": "Annotate"
         }
       ]
     },
@@ -1353,29 +1786,99 @@
       "category": "views",
       "scenario": "empty",
       "steps": [
-        { "op": "keys", "keys": ["alt+2"] },
-        { "op": "wait", "text": "No REPL cells yet" },
-        { "op": "keys", "keys": ["alt+3"] },
-        { "op": "wait", "text": "No context rounds captured yet" },
-        { "op": "keys", "keys": ["alt+4"] },
-        { "op": "wait", "text": "No symbols in terminal main yet" },
-        { "op": "keys", "keys": ["alt+5"] },
-        { "op": "wait", "text": "No subagents in this session" },
-        { "op": "keys", "keys": ["alt+6"] },
-        { "op": "wait", "text": "Raw session snapshot" },
-        { "op": "keys", "keys": ["alt+1"] },
-        { "op": "wait", "text": "Message the agent" }
+        {
+          "op": "keys",
+          "keys": [
+            "alt+2"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "No REPL cells yet"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+3"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "No system prompts captured yet"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+4"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "No symbols in terminal main yet"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+5"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "No subagents in this session"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+6"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Plugin activity, registered plugins"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+7"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "No MCP servers configured"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "alt+1"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Message the agent"
+        }
       ],
-      "expect": [{ "text": "Message the agent" }]
+      "expect": [
+        {
+          "text": "Message the agent"
+        },
+        {
+          "absent": "Todolist"
+        },
+        {
+          "absent": "Debug raw"
+        }
+      ]
     },
     {
-      "id": "style-ayu-slate",
+      "id": "style-pulse",
       "category": "styles",
       "scenario": "showcase",
       "steps": [
         {
           "op": "keys",
-          "keys": ["home"]
+          "keys": [
+            "home"
+          ]
         },
         {
           "op": "wait",
@@ -1383,19 +1886,23 @@
         },
         {
           "op": "screenshot",
-          "name": "explorer-style-ayu-slate"
+          "name": "explorer-style-pulse"
         }
       ],
       "expect": [
         {
-          "text": "Subagents ("
+          "text": "automata /"
         },
         {
-          "text": "Alt-1..6 switch tab"
+          "text": "System"
+        },
+        {
+          "absent": "Debug raw"
         }
       ],
-      "style": "ayu-slate",
-      "theme": "ayu-slate"
+      "style": "pulse",
+      "theme": "signal",
+      "wait_text": "automata /"
     },
     {
       "id": "style-paper-editorial",
@@ -1404,7 +1911,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["home"]
+          "keys": [
+            "home"
+          ]
         },
         {
           "op": "wait",
@@ -1417,65 +1926,28 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         },
         {
-          "text": "Rename  Clear  Delete"
+          "text": "System"
+        },
+        {
+          "absent": "Subagents ("
         }
       ],
       "style": "paper-editorial",
       "theme": "paper-editorial"
     },
     {
-      "id": "style-phosphor-lab",
+      "id": "style-ember",
       "category": "styles",
       "scenario": "showcase",
       "steps": [
         {
           "op": "keys",
-          "keys": ["home"]
-        },
-        {
-          "op": "wait",
-          "text": "YOU"
-        },
-        {
-          "op": "wait",
-          "text": "// WORKSPACE"
-        },
-        {
-          "op": "screenshot",
-          "name": "explorer-style-phosphor-lab"
-        }
-      ],
-      "expect": [
-        {
-          "text": "1 CONVERSATION"
-        },
-        {
-          "text": "// Subagents ("
-        }
-      ],
-      "style": "phosphor-lab",
-      "theme": "phosphor-lab",
-      "wait_text": "AUTOMATA"
-    },
-    {
-      "id": "style-orchid-blueprint",
-      "category": "styles",
-      "scenario": "showcase",
-      "steps": [
-        {
-          "op": "wait",
-          "text": "INSPECTOR"
-        },
-        {
-          "op": "wait",
-          "text": "CHANGED FILES"
-        },
-        {
-          "op": "keys",
-          "keys": ["home"]
+          "keys": [
+            "home"
+          ]
         },
         {
           "op": "wait",
@@ -1483,26 +1955,61 @@
         },
         {
           "op": "screenshot",
-          "name": "explorer-style-orchid-blueprint"
+          "name": "explorer-style-ember"
         }
       ],
       "expect": [
         {
-          "text": "VIEWS"
+          "text": "automata /"
         },
         {
-          "text": "CONTEXT WINDOW"
+          "text": "Conversation"
         },
         {
-          "text": "Alt-C plugin controls"
+          "text": "System"
         }
       ],
-      "style": "orchid-blueprint",
-      "theme": "orchid-blueprint",
-      "wait_text": "automata"
+      "style": "ember-atelier",
+      "theme": "ember-atelier",
+      "wait_text": "automata /"
     },
     {
-      "id": "orchid-rail-mouse",
+      "id": "style-mono-press",
+      "category": "styles",
+      "scenario": "showcase",
+      "steps": [
+        {
+          "op": "keys",
+          "keys": [
+            "home"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "You"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-style-mono-press"
+        }
+      ],
+      "expect": [
+        {
+          "text": "automata /"
+        },
+        {
+          "text": "Conversation"
+        },
+        {
+          "text": "System"
+        }
+      ],
+      "style": "mono-press",
+      "theme": "mono-press",
+      "wait_text": "automata /"
+    },
+    {
+      "id": "style-mouse-tabs",
       "category": "styles",
       "scenario": "showcase",
       "steps": [
@@ -1512,25 +2019,28 @@
         },
         {
           "op": "wait",
-          "text": "Symbols register automatically from REPL cells"
+          "text": "Symbols from REPL cells"
         },
         {
           "op": "click_token",
-          "token": "Debug raw"
+          "token": "MCP"
         },
         {
           "op": "wait",
-          "text": "Raw session snapshot"
+          "text": "MCP servers available to this session"
         }
       ],
       "expect": [
         {
-          "text": "INSPECTOR"
+          "text": "MCP servers available"
+        },
+        {
+          "absent": "Subagents ("
         }
       ],
-      "style": "orchid-blueprint",
-      "theme": "orchid-blueprint",
-      "wait_text": "automata"
+      "style": "solarized-daylight",
+      "theme": "solarized-daylight",
+      "wait_text": "automata /"
     },
     {
       "id": "skin-cycle",
@@ -1539,11 +2049,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+s"]
-        },
-        {
-          "op": "wait",
-          "text": "Rename  Clear  Delete"
+          "keys": [
+            "alt+s"
+          ]
         },
         {
           "op": "wait_action",
@@ -1556,70 +2064,21 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         },
         {
           "text": "Conversation"
+        },
+        {
+          "text": "System"
         }
       ],
-      "style": "ayu-slate",
-      "theme": "ayu-slate",
-      "wait_text": "automata / harness"
+      "style": "pulse",
+      "theme": "signal",
+      "wait_text": "automata /"
     },
     {
-      "id": "skin-nord-fjord",
-      "category": "skins",
-      "scenario": "showcase",
-      "steps": [
-        {
-          "op": "wait",
-          "text": "53,760 / 1,048,576 token"
-        },
-        {
-          "op": "screenshot",
-          "name": "explorer-skin-nord-fjord"
-        }
-      ],
-      "expect": [
-        {
-          "text": "automata / harness"
-        },
-        {
-          "text": "Conversation"
-        }
-      ],
-      "style": "nord-fjord",
-      "theme": "nord-fjord",
-      "wait_text": "automata / harness"
-    },
-    {
-      "id": "skin-gruvbox-cabin",
-      "category": "skins",
-      "scenario": "showcase",
-      "steps": [
-        {
-          "op": "wait",
-          "text": "* automata"
-        },
-        {
-          "op": "screenshot",
-          "name": "explorer-skin-gruvbox-cabin"
-        }
-      ],
-      "expect": [
-        {
-          "text": "* automata"
-        },
-        {
-          "text": "Conversation"
-        }
-      ],
-      "style": "gruvbox-cabin",
-      "theme": "gruvbox-cabin",
-      "wait_text": "automata / harness"
-    },
-    {
-      "id": "skin-tokyo-signal",
+      "id": "skin-nocturne",
       "category": "skins",
       "scenario": "showcase",
       "steps": [
@@ -1629,17 +2088,77 @@
         },
         {
           "op": "screenshot",
-          "name": "explorer-skin-tokyo-signal"
+          "name": "explorer-skin-nocturne"
         }
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
+        },
+        {
+          "text": "Conversation"
+        },
+        {
+          "text": "System"
         }
       ],
-      "style": "tokyo-signal",
-      "theme": "tokyo-signal",
-      "wait_text": "automata / harness"
+      "style": "nocturne",
+      "theme": "rose-pine",
+      "wait_text": "automata /"
+    },
+    {
+      "id": "skin-ember-atelier",
+      "category": "skins",
+      "scenario": "showcase",
+      "steps": [
+        {
+          "op": "screenshot",
+          "name": "explorer-skin-ember-atelier"
+        }
+      ],
+      "expect": [
+        {
+          "text": "automata /"
+        },
+        {
+          "text": "Conversation"
+        },
+        {
+          "text": "System"
+        }
+      ],
+      "style": "ember-atelier",
+      "theme": "ember-atelier",
+      "wait_text": "automata /"
+    },
+    {
+      "id": "skin-solarized-daylight",
+      "category": "skins",
+      "scenario": "showcase",
+      "steps": [
+        {
+          "op": "wait",
+          "text": "Conversation"
+        },
+        {
+          "op": "screenshot",
+          "name": "explorer-skin-solarized-daylight"
+        }
+      ],
+      "expect": [
+        {
+          "text": "automata /"
+        },
+        {
+          "text": "Conversation"
+        },
+        {
+          "text": "System"
+        }
+      ],
+      "style": "solarized-daylight",
+      "theme": "solarized-daylight",
+      "wait_text": "automata /"
     },
     {
       "id": "skin-mono-press",
@@ -1648,7 +2167,7 @@
       "steps": [
         {
           "op": "wait",
-          "text": "⣿ automata"
+          "text": "Conversation"
         },
         {
           "op": "screenshot",
@@ -1660,34 +2179,44 @@
           "text": "Conversation"
         },
         {
-          "text": "automata / harness"
+          "text": "automata /"
+        },
+        {
+          "text": "System"
         }
       ],
       "style": "mono-press",
       "theme": "mono-press",
-      "wait_text": "automata / harness"
+      "wait_text": "automata /"
     },
     {
-      "id": "skin-base16-tomorrow",
+      "id": "skin-paper-editorial",
       "category": "skins",
       "scenario": "showcase",
       "steps": [
         {
+          "op": "wait",
+          "text": "Conversation"
+        },
+        {
           "op": "screenshot",
-          "name": "explorer-skin-base16-tomorrow"
+          "name": "explorer-skin-paper-editorial"
         }
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         },
         {
           "text": "Conversation"
+        },
+        {
+          "text": "System"
         }
       ],
-      "style": "base16-tomorrow",
-      "theme": "base16-tomorrow",
-      "wait_text": "automata / harness"
+      "style": "paper-editorial",
+      "theme": "paper-editorial",
+      "wait_text": "automata /"
     },
     {
       "id": "composer-model-click",
@@ -1708,12 +2237,14 @@
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         }
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -1724,7 +2255,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["ctrl+t"]
+          "keys": [
+            "ctrl+t"
+          ]
         },
         {
           "op": "wait",
@@ -1732,11 +2265,15 @@
         },
         {
           "op": "keys",
-          "keys": ["down"]
+          "keys": [
+            "down"
+          ]
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -1745,7 +2282,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -1756,7 +2293,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+m"]
+          "keys": [
+            "alt+m"
+          ]
         },
         {
           "op": "wait",
@@ -1768,7 +2307,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -1781,7 +2322,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -1792,7 +2333,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["shift+tab"]
+          "keys": [
+            "shift+tab"
+          ]
         },
         {
           "op": "wait_action",
@@ -1805,7 +2348,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -1816,7 +2359,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["f2"]
+          "keys": [
+            "f2"
+          ]
         },
         {
           "op": "wait_action",
@@ -1825,7 +2370,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -1836,7 +2381,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+t"]
+          "keys": [
+            "alt+t"
+          ]
         },
         {
           "op": "wait",
@@ -1844,7 +2391,9 @@
         },
         {
           "op": "keys",
-          "keys": ["down"]
+          "keys": [
+            "down"
+          ]
         },
         {
           "op": "screenshot",
@@ -1852,12 +2401,14 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         }
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -1868,7 +2419,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+t"]
+          "keys": [
+            "alt+t"
+          ]
         },
         {
           "op": "wait",
@@ -1900,7 +2453,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+g"]
+          "keys": [
+            "alt+g"
+          ]
         },
         {
           "op": "wait_action",
@@ -1909,91 +2464,88 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
     {
-      "id": "repl-output-hidden-toggle",
+      "id": "repl-raw-toggle",
       "category": "views",
       "scenario": "showcase",
       "steps": [
         {
           "op": "keys",
-          "keys": ["alt+2"]
+          "keys": [
+            "alt+2"
+          ]
         },
         {
           "op": "wait",
-          "text": "REPL cell 0"
+          "text": "Raw file"
+        },
+        {
+          "op": "keys",
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "absent": "=> False"
+          "text": "Rendered"
         },
         {
           "op": "wait",
-          "text": "[ Show output ]"
+          "text": "raw JSON"
         },
         {
-          "op": "click_token",
-          "token": "[ Show output ]"
+          "op": "keys",
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "text": "=> False"
-        },
-        {
-          "op": "wait",
-          "text": "[ Hide output ]"
-        },
-        {
-          "op": "screenshot",
-          "name": "explorer-repl-output-expanded"
+          "text": "Raw file"
         }
       ],
       "expect": [
         {
-          "text": "[ Hide output ]"
+          "text": "Raw file"
         }
       ]
     },
     {
-      "id": "sidebar-plugin-panel-collapse",
+      "id": "plugin-tab-mouse",
       "category": "mouse",
       "scenario": "showcase",
       "steps": [
-        {
-          "op": "wait",
-          "text": "Plugins"
-        },
-        {
-          "op": "wait",
-          "text": "automata-tui-panel"
-        },
         {
           "op": "click_token",
           "token": "Plugins"
         },
         {
           "op": "wait",
-          "text": "Plugins (1)"
-        },
-        {
-          "op": "wait",
-          "absent": "automata-tui-panel"
-        },
-        {
-          "op": "click_token",
-          "token": "Plugins (1)"
+          "text": "Plugin activity, registered plugins"
         },
         {
           "op": "wait",
           "text": "automata-tui-panel"
+        },
+        {
+          "op": "click_token",
+          "token": "MCP"
+        },
+        {
+          "op": "wait",
+          "text": "MCP servers available to this session"
         }
       ],
       "expect": [
         {
-          "text": "automata-tui-panel"
+          "text": "MCP servers available"
+        },
+        {
+          "absent": "Debug raw"
         }
       ]
     },
@@ -2008,7 +2560,9 @@
         },
         {
           "op": "keys",
-          "keys": ["ctrl+r"]
+          "keys": [
+            "ctrl+r"
+          ]
         },
         {
           "op": "wait",
@@ -2016,7 +2570,9 @@
         },
         {
           "op": "keys",
-          "keys": ["ctrl+u"]
+          "keys": [
+            "ctrl+u"
+          ]
         },
         {
           "op": "keys",
@@ -2024,7 +2580,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait_action",
@@ -2055,7 +2613,9 @@
       "steps": [
         {
           "op": "keys",
-          "keys": ["home"]
+          "keys": [
+            "home"
+          ]
         },
         {
           "op": "click_token",
@@ -2071,7 +2631,9 @@
         },
         {
           "op": "keys",
-          "keys": ["esc"]
+          "keys": [
+            "esc"
+          ]
         },
         {
           "op": "wait",
@@ -2080,7 +2642,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     },
@@ -2095,7 +2657,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
@@ -2111,7 +2675,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
@@ -2146,7 +2712,17 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
+        },
+        {
+          "op": "wait",
+          "text": "Goal 3"
+        },
+        {
+          "op": "click_token",
+          "token": "Goal"
         },
         {
           "op": "wait",
@@ -2157,8 +2733,16 @@
           "text": "Tokens 0/2000000"
         },
         {
-          "op": "wait_action",
-          "type": "plugin_action"
+          "op": "screenshot",
+          "name": "explorer-goal-panel"
+        },
+        {
+          "op": "click_token",
+          "token": "Conversation"
+        },
+        {
+          "op": "wait",
+          "text": "Message the agent"
         },
         {
           "op": "keys",
@@ -2166,7 +2750,9 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "keys",
@@ -2174,11 +2760,13 @@
         },
         {
           "op": "keys",
-          "keys": ["enter"]
+          "keys": [
+            "enter"
+          ]
         },
         {
           "op": "wait",
-          "absent": "ship the goal plugin"
+          "absent": "Goal 3"
         }
       ],
       "expect": [
@@ -2323,7 +2911,7 @@
       ],
       "expect": [
         {
-          "text": "automata / harness"
+          "text": "automata /"
         }
       ]
     }

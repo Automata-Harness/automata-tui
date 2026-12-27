@@ -9,6 +9,7 @@ default colour path and NO_COLOR, and exits on Ctrl-C.
 import fcntl
 import os
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -22,6 +23,10 @@ tui = os.path.join(target, "debug", "automata-tui")
 port = sys.argv[1]
 url = f"http://127.0.0.1:{port}"
 
+
+
+def strip_ansi(data):
+    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", data)
 
 def run_once(label, extra_env):
     env = dict(os.environ)
@@ -89,7 +94,7 @@ def run_once(label, extra_env):
     )
     assert b"\n" not in output, f"{label}: raw-mode output contains a newline"
     assert b"\x1b[1;1H" in output, f"{label}: frame did not position the cursor"
-    assert b"automata / harness" in output, f"{label}: title missing"
+    assert b"automata /" in strip_ansi(output), f"{label}: title missing"
     assert b"\x1b[38;2;" in output, f"{label}: colour escapes missing"
     return output
 
@@ -157,7 +162,7 @@ def run_plain():
     assert b"\x1b[38;" not in output and b"\x1b[48;" not in output, (
         "no-colour: colour escapes emitted"
     )
-    assert b"automata" in output and b"harness" in output, "no-colour: title missing"
+    assert b"automata" in output and b"Conversation" in output, "no-colour: title missing"
 
 
 run_once("colour", {})

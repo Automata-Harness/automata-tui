@@ -1,0 +1,36 @@
+ ⣿ automata / harness    automata  ⑂ fix/streamed-cells                                                     ● Complete
+ Conversation  Terminals 1  System 2  Symbols 2  Subagents 2  Plugins 1  MCP  REPL-Tools 4
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
+         └───────────────────────────────────────────────────────────────────────────────────────────────
+
+         DECODER FLOW AFTER THE FIX
+         [diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell result
+         Decoder flow after the fix
+
+         Fixed
+         Cells now commit only when the block assembler reports a closed, valid input. The split-object
+         regression is green, and the focused suite reports 14 passed, 2 skipped.
+         commit_ready stays annotated for compaction. The full patch and test log are attached.
+         diff patch.diff  +4 −2
+         @@ -186,7 +186,8 @@ def feed(chunk):
+         -     if guess_kind(entry):
+         -         commit(entry)
+         +     if block.closed and block.valid:
+         +         dispatch(entry)
+         +     else:
+         +         assembler.queue(entry)
+
+         diff test-report.txt  14 passed · 2 skipped
+         14 passed, 2 skipped in 1.42s
+
+         stream/parser.py::test_split_object_across_chunks PASSED
+         stream/parser.py::test_trailing_partial_object PASSED
+
+
+
+        ────────────────────────────────────────────────────────────────────────────────────────────────────────
+         ❯ Message the agent…
+          deepseek-flash ▾   effort low ▾   build ▾                                                   [ Send ]
+        ────────────────────────────────────────────────────────────────────────────────────────────────────────
+         F1 help   Ctrl-P commands   Shift-Tab agent   Ctrl-T effort   ctx 5%                       /workspace/automata

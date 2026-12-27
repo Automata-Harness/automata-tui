@@ -114,7 +114,7 @@ class TuiMcp:
         scenario=None,
         cols=120,
         rows=36,
-        wait_text="automata / harness",
+        wait_text="automata /",
         timeout_ms=5000,
         **params,
     ):

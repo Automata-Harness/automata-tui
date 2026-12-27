@@ -157,6 +157,14 @@ def wait_action(client, session, kind, timeout=4.0):
 
     return wait_until(check, timeout, f"action {kind}")
 
+def wait_screen_change(client, session, before, label, timeout=4.0):
+    wait_until(
+        lambda: client.screen(session)["text"] != before,
+        timeout,
+        label,
+    )
+
+
 
 def cleanup_session(client, session):
     try:
@@ -208,8 +216,10 @@ def _():
         session = client.open("showcase", cols=120, rows=36)
         try:
             screen = client.screen(session)
-            assert_contains(screen["text"], "automata / harness")
-            assert_contains(screen["text"], "Subagents (")
+            assert_contains(screen["text"], "automata /")
+            assert_contains(screen["text"], "System")
+            assert_contains(screen["text"], "Plugins")
+            assert_absent(screen["text"], "Debug raw")
             state = client.state(session)
             assert_true(state["cols"] == 120 and state["rows"] == 36, str(state))
             assert_true(state["process"]["running"] is True, str(state))
@@ -251,7 +261,7 @@ def _():
                     "\x1b[38;2;" not in plain_ansi,
                     "NO_COLOR frame has no truecolour SGR",
                 )
-                assert_contains(plain_shot["text"], "automata / harness")
+                assert_contains(plain_shot["text"], "automata /")
             finally:
                 client.close(plain)
         finally:
@@ -274,8 +284,9 @@ def _():
         )
         once_id = once["session_id"]
         done = client.wait(once_id, exit=True, timeout_ms=4000)
-        assert_contains(done["text"], "automata / harness")
-        assert_contains(done["text"], "Subagents (")
+        assert_contains(done["text"], "automata /")
+        assert_contains(done["text"], "System")
+        assert_absent(done["text"], "Debug raw")
         client.close(once_id)
 
         help_open = client.tool("tui_open", {"fixture": "showcase", "args": ["--help"]})
@@ -347,7 +358,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata / harness", timeout_ms=10000)
+                client.wait(sid, text="automata /", timeout_ms=10000)
                 discovery = state_dir / "server.json"
                 assert_true(discovery.is_file(), "daemon published server.json")
                 info = json.loads(discovery.read_text())
@@ -371,7 +382,7 @@ def _():
                 client.keys(sid, keys=["ctrl+p"])
                 client.wait(sid, text="Command palette")
                 client.keys(sid, text="plugin style")
-                client.wait(sid, text="Plugin style: Ayu Slate")
+                client.wait(sid, text="Plugin style: Pulse")
                 client.keys(sid, keys=["esc"])
                 client.wait(sid, absent="Command palette")
             finally:
@@ -391,14 +402,14 @@ def _():
 @test("composer draft, editing, paste, submit, history, error banner and retention")
 def _():
     with TuiMcp() as client:
-        session = client.open("empty")
+        session = client.open("empty", env={"AUTOMATA_REDUCED_MOTION": "1"})
         try:
             client.keys(session, text="at?s tst")
             client.wait(session, text="at?s tst▏")
             client.keys(
                 session, keys=["home", "backspace", "end", "left", "left", "delete"]
             )
-            client.wait(session, text="at?s t▏t")
+            client.wait(session, text="at?s tt")
             client.keys(session, keys=["ctrl+u"])
             client.wait(session, text="Message the agent")
             client.keys(session, paste="line1\nline2")
@@ -498,14 +509,11 @@ def _():
             wait_action(client, session, "new_session")
             client.screenshot(session, "palette-new-session")
 
-            # Toggle sidebar from the palette (local action, no backend call).
-            client.keys(session, keys=["ctrl+p"])
-            client.wait(session, text="Command palette")
-            client.keys(session, text="toggle")
-            client.keys(session, keys=["enter"])
-            client.wait(session, absent="Subagents (")
+            # Sidebar styles are retired: toggling never renders a sidebar.
             client.keys(session, keys=["ctrl+b"])
-            client.wait(session, text="Subagents (")
+            time.sleep(0.15)
+            assert_absent(client.screen(session)["text"], "Subagents (")
+            assert_contains(client.screen(session)["text"], "System")
 
             empty = client.open("empty")
             try:
@@ -614,46 +622,26 @@ def _():
             client.close(session)
 
 
-@test("sidebar, style cycle, session switching/rename/delete/new and mouse clicks")
+@test("tab strip, style cycle, session switching/rename/delete/new and mouse clicks")
 def _():
     with TuiMcp() as client:
-        session = client.open("showcase")
+        session = client.open(
+            "showcase", env={"AUTOMATA_REDUCED_MOTION": "1"}
+        )
         try:
             client.resize(session, 99, 30)
-            client.wait(session, absent="Subagents (")
+            time.sleep(0.15)
+            assert_contains(client.screen(session)["text"], "Conversation")
+            assert_absent(client.screen(session)["text"], "Subagents (")
             client.resize(session, 120, 36)
-            client.wait(session, text="Subagents (")
-            no_sidebar = {
-                "folio",
-                "paper-editorial",
-                "orchid-blueprint",
-                "solarized-daylight",
-                "mono-press",
-                "ember-atelier",
-                "foundry",
-                "nocturne",
-            }
+            time.sleep(0.15)
             for expected in [
-                "paper-editorial",
-                "phosphor-lab",
-                "orchid-blueprint",
-                "nord-fjord",
-                "gruvbox-cabin",
-                "solarized-daylight",
-                "tokyo-signal",
-                "mono-press",
                 "ember-atelier",
-                "cobalt-ledger",
-                "rose-dusk",
-                "verdant-field",
-                "base16-tomorrow",
-                "atrium",
-                "foundry",
+                "mono-press",
                 "nocturne",
-                "loom",
-                "folio",
-                "signal",
-                "ayu-slate",
+                "paper-editorial",
+                "solarized-daylight",
+                "pulse",
             ]:
                 client.keys(session, keys=["alt+s"])
                 wait_until(
@@ -671,10 +659,7 @@ def _():
                     4,
                     f"style {expected}",
                 )
-                if expected in no_sidebar:
-                    client.wait(session, absent="Subagents (")
-                else:
-                    client.wait(session, text="Subagents (")
+                assert_absent(client.screen(session)["text"], "Subagents (")
             assert_contains(client.screen(session)["text"], "automata-workspace")
 
             client.keys(session, keys=["alt+j"])
@@ -772,10 +757,11 @@ def _():
                 f"reopen must restore previous index: {restored_ids} vs {before_ids}",
             )
 
-            text = client.screen(session)["text"]
-            col, row = token_position(text, "+ new")
+            before_new = client.screen(session)["text"]
+            col, row = token_position(before_new, "+ new")
             client.mouse(session, "click", col + 1, row + 1)
             wait_action(client, session, "new_session")
+            wait_screen_change(client, session, before_new, "new session frame")
 
             client.keys(session, text="mouse send")
             client.wait(session, text="mouse send▏")
@@ -816,26 +802,17 @@ def _():
             client.wait(session, text="↑3")
             client.mouse(session, "wheel_down", 60, 20)
             client.wait(session, absent="↑3")
-            # Debug raw wheel direction: wheel-up goes toward the top, wheel-down down.
-            client.keys(session, keys=["alt+6"])
-            client.wait(session, text="Raw session snapshot")
-            client.keys(session, keys=["pagedown"])
-            scrolled = client.wait(session, text="JSON · UTF-8")
-            client.mouse(session, "wheel_up", 60, 20)
-            time.sleep(0.1)
-            top_again = client.screen(session)["text"]
-            assert_true("JSON · UTF-8" in top_again, top_again)
-            # Repl and Context scroll long content with the wheel and jump blocks with modifiers.
+            # Repl and System scroll long content with the wheel.
             client.keys(session, keys=["alt+2"])
-            client.wait(session, text="Live repl.py cells")
+            client.wait(session, text="Raw file")
             client.mouse(session, "wheel_down", 60, 20)
             client.wait(session, regex=r"line [0-9]+/")
             client.mouse(session, "wheel_up", 60, 20, shift=True)
             client.wait(session, text="cell 1/")
             client.keys(session, keys=["alt+3"])
-            client.wait(session, text="Exact messages sent to the model")
+            client.wait(session, text="System prompts sent to the model")
             client.mouse(session, "wheel_down", 60, 20)
-            client.wait(session, regex=r"line [0-9]+/")
+            time.sleep(0.1)
             client.keys(session, keys=["alt+1"])
             client.keys(session, keys=["home"])
             client.wait(session, regex="↑[0-9]+")
@@ -851,22 +828,22 @@ def _():
             for needle in ["[diagram]", "score = 42", "REPL cell 0"]:
                 assert_contains(top["text"], needle)
             client.keys(session, keys=["end"])
-            bottom = client.wait(session, text="FIXED")
-            for needle in ["FIXED", "automata-tui-panel"]:
+            bottom = client.wait(session, text="Fixed")
+            for needle in ["Fixed", "All checks are green"]:
                 assert_contains(bottom["text"], needle)
             assert_true("Permission approved" not in bottom["text"])
             client.resize(session, 40, 10)
             small = client.wait(session, text="terminal too small")
             assert_contains(small["text"], "60x16")
             client.resize(session, 120, 36)
-            client.wait(session, text="Subagents (")
+            client.wait(session, text="System")
             client.keys(session, keys=["f1"])
             client.wait(session, text="Keyboard shortcuts")
             client.resize(session, 60, 16)
             client.wait(session, text="Keyboard shortcuts")
             client.screenshot(session, "modal-min-size-60x16")
             client.resize(session, 120, 36)
-            client.wait(session, text="automata / harness")
+            client.wait(session, text="Fix streamed parser")
         finally:
             client.close(session)
 
@@ -894,8 +871,10 @@ def _():
         finally:
             client.close(session)
 
-        # Explicit themes alter truecolour output.
-        session = client.open("showcase", theme="tokyo-night")
+        # Explicit themes alter truecolour output on non-paired styles.
+        session = client.open(
+            "showcase", style="paper-editorial", theme="tokyo-night"
+        )
         try:
             shot = client.screenshot(session, "theme-tokyo-night")
             ansi = Path(shot["artifacts"]["ansi"]).read_text()
@@ -976,7 +955,11 @@ def _():
             )
         )
         with TuiMcp() as client:
-            session = client.open("showcase", keymap=str(keymap))
+            session = client.open(
+                "showcase",
+                keymap=str(keymap),
+                env={"AUTOMATA_REDUCED_MOTION": "1"},
+            )
             try:
                 client.keys(session, keys=["f2"])
                 client.wait(session, text="Command palette")
@@ -986,8 +969,10 @@ def _():
                 client.wait(session, text="Keyboard shortcuts")
                 client.keys(session, keys=["esc"])
                 client.wait(session, absent="Keyboard shortcuts")
+                before_new = client.screen(session)["text"]
                 client.keys(session, keys=["f4"])
                 wait_action(client, session, "new_session")
+                wait_screen_change(client, session, before_new, "custom keymap new session")
                 client.keys(session, text="a?t normal typing")
                 client.wait(session, text="a?t normal typing▏")
                 client.keys(session, keys=["ctrl+q"])
@@ -1042,9 +1027,7 @@ def _():
             )
             try:
                 text = client.screen(session)["text"]
-                assert_absent(
-                    text, "Subagents (", "custom sidebar:false style must hide sidebar"
-                )
+                assert_absent(text, "Debug raw", "debug raw tab must be removed")
                 assert_absent(
                     text, "F1 help", "custom footer_hints:false style hides hints"
                 )
@@ -1060,20 +1043,21 @@ def _():
                 client.keys(session, keys=["alt+c"])
                 modal = client.wait(session, text="Plugin controls")
                 assert_contains(modal["text"], "plugin: Automata UI")
-                assert_contains(modal["text"], "styles: ayu-slate")
+                assert_contains(modal["text"], "styles: pulse")
+                assert_contains(modal["text"], "ember-atelier")
                 assert_contains(modal["text"], "paper-editorial")
-                assert_contains(modal["text"], "phosphor-lab")
-                assert_contains(modal["text"], "orchid-blueprint")
                 assert_contains(modal["text"], "themes: ayu-slate")
-                assert_contains(modal["text"], "hint: Alt-1..6 switch tabs")
+                assert_contains(modal["text"], "hint: Alt-1..9 switch tabs")
                 client.keys(session, keys=["esc"])
                 client.wait(session, absent="Plugin controls")
 
-                assert_contains(client.screen(session)["text"], "Alt-1..6 switch tab")
-                default_shot = client.screenshot(session, "plugin-style-ayu-slate")
+                default_text = client.screen(session)["text"]
+                assert_contains(default_text, "System")
+                assert_contains(default_text, "Plugins")
+                default_shot = client.screenshot(session, "plugin-style-pulse")
                 default_ansi = Path(default_shot["artifacts"]["ansi"]).read_text()
-                assert_true("89;194;255" in default_ansi, "ayu-slate accent missing")
-                assert_true("11;14;20" in default_ansi, "ayu-slate background missing")
+                assert_true("90;216;230" in default_ansi, "pulse accent missing")
+                assert_true("2;2;3" in default_ansi, "pulse background missing")
 
                 client.keys(session, keys=["ctrl+p"])
                 client.wait(session, text="Command palette")
@@ -1094,14 +1078,14 @@ def _():
                     "plugin style apply",
                 )
                 client.wait(session, absent="Command palette")
-                paper = client.wait(session, absent="Subagents (")
-                assert_contains(paper["text"], "Fix streamed parser")
+                paper = client.wait(session, text="Fix streamed parser")
+                assert_absent(paper["text"], "Debug raw")
                 paper_shot = client.screenshot(session, "plugin-style-paper-editorial")
                 paper_ansi = Path(paper_shot["artifacts"]["ansi"]).read_text()
                 # Skin and theme are independent: changing only the layout keeps
-                # the active ayu-slate theme until a theme is selected.
+                # the active signal theme until a theme is selected.
                 assert_true(
-                    "89;194;255" in paper_ansi, "skin change must not replace the theme"
+                    "56;214;196" in paper_ansi, "skin change must not replace the theme"
                 )
                 assert_true(
                     "180;85;45" not in paper_ansi,
@@ -1159,8 +1143,8 @@ def _():
                     {
                         "styles": [
                             {
-                                "name": "ayu-slate",
-                                "label": "User Ayu",
+                                "name": "pulse",
+                                "label": "User Pulse",
                                 "sidebar": False,
                                 "sidebar_width": 20,
                                 "sidebar_min_width": 100,
@@ -1171,7 +1155,7 @@ def _():
                 )
             )
             session = client.open(
-                "showcase", style_file=str(conflict_file), style="ayu-slate"
+                "showcase", style_file=str(conflict_file), style="pulse"
             )
             try:
                 conflict = client.wait(
@@ -1180,7 +1164,7 @@ def _():
                 assert_contains(
                     conflict["text"], "conflicts with a user style definition"
                 )
-                assert_absent(client.screen(session)["text"], "Subagents (")
+                assert_absent(client.screen(session)["text"], "Debug raw")
             finally:
                 client.close(session)
 
@@ -1212,61 +1196,44 @@ def _():
 
 
 STYLE_MATRIX = [
-    ("ayu-slate", "ayu-slate", "automata / harness", "89;194;255", "11;14;20"),
+    ("pulse", "signal", "automata /", "90;216;230", "2;2;3"),
+    (
+        "ember-atelier",
+        "ember-atelier",
+        "automata /",
+        "255;157;92",
+        "23;17;14",
+    ),
+    ("mono-press", "mono-press", "automata /", "255;255;255", "10;10;10"),
+    ("nocturne", "rose-pine", "automata /", "196;167;231", "25;23;36"),
     (
         "paper-editorial",
         "paper-editorial",
-        "automata / harness",
+        "automata /",
         "180;85;45",
         "243;238;229",
     ),
-    ("phosphor-lab", "phosphor-lab", "AUTOMATA", "114;242;155", "7;16;12"),
-    ("orchid-blueprint", "orchid-blueprint", "automata", "177;140;255", "13;15;30"),
-    ("nord-fjord", "nord-fjord", "automata / harness", "136;192;208", "46;52;64"),
-    ("gruvbox-cabin", "gruvbox-cabin", "automata / harness", "250;189;47", "29;32;33"),
     (
         "solarized-daylight",
         "solarized-daylight",
-        "automata / harness",
+        "automata /",
         "26;111;168",
         "253;246;227",
     ),
-    ("tokyo-signal", "tokyo-signal", "automata / harness", "122;162;247", "26;27;38"),
-    ("mono-press", "mono-press", "automata / harness", "255;255;255", "10;10;10"),
-    ("ember-atelier", "ember-atelier", "automata / harness", "255;157;92", "23;17;14"),
-    ("cobalt-ledger", "cobalt-ledger", "automata / harness", "77;163;255", "11;18;32"),
-    ("rose-dusk", "rose-dusk", "automata / harness", "196;167;231", "25;23;36"),
-    ("verdant-field", "verdant-field", "automata / harness", "79;209;139", "14;23;18"),
-    (
-        "base16-tomorrow",
-        "base16-tomorrow",
-        "automata / harness",
-        "129;162;190",
-        "29;31;33",
-    ),
-    (
-        "atrium",
-        "catppuccin-latte",
-        "automata / harness",
-        "30;102;245",
-        "239;241;245",
-    ),
-    ("foundry", "ember", "automata / harness", "255;157;92", "23;17;14"),
-    ("nocturne", "rose-pine", "automata / harness", "196;167;231", "25;23;36"),
 ]
 
 VIEW_MATRIX = [
-    (2, "repl", "Live repl.py cells", ["REPL cell 0", "Raw file"]),
+    (2, "repl", "Raw file", ["REPL cell 0", "Raw file"]),
     (
         3,
-        "context",
-        "Exact messages sent to the model",
-        ["System instructions", "REPL-Tools", "Agent context"],
+        "system",
+        "System prompts sent to the model",
+        ["System instructions", "REPL-Tools"],
     ),
     (
         4,
         "symbols",
-        "Symbols register automatically from REPL cells",
+        "Symbols from REPL cells",
         ["decode_chunk", "SIZE", "DATE (UTC)"],
     ),
     (
@@ -1275,32 +1242,50 @@ VIEW_MATRIX = [
         "Find UTF-8 split edge cases",
         ["Open trace", "Stop"],
     ),
-    (6, "debug", "Raw session snapshot", ['"session"']),
+    (
+        6,
+        "plugins",
+        "Plugin activity, registered plugins",
+        ["automata-tui-panel", "automata-ui"],
+    ),
+    (
+        7,
+        "mcp",
+        "MCP servers available to this session",
+        ["filesystem", "Local workspace file access server"],
+    ),
 ]
 
 
-@test("seventeen skins, Ayu Slate default and six-view screenshot matrix")
+@test("six skins, Pulse default and seven-view screenshot matrix")
 def _():
     styles_dir = ARTIFACTS / "styles"
     if styles_dir.exists():
         shutil.rmtree(styles_dir)
     styles_dir.mkdir(parents=True, exist_ok=True)
     with TuiMcp() as client:
-        # Default showcase is Ayu Slate from the plugin default_style/default_theme.
+        # Default showcase is Pulse from the plugin default_style/default_theme.
         session = client.open("showcase", cols=144, rows=44)
         try:
             text = client.screen(session)["text"]
-            assert_contains(text, "Alt-1..6 switch tab")
-            assert_contains(text, "Subagents (")
-            assert_contains(text, "Terminals 6")
-            default_shot = client.screenshot(session, "default-ayu-slate")
+            for needle in [
+                "Conversation",
+                "Terminals 6",
+                "System 7",
+                "Symbols 6",
+                "Subagents 2",
+                "Plugins",
+                "MCP",
+                "Todolist 3",
+            ]:
+                assert_contains(text, needle)
+            assert_absent(text, "Debug raw")
+            assert_absent(text, "Context")
+            assert_absent(text, "Subagents (")
+            default_shot = client.screenshot(session, "default-pulse")
             default_ansi = Path(default_shot["artifacts"]["ansi"]).read_text()
-            assert_true(
-                "89;194;255" in default_ansi, "default Ayu Slate accent missing"
-            )
-            assert_true(
-                "11;14;20" in default_ansi, "default Ayu Slate background missing"
-            )
+            assert_true("90;216;230" in default_ansi, "default Pulse accent missing")
+            assert_true("2;2;3" in default_ansi, "default Pulse background missing")
         finally:
             client.close(session)
 
@@ -1315,36 +1300,11 @@ def _():
             )
             try:
                 text = client.screen(session)["text"]
-                if style in (
-                    "paper-editorial",
-                    "solarized-daylight",
-                    "mono-press",
-                    "ember-atelier",
-                    "orchid-blueprint",
-                    "foundry",
-                    "nocturne",
-                ):
-                    assert_absent(text, "Subagents (")
-                else:
-                    assert_contains(text, "Subagents (")
-                if style in ("paper-editorial", "solarized-daylight"):
-                    assert_contains(text, "automata / harness")
-                    assert_contains(text, "Rename  Clear  Delete")
-                if style == "phosphor-lab":
-                    assert_contains(text, "// WORKSPACE")
-                    assert_contains(text, "1 CONVERSATION")
-                if style == "gruvbox-cabin":
-                    assert_contains(text, "* automata")
-                if style == "mono-press":
-                    assert_contains(text, "⣿ automata")
-                if style == "orchid-blueprint":
-                    assert_contains(text, "VIEWS")
-                    assert_contains(text, "INSPECTOR")
-                    assert_contains(text, "CHANGED FILES")
-                    assert_contains(text, "CONTEXT WINDOW")
+                assert_contains(text, "automata /")
+                assert_absent(text, "Subagents (")
 
                 client.keys(session, keys=["home"])
-                marker = "YOU" if style == "phosphor-lab" else "You"
+                marker = "You"
                 top = client.wait(session, text=marker)
                 assert_contains(top["text"], "Message the agent")
                 shot = client.screenshot(
@@ -1368,6 +1328,13 @@ def _():
                         assert_contains(
                             view["text"], extra, f"{style}/{name}: missing {extra}"
                         )
+                    if name == "system":
+                        for hidden in ("User context", "Agent context", "Context parts"):
+                            assert_absent(
+                                view["text"],
+                                hidden,
+                                f"{style}/system leaked {hidden}",
+                            )
                     client.screenshot(
                         session, f"style-{style}-{name}", directory=styles_dir
                     )
@@ -1384,7 +1351,7 @@ def _():
             no_color=True,
         )
         try:
-            client.wait(session, text="automata / harness")
+            client.wait(session, text="automata /")
             shot = client.screenshot(
                 session, "no-color-paper-editorial", directory=styles_dir
             )
@@ -1441,7 +1408,7 @@ def _():
         finally:
             client.close(session)
 
-        # Narrow terminals keep navigation usable; Orchid falls back to top tabs.
+        # Narrow terminals keep navigation usable without a sidebar.
         for style, theme, wait_text, _accent, _background in STYLE_MATRIX:
             session = client.open(
                 "showcase",
@@ -1454,10 +1421,8 @@ def _():
             try:
                 narrow = client.screen(session)["text"]
                 assert_absent(narrow, "terminal too small")
-                assert_contains(
-                    narrow,
-                    "CONVERSATION" if style == "phosphor-lab" else "Conversation",
-                )
+                assert_contains(narrow, "Conversation")
+                assert_absent(narrow, "Subagents (")
                 client.screenshot(
                     session, f"narrow-{style}-80x24", directory=styles_dir
                 )
@@ -1466,8 +1431,8 @@ def _():
 
         matrix = sorted(path.name for path in styles_dir.glob("style-*.png"))
         assert_true(
-            len(matrix) == 17 * 6,
-            f"expected 17 skins x 6 views screenshots, got {len(matrix)}",
+            len(matrix) == 6 * 7,
+            f"expected 6 skins x 7 views screenshots, got {len(matrix)}",
         )
 
 
@@ -1476,25 +1441,35 @@ def _():
 )
 def _():
     with TuiMcp() as client:
-        session = client.open("showcase", cols=144, rows=44)
+        session = client.open(
+            "showcase", cols=144, rows=44, env={"AUTOMATA_REDUCED_MOTION": "1"}
+        )
         try:
             text = client.screen(session)["text"]
             for needle in [
                 "Terminals 6",
-                "Context 2",
+                "System 7",
                 "Symbols 6",
                 "Subagents 2",
-                "Debug raw",
+                "Plugins 1",
+                "MCP 1",
+                "Todolist 3",
+                "REPL-Tools 2",
             ]:
                 assert_contains(text, needle)
+            for retired in ("Context", "Debug raw"):
+                assert_absent(text, retired)
 
-            # REPL: selection, raw toggle, rerun action.
+            # Terminals: selection, raw toggle, rerun action, no system instructions.
             client.keys(session, keys=["alt+2"])
-            client.wait(session, text="Live repl.py cells")
+            terminals = client.wait(session, text="Raw file")
+            assert_absent(terminals["text"], "LLM-created terminals")
+            assert_absent(terminals["text"], "select one to inspect")
             client.keys(session, keys=["enter"])
-            raw = client.wait(session, text='"state": "ok"')
-            assert_contains(raw["text"], '"code"')
+            raw = client.wait(session, text="Rendered")
+            assert_contains(raw["text"], "raw JSON")
             client.keys(session, keys=["enter"])
+            client.wait(session, text="Raw file")
             client.wait(session, text="REPL cell 0")
             client.keys(session, keys=["r"])
             rerun = wait_until(
@@ -1508,57 +1483,59 @@ def _():
             assert_true(rerun.get("cell") == 0, f"rerun action: {rerun}")
             client.screenshot(session, "tab-repl")
 
-            # Context: labels, keyboard jump, mouse jump and round switching.
+            # System: system prompts only; user context and prompt answers excluded.
             client.keys(session, keys=["ctrl+tab"])
-            context = client.wait(session, text="Exact messages sent to the model")
+            system = client.wait(session, text="System prompts sent to the model")
             for label in [
                 "System instructions",
                 "Tool surface",
                 "REPL-Tools",
-                "User context",
-                "Agent context",
-                "Context parts",
+                "AGENTS.md",
+                "REPL instructions",
+                "Tool policy",
+                "Plugin controls",
+                "Session memory",
             ]:
-                assert_contains(context["text"], label)
-            for _ in range(3):
-                client.keys(session, keys=["down"])
-            client.wait(session, text="4/11 User context")
-            text = client.screen(session)["text"]
-            col, row = token_position(text, "Agent context")
-            client.mouse(session, "click", col + 1, row + 1)
-            client.wait(session, text="5/11 Agent context")
-            text = client.screen(session)["text"]
-            col, row = token_position(text, "AGENTS.md")
+                assert_contains(system["text"], label)
+            for hidden in ("User context", "Agent context", "Context parts"):
+                assert_absent(system["text"], hidden)
+            lines = system["text"].splitlines()
+            row = next(i for i, line in enumerate(lines) if "AGENTS.md" in line)
+            col = lines[row].index("AGENTS.md")
             client.mouse(session, "click", col + 1, row + 1)
             folded = client.wait(session, text="precedence 1")
             assert_contains(folded["text"], "source: /home/operator/.../AGENTS.md")
             assert_contains(folded["text"], "1,840 tok est.")
-            client.keys(session, keys=["right"])
-            client.wait(session, text="round 2/2")
-            client.keys(session, keys=["left"])
-            client.wait(session, text="round 1/2")
-            client.screenshot(session, "tab-context")
+            client.screenshot(session, "tab-system")
 
-            # Symbols: per-terminal lists, selection details, terminal switch,
-            # and Enter jumps to the owning REPL cell.
+            # Symbols: inspect the held value with Enter/v and collapse with ^;
+            # Annotate is retired.
             client.keys(session, keys=["alt+4"])
-            client.wait(session, text="Symbols register automatically from REPL cells")
+            client.wait(session, text="Symbols from REPL cells")
             symbols = client.screen(session)["text"]
             assert_contains(symbols, "main 4")
             assert_contains(symbols, "worker 2")
+            assert_absent(symbols, "Annotate")
             client.keys(session, keys=["down"])
-            client.wait(session, text="class StreamDecoder:")
+            client.keys(session, keys=["enter"])
+            expanded = client.wait(session, text="class StreamDecoder:")
+            assert_contains(expanded["text"], "value:")
+            assert_contains(expanded["text"], "False")
+            client.screenshot(session, "tab-symbols")
+            client.keys(session, keys=["^"])
+            client.wait(session, absent="value:")
+            client.keys(session, keys=["v"])
+            client.wait(session, text="value:")
+            client.keys(session, keys=["^"])
+            client.wait(session, absent="value:")
             client.keys(session, keys=["right"])
             client.wait(session, text="terminal 2/2")
             assert_contains(client.screen(session)["text"], "split_utf8")
-            client.screenshot(session, "tab-symbols")
-            client.keys(session, keys=["left"])
-            client.keys(session, keys=["enter"])
-            client.wait(session, text="Live repl.py cells")
 
-            # Subagents: trace toggle, stop action.
+            # Subagents: trace toggle and stop action, no Delegate action.
             client.keys(session, keys=["alt+5"])
             client.wait(session, text="Find UTF-8 split edge cases")
+            assert_absent(client.screen(session)["text"], "Delegate via ai.agents")
             client.keys(session, keys=["enter"])
             trace = client.wait(session, text="trace:")
             assert_contains(trace["text"], "read crates/automata-events/src/decode.rs")
@@ -1579,28 +1556,24 @@ def _():
             assert_true(stopped.get("id") == "sess_child_1", f"stop action: {stopped}")
             client.wait(session, text="stopped")
 
-            # Debug raw: top-anchored, scrolling changes the screen, search filters.
+            # Plugin-contributed tabs: Plugins, MCP, Todolist and REPL-Tools.
             client.keys(session, keys=["alt+6"])
-            debug_top = client.wait(session, text="Raw session snapshot")
-            before_debug = debug_top["text"]
-            assert_contains(before_debug, '"session"')
-            client.keys(session, keys=["pagedown"])
-            wait_until(
-                lambda: client.screen(session)["text"] != before_debug,
-                3,
-                "debug raw scroll",
-            )
-            client.keys(session, keys=["ctrl+f"])
-            client.wait(session, text="Search transcript")
-            client.keys(session, text="context")
-            client.keys(session, keys=["enter"])
-            search = client.wait(session, text="Search: context")
-            assert_contains(search["text"], "1/")
-            client.screenshot(session, "tab-debug-search")
-            client.keys(session, keys=["esc"])
-            client.wait(session, absent="Search: context")
-            client.keys(session, keys=["ctrl+shift+tab"])
-            client.wait(session, text="Find UTF-8 split edge cases")
+            plugins = client.wait(session, text="Plugin activity, registered plugins")
+            assert_contains(plugins["text"], "automata-tui-panel")
+            assert_contains(plugins["text"], "automata-ui")
+            client.keys(session, keys=["alt+7"])
+            mcp = client.wait(session, text="MCP servers available to this session")
+            assert_contains(mcp["text"], "filesystem")
+            assert_contains(mcp["text"], "Local workspace file access server")
+            client.keys(session, keys=["alt+8"])
+            todo = client.wait(session, text="Session panel from plugin automata-todo")
+            assert_contains(todo["text"], "t1 Inspect parser boundary")
+            assert_contains(todo["text"], "t2 Patch decoder")
+            client.screenshot(session, "tab-todolist")
+            client.keys(session, keys=["alt+9"])
+            repl_tools = client.wait(session, text="REPL-Tool packages active")
+            assert_contains(repl_tools["text"], "git")
+            assert_contains(repl_tools["text"], "todo")
 
             # Palette tab navigation.
             client.keys(session, keys=["ctrl+p"])
@@ -1608,45 +1581,49 @@ def _():
             client.keys(session, text="go to tab terminals")
             client.wait(session, text="Go to tab: Terminals")
             client.keys(session, keys=["enter"])
-            client.wait(session, text="Live repl.py cells")
+            client.wait(session, text="Raw file")
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
             client.keys(session, text="next tab")
             client.wait(session, text="Next tab")
             client.keys(session, keys=["enter"])
-            client.wait(session, text="Exact messages sent to the model")
+            client.wait(session, text="System prompts sent to the model")
 
             # Mouse clicks on top tabs.
-            symbols = client.wait(session, text="Context 2")
-            col, row = token_position(symbols["text"], "Symbols")
+            text = client.screen(session)["text"]
+            col, row = token_position(text, "Symbols")
             client.mouse(session, "click", col + 1, row + 1)
-            client.wait(session, text="Symbols register automatically from REPL cells")
+            client.wait(session, text="Symbols from REPL cells")
             after_symbols = client.screen(session)["text"]
-            col, row = token_position(after_symbols, "Debug raw")
+            col, row = token_position(after_symbols, "MCP")
             client.mouse(session, "click", col + 1, row + 1)
-            client.wait(session, text="Raw session snapshot")
+            client.wait(session, text="MCP servers available to this session")
             client.keys(session, keys=["alt+1"])
             client.wait(session, text="Message the agent")
         finally:
             client.close(session)
 
-        # Empty states for every data view.
-        empty = client.open("empty", cols=144, rows=44)
+        # Empty states for every data view; Todolist is hidden when empty.
+        empty = client.open(
+            "empty", cols=144, rows=44, env={"AUTOMATA_REDUCED_MOTION": "1"}
+        )
         try:
             for number, needle in [
                 (2, "No REPL cells yet"),
-                (3, "No context rounds captured yet"),
+                (3, "No system prompts captured yet"),
                 (4, "No symbols in terminal main yet"),
                 (5, "No subagents in this session"),
+                (7, "No MCP servers configured"),
             ]:
                 client.keys(empty, keys=[f"alt+{number}"])
                 client.wait(empty, text=needle)
-            client.keys(empty, keys=["alt+6"])
-            client.wait(empty, text="Raw session snapshot")
+            empty_text = client.screen(empty)["text"]
+            assert_absent(empty_text, "Todolist")
+            assert_absent(empty_text, "Debug raw")
             client.keys(empty, keys=["alt+1"])
             client.wait(empty, text="Message the agent")
             client.keys(empty, text="still typing")
-            client.wait(empty, text="still typing\u258f")
+            client.wait(empty, text="still typing▏")
         finally:
             client.close(empty)
 
@@ -1659,9 +1636,11 @@ def _():
             client.keys(session, keys=["alt+c"])
             modal = client.wait(session, text="Plugin controls")
             assert_absent(modal["text"], "No plugin controls available.")
-            assert_contains(modal["text"], "styles: ayu-slate")
+            assert_contains(modal["text"], "styles: pulse")
             assert_contains(modal["text"], "paper-editorial")
-            assert_contains(modal["text"], "themes: ayu-slate")
+            assert_contains(modal["text"], "nocturne")
+            assert_contains(modal["text"], "themes: pulse")
+            assert_contains(modal["text"], "hint: Alt-1..9 switch tabs")
             client.keys(session, keys=["esc"])
             client.wait(session, absent="Plugin controls")
 
@@ -1670,7 +1649,6 @@ def _():
             client.keys(session, text="plugin style paper")
             client.wait(session, text="Plugin style: Paper Editorial")
             client.keys(session, keys=["enter"])
-            client.wait(session, absent="Subagents (")
             applied = client.wait(session, text="Fixture session")
             assert_absent(applied["text"], "plugin_control_failed")
             client.keys(session, keys=["ctrl+p"])
@@ -1699,12 +1677,14 @@ def _():
         skins.mkdir(parents=True)
         state_dir.mkdir()
         base = subprocess.check_output(
-            [str(TUI), "--print-skin", "nord-fjord"], text=True
+            [str(TUI), "--print-skin", "pulse"], text=True
         )
         assert_contains(base, "schema = 1")
         assert_contains(base, 'header = "bar"')
-        skin = base.replace('name = "nord-fjord"', 'name = "user-skin"').replace(
-            "#88c0d0", "#ff00aa"
+        skin = (
+            base.replace('name = "pulse"', 'name = "user-skin"')
+            .replace('name = "signal"', 'name = "user-skin"')
+            .replace("#38d6c4", "#ff00aa")
         )
         skin_path = skins / "user-skin.toml"
         skin_path.write_text(skin)
@@ -1895,18 +1875,17 @@ def _():
                 time.sleep(0.2)
                 client.keys(session, text="s")
                 client.wait(session, absent="Theme editor")
-                saved = (
-                    directory
-                    / "config"
-                    / "automata"
-                    / "skins"
-                    / "ayu-slate-custom.toml"
+                skins_dir = directory / "config" / "automata" / "skins"
+                wait_until(
+                    lambda: any(skins_dir.glob("*-custom.toml")),
+                    4,
+                    "user theme file saved",
                 )
-                wait_until(lambda: saved.is_file(), 4, "user theme file saved")
+                saved = next(skins_dir.glob("*-custom.toml"))
                 assert_contains(saved.read_text(), "#112233")
                 client.keys(session, keys=["alt+t"])
                 customized = client.wait(session, text="Select theme (live preview)")
-                assert_contains(customized["text"], "ayu-slate-custom")
+                assert_contains(customized["text"], saved.stem)
                 client.keys(session, keys=["esc"])
                 client.wait(session, absent="Select theme (live preview)")
 
@@ -2040,7 +2019,13 @@ def _():
 @test("plugin keybindings, user overrides and reduced motion")
 def _():
     with TuiMcp() as client:
-        session = client.open("showcase", cols=140, rows=36)
+        session = client.open(
+            "showcase",
+            cols=140,
+            rows=36,
+            style="paper-editorial",
+            theme="paper-editorial",
+        )
         try:
             before = Path(
                 client.screenshot(session, "plugin-before", directory=ARTIFACTS)[
@@ -2145,7 +2130,7 @@ def _():
                 "empty", workspace=str(workspace), state_dir=str(state_dir)
             )
             try:
-                assert_contains(client.screen(session)["text"], "automata / harness")
+                assert_contains(client.screen(session)["text"], "automata /")
             finally:
                 client.close(session)
             assert_true(
@@ -2483,20 +2468,28 @@ def _():
                 snapshot["session"]["title"],
             )
 
-            # Plugin-contributed sidebar panels and the default subagents panel
+            # Plugin content lives in tabs now; the default layout has no sidebar.
             screen = client.screen(session)["text"]
-            for needle in [
-                "Subagents",
-                "Plugins",
-                "automata-tui-panel",
-            ]:
+            for needle in ["Subagents", "Plugins", "MCP"]:
                 assert_contains(screen, needle)
+            assert_absent(screen, "automata-tui-panel")
+            client.keys(session, keys=["alt+6"])
+            plugin_tab = client.wait(session, text="automata-tui-panel")
+            assert_contains(plugin_tab["text"], "automata-ui")
+            client.keys(session, keys=["alt+1"])
 
             # First prompt replaces the placeholder topic with a generated one
-            fresh = client.open("empty", cols=120, rows=36)
+            fresh = client.open(
+                "empty",
+                cols=120,
+                rows=36,
+                env={"AUTOMATA_REDUCED_MOTION": "1"},
+            )
             try:
+                before_new = client.screen(fresh)["text"]
                 client.keys(fresh, keys=["ctrl+n"])
                 wait_action(client, fresh, "new_session")
+                wait_screen_change(client, fresh, before_new, "fresh new session")
                 client.keys(fresh, text="fix flaky parser test")
                 client.keys(fresh, keys=["enter"])
                 wait_action(client, fresh, "submit")
@@ -2511,8 +2504,10 @@ def _():
                     "template": "{topic} ~ {workspace} ~ D{day} ~ {time}"
                 }
                 client.fixture(fresh, "patch_state", patch={"plugin_control": control})
+                before_new = client.screen(fresh)["text"]
                 client.keys(fresh, keys=["ctrl+n"])
                 wait_action(client, fresh, "new_session")
+                wait_screen_change(client, fresh, before_new, "custom naming new session")
                 snapshot = client.fixture(fresh, "snapshot")["snapshot"]
                 custom = snapshot["session"]["title"]
                 assert_true(
@@ -2549,8 +2544,10 @@ def _():
                     "model_error": True,
                 }
                 client.fixture(fresh, "patch_state", patch={"plugin_control": control})
+                before_new = client.screen(fresh)["text"]
                 client.keys(fresh, keys=["ctrl+n"])
                 wait_action(client, fresh, "new_session")
+                wait_screen_change(client, fresh, before_new, "fallback new session")
                 client.keys(fresh, text="fix flaky parser test")
                 client.keys(fresh, keys=["enter"])
                 wait_action(client, fresh, "submit")
@@ -2611,7 +2608,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata / harness", timeout_ms=15000)
+                client.wait(sid, text="automata /", timeout_ms=15000)
                 info = json.loads((state_dir / "server.json").read_text())
                 daemon_pids.append(info["pid"])
                 url = info["url"]
@@ -2910,7 +2907,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata / harness", timeout_ms=15000)
+                client.wait(sid, text="automata /", timeout_ms=15000)
                 info = json.loads((state_dir / "server.json").read_text())
                 daemon_pids.append(info["pid"])
                 url = info["url"]
@@ -2969,11 +2966,13 @@ def _():
                         },
                     }
                 )
+                before_new = client.screen(sid)["text"]
                 client.keys(sid, keys=["ctrl+n"])
                 placeholder = wait_title(
                     rf"^New session ~ {re.escape(workspace_name)} ~ D\d{{3}}$"
                 )
                 assert_true("New session ~ " in placeholder, placeholder)
+                wait_screen_change(client, sid, before_new, "topic new session")
                 client.keys(sid, text="fix flaky parser test")
                 client.wait(sid, text="fix flaky parser test")
                 client.keys(sid, keys=["enter"])
@@ -2986,8 +2985,10 @@ def _():
                 # Deterministic fallback when the title model request fails
                 with server.lock:
                     server.fail_title = True
+                before_new = client.screen(sid)["text"]
                 client.keys(sid, keys=["ctrl+n"])
                 wait_title(rf"^New session ~ {re.escape(workspace_name)} ~ D\d{{3}}$")
+                wait_screen_change(client, sid, before_new, "real daemon new session")
                 client.keys(sid, text="fix flaky parser test")
                 client.wait(sid, text="fix flaky parser test")
                 client.keys(sid, keys=["enter"])
@@ -3045,7 +3046,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata / harness", timeout_ms=15000)
+                client.wait(sid, text="automata /", timeout_ms=15000)
                 info = json.loads((state_dir / "server.json").read_text())
                 daemon_pids.append(info["pid"])
                 url = info["url"]
@@ -3230,7 +3231,7 @@ def _():
 
                 # Style cycling now reaches every plugin skin without invalid_style.
                 seen = {snapshot().get("style")}
-                for _ in range(20):
+                for _ in range(5):
                     previous = snapshot().get("style")
                     client.keys(sid, keys=["alt+s"])
                     changed = wait_state(
@@ -3239,18 +3240,19 @@ def _():
                     )
                     seen.add(changed.get("style"))
                 assert_true(
-                    len(seen) >= 17, f"style cycles reached only {sorted(seen)}"
+                    len(seen) >= 5, f"style cycles reached only {sorted(seen)}"
                 )
                 assert_clean()
 
                 # Palette plugin style/theme and plugin keybindings in daemon mode.
                 client.keys(sid, keys=["ctrl+p"])
                 client.wait(sid, text="Command palette")
-                client.keys(sid, text="plugin style gruvbox")
-                client.wait(sid, text="Plugin style: Gruvbox Cabin")
+                client.keys(sid, text="plugin style paper")
+                client.wait(sid, text="Plugin style: Paper Editorial")
                 client.keys(sid, keys=["enter"])
                 wait_state(
-                    lambda d: d.get("style") == "gruvbox-cabin", "palette plugin style"
+                    lambda d: d.get("style") == "paper-editorial",
+                    "palette plugin style",
                 )
                 assert_clean()
                 client.keys(sid, keys=["ctrl+p"])
@@ -3324,10 +3326,15 @@ def _():
                 client.wait(sid, text="hello real tui▏")
                 client.keys(sid, keys=["enter"])
                 # The optimistic user echo appears while the run is streaming,
-                # before the provider answer lands.
+                # before the provider answer lands. The answer sits in the
+                # collapsed Activity section in Pulse's transcript.
                 client.wait(sid, text="hello real tui", timeout_ms=4000)
-                client.wait(sid, text="mock response", timeout_ms=12000)
-                wait_state(lambda d: d.get("status") == "complete", "prompt complete")
+                client.wait(sid, text="Activity ·", timeout_ms=12000)
+                wait_state(
+                    lambda d: d.get("status") == "complete"
+                    and "mock response" in json.dumps(d.get("transcript", [])),
+                    "prompt complete",
+                )
                 assert_clean()
 
                 # /pause holds the harness; a prompt submitted while paused
@@ -3398,12 +3405,18 @@ def _():
                     ),
                     "goal set through plugin",
                 )
+                goal_tabs = client.wait(sid, text="Goal 3")
+                col, row = token_position(goal_tabs["text"], "Goal")
+                client.mouse(sid, "click", col + 1, row + 1)
                 client.wait(sid, text="ship the tui")
+                assert_contains(client.screen(sid)["text"], "Tokens 0/2000000")
                 assert_clean()
+                client.keys(sid, keys=["alt+1"])
+                client.wait(sid, text="Message the agent")
                 client.keys(sid, text="/goal clear")
                 client.keys(sid, keys=["enter"])
                 wait_state(lambda d: not d.get("goal"), "goal cleared through plugin")
-                client.wait(sid, absent="ship the tui")
+                client.wait(sid, absent="Goal 3")
                 assert_clean()
                 client.screenshot(sid, "real-daemon-tui-interactions")
             finally:

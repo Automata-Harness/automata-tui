@@ -53,17 +53,17 @@ async function waitStatus(status) {
 }
 
 try {
-  const opened = await call('open', { backend, width: 120, height: 40, style: 'loom' });
+  const opened = await call('open', { backend, width: 120, height: 40, style: 'pulse' });
   if (opened.error) throw new Error(opened.error);
   assert(opened.result.ok === true, 'open ok');
   assert(opened.result.session.startsWith('sess_'), 'session id');
   assert(
-    opened.result.text.includes('automata / harness') && opened.result.text.includes('Subagents ('),
+    opened.result.text.includes('automata /') && opened.result.text.includes('MCP'),
     'opened frame',
   );
   assert(
-    opened.result.text.includes('Plugins') && opened.result.text.includes('automata-tui-panel'),
-    'plugin pane projected',
+    opened.result.text.includes('Plugins') && opened.result.text.includes('System'),
+    'plugin and system tabs present',
   );
   fs.writeFileSync(path.join(artifacts, 'tui-bridge-open.txt'), opened.result.text);
 
@@ -72,7 +72,7 @@ try {
   const palette = await snapshot('palette');
   assert(palette.text.includes('Command palette'), 'palette overlay via bridge');
 
-  const styled = await call('act', { action: { type: 'set_style', style: 'signal' } });
+  const styled = await call('act', { action: { type: 'set_style', style: 'nocturne' } });
   assert(!styled.error && styled.result.ok, 'style action');
 
   await call('act', { action: { type: 'reset', scenario: 'empty' } });

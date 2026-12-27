@@ -71,6 +71,7 @@ use automata_tui::preferences::{Preferences, path_in_config_root};
 use automata_tui::{Keymap, ViewState, render_snapshot_view, style_theme};
 use automata_ui::server::{BackendOptions, ensure_backend};
 use crossterm::terminal;
+use serde_json::Value;
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -85,7 +86,7 @@ fn main() -> std::process::ExitCode {
     let mut bridge = false;
     let mut keymap_path: Option<PathBuf> = None;
     let mut theme: Option<String> = None;
-    let mut style = String::from("loom");
+    let mut style = String::from("pulse");
     let mut style_explicit = false;
     let mut workspace: Option<PathBuf> = None;
     let mut port: Option<u16> = None;
@@ -94,8 +95,9 @@ fn main() -> std::process::ExitCode {
     let mut style_file: Option<PathBuf> = None;
     let mut repl_style: Option<automata_tui::style::ReplStyle> = None;
     let mut theme_file: Option<PathBuf> = None;
-    let mut initial_tab: Option<automata_tui::tabs::Tab> = None;
+    let mut initial_view: Option<String> = None;
     let mut trace_open = false;
+    let mut inspect_symbols = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -122,24 +124,14 @@ fn main() -> std::process::ExitCode {
             }
             "--view" => {
                 index += 1;
-                let Some(name) = args.get(index).map(String::as_str) else {
+                let Some(name) = args.get(index).cloned() else {
                     eprintln!("automata-tui: --view needs a view name");
                     return std::process::ExitCode::from(2);
                 };
-                initial_tab = match name.to_ascii_lowercase().as_str() {
-                    "conversation" => Some(automata_tui::tabs::Tab::Conversation),
-                    "terminals" | "repl" => Some(automata_tui::tabs::Tab::Repl),
-                    "context" => Some(automata_tui::tabs::Tab::Context),
-                    "symbols" => Some(automata_tui::tabs::Tab::Symbols),
-                    "subagents" | "agents" => Some(automata_tui::tabs::Tab::Subagents),
-                    "debug" | "debug-raw" => Some(automata_tui::tabs::Tab::DebugRaw),
-                    _ => {
-                        eprintln!("automata-tui: unknown view `{name}`");
-                        return std::process::ExitCode::from(2);
-                    }
-                };
+                initial_view = Some(name);
             }
             "--trace" => trace_open = true,
+            "--inspect-symbols" => inspect_symbols = true,
             "--print-skin" => {
                 index += 1;
                 print_skin = args.get(index).cloned();
@@ -154,7 +146,7 @@ fn main() -> std::process::ExitCode {
                 style = args
                     .get(index)
                     .cloned()
-                    .unwrap_or_else(|| String::from("loom"));
+                    .unwrap_or_else(|| String::from("pulse"));
                 style_explicit = true;
             }
             "--theme" => {
@@ -196,7 +188,7 @@ fn main() -> std::process::ExitCode {
             "--no-start" => no_start = true,
             "--help" | "-h" => {
                 println!(
-                    "usage: automata-tui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]\n       [--style NAME --style-file FILE --repl-style notebook|ledger|instrument]\n       [--theme NAME --theme-file FILE --keymap FILE]\n       [--width N --height N --once --color]\n       [--view conversation|terminals|context|symbols|subagents|debug] [--trace]"
+                    "usage: automata-tui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]\n       [--style NAME --style-file FILE --repl-style notebook|ledger|instrument]\n       [--theme NAME --theme-file FILE --keymap FILE]\n       [--width N --height N --once --color]\n       [--view conversation|terminals|system|symbols|subagents|plugins|mcp|todolist|<plugin-tab>] [--trace]"
                 );
                 return std::process::ExitCode::SUCCESS;
             }
@@ -355,10 +347,31 @@ fn main() -> std::process::ExitCode {
         let width = width.unwrap_or(120);
         let height = height.unwrap_or(36);
         let mut view = ViewState::default();
-        if let Some(tab) = initial_tab {
-            view.tab = tab;
+        if let Some(name) = initial_view.as_deref() {
+            match automata_tui::tabs::resolve_tab_target(&snapshot, name) {
+                Some(automata_tui::tabs::TabTarget::Core(tab)) => view.tab = tab,
+                Some(automata_tui::tabs::TabTarget::Plugin(id)) => view.switch_plugin_tab(&id),
+                None => {
+                    eprintln!("automata-tui: unknown view `{name}`");
+                    return std::process::ExitCode::from(2);
+                }
+            }
         }
         view.subagent_trace = trace_open;
+        if inspect_symbols {
+            if let Some(symbols) = snapshot.get("symbols").and_then(Value::as_array) {
+                for symbol in symbols {
+                    let terminal = symbol
+                        .get("terminal_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("main");
+                    let name = symbol.get("name").and_then(Value::as_str).unwrap_or("");
+                    if !name.is_empty() {
+                        view.expanded_symbols.insert(format!("{terminal}:{name}"));
+                    }
+                }
+            }
+        }
         view.style_spec = catalogs.resolve_style(&style);
         view.repl_style_override = repl_style;
         view.theme_override = catalogs.themes.get(&resolved_theme).ok().cloned();
@@ -459,6 +472,27 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+fn is_retired_sidebar_style(name: &str) -> bool {
+    matches!(
+        name,
+        "ayu-slate"
+            | "loom"
+            | "folio"
+            | "signal"
+            | "phosphor-lab"
+            | "orchid-blueprint"
+            | "nord-fjord"
+            | "gruvbox-cabin"
+            | "tokyo-signal"
+            | "cobalt-ledger"
+            | "rose-dusk"
+            | "verdant-field"
+            | "base16-tomorrow"
+            | "atrium"
+            | "foundry"
+    )
+}
+
 fn resolve_appearance(
     initial_style: &str,
     style_explicit: bool,
@@ -475,19 +509,24 @@ fn resolve_appearance(
             if catalogs.styles.get(saved).is_some() {
                 style = saved.to_owned();
                 saved_style_applied = true;
-            } else {
+            } else if !is_retired_sidebar_style(saved) {
                 warnings.push(format!(
                     "saved style `{saved}` is unavailable; falling back"
                 ));
             }
         }
-        if !saved_style_applied
-            && !ignore_plugin_default
-            && let Some(default) = catalogs.default_style.clone()
-        {
+        if ignore_plugin_default && !saved_style_applied {
+            // Fault-injection oracle: skipping the plugin default falls back
+            // to an old built-in reading layout instead of Pulse.
+            style = String::from("paper-editorial");
+        } else if !saved_style_applied && let Some(default) = catalogs.default_style.clone() {
             style = default;
         }
     }
+    let saved_style_retired = !style_explicit
+        && preferences.style.as_deref().is_some_and(|saved| {
+            catalogs.styles.get(saved).is_none() && is_retired_sidebar_style(saved)
+        });
     let mut saved_theme_applied = false;
     let mut theme = if let Some(explicit) = explicit_theme {
         explicit.to_owned()
@@ -496,7 +535,9 @@ fn resolve_appearance(
     } else {
         let mut chosen = None;
         if let Some(saved) = preferences.theme.as_deref() {
-            if catalogs.themes.get(saved).is_ok() {
+            if saved_style_retired {
+                // A retired sidebar style's slot is replaced by Pulse's signal theme.
+            } else if catalogs.themes.get(saved).is_ok() {
                 chosen = Some(saved.to_owned());
                 saved_theme_applied = true;
             } else {
@@ -562,7 +603,6 @@ mod tests {
     use super::resolve_appearance;
     use automata_tui::custom::UiCatalogs;
     use automata_tui::preferences::Preferences;
-    use automata_tui::style_theme;
 
     fn saved_preferences(theme: Option<&str>, style: Option<&str>) -> Preferences {
         Preferences {
@@ -576,11 +616,11 @@ mod tests {
     #[test]
     fn saved_preferences_override_plugin_defaults() {
         let catalogs = UiCatalogs::bundled();
-        let preferences = saved_preferences(Some("paper-editorial"), Some("folio"));
+        let preferences = saved_preferences(Some("rose-pine"), Some("nocturne"));
         let (style, theme, style_applied, theme_applied, warnings) =
-            resolve_appearance("loom", false, None, &catalogs, &preferences, false);
-        assert_eq!(style, "folio");
-        assert_eq!(theme, "paper-editorial");
+            resolve_appearance("pulse", false, None, &catalogs, &preferences, false);
+        assert_eq!(style, "nocturne");
+        assert_eq!(theme, "rose-pine");
         assert!(style_applied);
         assert!(theme_applied);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -589,25 +629,25 @@ mod tests {
     #[test]
     fn explicit_cli_flags_win_over_saved_preferences() {
         let catalogs = UiCatalogs::bundled();
-        let preferences = saved_preferences(Some("paper-editorial"), Some("folio"));
+        let preferences = saved_preferences(Some("rose-pine"), Some("nocturne"));
         let (style, theme, style_applied, theme_applied, warnings) = resolve_appearance(
-            "loom",
+            "pulse",
             true,
-            Some("phosphor-lab"),
+            Some("paper-editorial"),
             &catalogs,
             &preferences,
             false,
         );
-        assert_eq!(style, "loom");
-        assert_eq!(theme, "phosphor-lab");
+        assert_eq!(style, "pulse");
+        assert_eq!(theme, "paper-editorial");
         assert!(!style_applied);
         assert!(!theme_applied);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
         let (style, theme, _, _, _) =
-            resolve_appearance("folio", true, None, &catalogs, &preferences, false);
-        assert_eq!(style, "folio");
-        assert_eq!(theme, style_theme("folio"));
+            resolve_appearance("pulse", true, None, &catalogs, &preferences, false);
+        assert_eq!(style, "pulse");
+        assert_eq!(theme, "signal");
     }
 
     #[test]
@@ -615,9 +655,9 @@ mod tests {
         let catalogs = UiCatalogs::bundled();
         let preferences = saved_preferences(Some("missing-theme"), Some("missing-style"));
         let (style, theme, style_applied, theme_applied, warnings) =
-            resolve_appearance("loom", false, None, &catalogs, &preferences, false);
-        assert_eq!(style, "ayu-slate");
-        assert_eq!(theme, "ayu-slate");
+            resolve_appearance("pulse", false, None, &catalogs, &preferences, false);
+        assert_eq!(style, "pulse");
+        assert_eq!(theme, "signal");
         assert!(!style_applied);
         assert!(!theme_applied);
         assert_eq!(warnings.len(), 2, "warnings: {warnings:?}");
@@ -638,9 +678,9 @@ mod tests {
         let catalogs = UiCatalogs::bundled();
         let preferences = Preferences::default();
         let (style, theme, style_applied, theme_applied, warnings) =
-            resolve_appearance("loom", false, None, &catalogs, &preferences, false);
-        assert_eq!(style, "ayu-slate");
-        assert_eq!(theme, "ayu-slate");
+            resolve_appearance("pulse", false, None, &catalogs, &preferences, false);
+        assert_eq!(style, "pulse");
+        assert_eq!(theme, "signal");
         assert!(!style_applied);
         assert!(!theme_applied);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -651,9 +691,9 @@ mod tests {
         let catalogs = UiCatalogs::bundled();
         let preferences = Preferences::default();
         let (style, theme, _, _, warnings) =
-            resolve_appearance("loom", false, None, &catalogs, &preferences, true);
-        assert_eq!(style, "loom");
-        assert_eq!(theme, style_theme("loom"));
+            resolve_appearance("pulse", false, None, &catalogs, &preferences, true);
+        assert_eq!(style, "paper-editorial");
+        assert_eq!(theme, "paper-editorial");
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     }
 

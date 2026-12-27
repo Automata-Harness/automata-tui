@@ -27,13 +27,19 @@ curl --retry 30 --retry-connrefused --retry-delay 0 -sf "http://127.0.0.1:$PORT/
 "$TARGET/debug/automata-tui" --backend "http://127.0.0.1:$PORT" --width 120 --height 36 --once >tests/tui/artifacts/tui-showcase-120x36.txt
 "$TARGET/debug/automata-tui" --backend "http://127.0.0.1:$PORT" --width 80 --height 24 --once >tests/tui/artifacts/tui-showcase-80x24.txt
 "$TARGET/debug/automata-tui" --backend "http://127.0.0.1:$PORT" --width 40 --height 10 --once >tests/tui/artifacts/tui-too-small.txt
-grep -q "automata / harness" tests/tui/artifacts/tui-showcase-120x36.txt
+grep -q "automata /" tests/tui/artifacts/tui-showcase-120x36.txt
 grep -q "Fix streamed parser" tests/tui/artifacts/tui-showcase-120x36.txt
-grep -q "Subagents (" tests/tui/artifacts/tui-showcase-120x36.txt
+grep -q "System" tests/tui/artifacts/tui-showcase-120x36.txt
+grep -q "Plugins" tests/tui/artifacts/tui-showcase-120x36.txt
+grep -q "MCP" tests/tui/artifacts/tui-showcase-120x36.txt
 grep -q "Complete" tests/tui/artifacts/tui-showcase-120x36.txt
-grep -q "automata / harness" tests/tui/artifacts/tui-showcase-80x24.txt
+if grep -q "Debug raw" tests/tui/artifacts/tui-showcase-120x36.txt; then
+    echo "Debug raw tab must be removed"
+    exit 1
+fi
+grep -q "automata /" tests/tui/artifacts/tui-showcase-80x24.txt
 if grep -q "Subagents (" tests/tui/artifacts/tui-showcase-80x24.txt; then
-    echo "80x24 should hide sidebar"
+    echo "sidebar styles must not render"
     exit 1
 fi
 grep -q "terminal too small" tests/tui/artifacts/tui-too-small.txt

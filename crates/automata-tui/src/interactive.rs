@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::custom::UiCatalogs;
 use crate::fault;
-use crate::tabs::Tab;
+use crate::tabs::{Tab, TabTarget, plugin_tab_by_id, strip_targets};
 use crate::{
     BackendClient, BackendError, CellBuffer, HitMap, Keymap, ViewState, buffer_token_positions,
     filtered_palette_for_view, render_snapshot_view_frame,
@@ -141,7 +141,7 @@ pub fn run_interactive(
         let height = usize::from(*rows);
         // Context messages are fetched lazily only once the Context tab asks
         // for them; the lean polled state carries metadata only.
-        if view.tab == Tab::Context {
+        if view.plugin_tab.is_none() && view.tab == Tab::System {
             let current = state_revision(&last_state);
             if context_fetch_attempt != Some(current) && context_rounds_missing(&last_state) {
                 if let Ok(changed) = fill_context_rounds(client, &mut last_state)
@@ -769,7 +769,10 @@ pub fn run_interactive(
                     }
                     line.push_str(&format!(
                         " tab={} status={} transcript={}",
-                        view.tab.upper(),
+                        view.plugin_tab
+                            .as_deref()
+                            .map(str::to_ascii_uppercase)
+                            .unwrap_or_else(|| view.tab.upper().to_owned()),
                         status_of(&last_state),
                         last_state
                             .get("transcript")
@@ -1027,8 +1030,8 @@ fn handle_key(
     {
         return;
     }
-    if let Some(tab) = tab_shortcut(keymap, key, view) {
-        view.switch_tab(tab);
+    if let Some(target) = tab_shortcut(snapshot, keymap, key, view) {
+        view.switch_target(&target);
         return;
     }
     if let Some(action) = semantic
@@ -1066,7 +1069,7 @@ fn handle_key(
             view.search = None;
             view.search_selected = 0;
             view.scroll = 0;
-        } else if view.tab != Tab::Conversation {
+        } else if !view.is_conversation() {
             view.switch_tab(Tab::Conversation);
         } else if matches!(status_of(snapshot), "streaming" | "permission") {
             if !fault::active("swallow-cancel") {
@@ -1125,7 +1128,7 @@ fn handle_key(
         return;
     }
     if keymap.search.matches(key.code, key.modifiers) {
-        if view.tab == Tab::Conversation || view.tab == Tab::DebugRaw {
+        if view.is_conversation() {
             view.search_query = view.search.clone().unwrap_or_default();
             view.modal = Some(String::from("search"));
         }
@@ -1245,10 +1248,14 @@ fn handle_key(
         }
         return;
     }
-    if view.tab != Tab::Conversation {
+    if !view.is_conversation() {
         let area = crate::render::content_area(&view.style_spec, view, width, height);
         let resolved = resolved_theme(&view, theme, catalogs);
-        handle_tab_key(client, key, snapshot, view, area, &resolved);
+        if view.plugin_tab.is_some() {
+            handle_plugin_tab_key(client, key, snapshot, view, area, &resolved);
+        } else {
+            handle_tab_key(client, key, snapshot, view, area, &resolved);
+        }
         return;
     }
     if semantic == Some(SemanticAction::SendNow) {
@@ -1303,7 +1310,7 @@ fn handle_key(
             SemanticAction::MoveLineStart => {
                 view.draft_selection = None;
                 if view.draft.is_empty() {
-                    if view.tab == Tab::Conversation {
+                    if view.is_conversation() {
                         view.scroll_conversation(-100_000);
                     } else {
                         view.scroll = 1000;
@@ -1315,7 +1322,7 @@ fn handle_key(
             SemanticAction::MoveLineEnd => {
                 view.draft_selection = None;
                 if view.draft.is_empty() {
-                    if view.tab == Tab::Conversation {
+                    if view.is_conversation() {
                         view.jump_to_current();
                     } else {
                         view.scroll = 0;
@@ -1404,14 +1411,14 @@ fn handle_key(
             }
         }
         KeyCode::PageUp => {
-            if view.tab == Tab::Conversation {
+            if view.is_conversation() {
                 view.scroll_conversation(-8);
             } else {
                 view.scroll = view.scroll.saturating_add(8);
             }
         }
         KeyCode::PageDown => {
-            if view.tab == Tab::Conversation {
+            if view.is_conversation() {
                 view.scroll_conversation(8);
             } else {
                 view.scroll = view.scroll.saturating_sub(8);
@@ -1457,28 +1464,47 @@ fn handle_key(
     }
 }
 
-fn tab_shortcut(keymap: &Keymap, key: KeyEvent, view: &ViewState) -> Option<Tab> {
+fn active_strip_index(snapshot: &Value, view: &ViewState) -> usize {
+    let active = view.active_target();
+    strip_targets(snapshot)
+        .iter()
+        .position(|target| target == &active)
+        .unwrap_or(0)
+}
+
+fn tab_shortcut(
+    snapshot: &Value,
+    keymap: &Keymap,
+    key: KeyEvent,
+    view: &ViewState,
+) -> Option<TabTarget> {
     let bindings = [
-        (&keymap.tab_1, Tab::Conversation),
-        (&keymap.tab_2, Tab::Repl),
-        (&keymap.tab_3, Tab::Context),
-        (&keymap.tab_4, Tab::Symbols),
-        (&keymap.tab_5, Tab::Subagents),
-        (&keymap.tab_6, Tab::DebugRaw),
+        &keymap.tab_1,
+        &keymap.tab_2,
+        &keymap.tab_3,
+        &keymap.tab_4,
+        &keymap.tab_5,
+        &keymap.tab_6,
+        &keymap.tab_7,
+        &keymap.tab_8,
+        &keymap.tab_9,
     ];
-    for (binding, tab) in bindings {
+    let targets = strip_targets(snapshot);
+    for (index, binding) in bindings.iter().enumerate() {
         if binding.matches(key.code, key.modifiers) {
-            if fault::active("wrong-tab") && tab == Tab::Repl {
-                return Some(Tab::Context);
+            let target = targets.get(index)?;
+            if fault::active("wrong-tab") && target == &TabTarget::Core(Tab::Repl) {
+                return Some(TabTarget::Core(Tab::System));
             }
-            return Some(tab);
+            return Some(target.clone());
         }
     }
-    if keymap.next_tab.matches(key.code, key.modifiers) {
-        return Some(view.tab.next());
+    let current = active_strip_index(snapshot, view);
+    if keymap.next_tab.matches(key.code, key.modifiers) && !targets.is_empty() {
+        return Some(targets[(current + 1) % targets.len()].clone());
     }
-    if keymap.prev_tab.matches(key.code, key.modifiers) {
-        return Some(view.tab.previous());
+    if keymap.prev_tab.matches(key.code, key.modifiers) && !targets.is_empty() {
+        return Some(targets[(current + targets.len() - 1) % targets.len()].clone());
     }
     None
 }
@@ -1733,7 +1759,7 @@ fn handle_tab_key(
                 _ => {}
             }
         }
-        Tab::Context => {
+        Tab::System => {
             let rounds = snapshot
                 .get("context")
                 .and_then(|context| context.get("rounds"))
@@ -1745,7 +1771,7 @@ fn handle_tab_key(
             } else {
                 Some(&rounds[view.context_selected.min(round_len - 1)])
             };
-            let block_len = crate::view_blocks::context_blocks(snapshot, round).len();
+            let block_len = crate::view_blocks::system_prompt_blocks(snapshot, round).len();
             match key.code {
                 KeyCode::Up => {
                     move_selection(&mut view.context_block_selected, block_len, -1);
@@ -1811,6 +1837,9 @@ fn handle_tab_key(
             let terminal = &terminals[terminal_idx];
             let symbols = crate::views::symbols_for_terminal(snapshot, terminal);
             let len = symbols.len();
+            let selected_key = symbols
+                .get(view.symbols_selected.min(len.saturating_sub(1)))
+                .map(|symbol| crate::views::symbol_inspect_key(terminal, symbol));
             match key.code {
                 KeyCode::Up => move_selection(&mut view.symbols_selected, len, -1),
                 KeyCode::Down => move_selection(&mut view.symbols_selected, len, 1),
@@ -1835,27 +1864,22 @@ fn handle_tab_key(
                 KeyCode::Home => view.symbols_selected = 0,
                 KeyCode::End => view.symbols_selected = len.saturating_sub(1),
                 KeyCode::Enter => {
-                    if let Some(cell_n) = symbols
-                        .get(view.symbols_selected.min(len.saturating_sub(1)))
-                        .and_then(|item| item.get("cell_n"))
-                        .and_then(Value::as_u64)
-                    {
-                        view.tab = Tab::Repl;
-                        view.repl_selected = cell_n as usize;
-                        view.scroll = count_repl_before(snapshot, cell_n as usize);
+                    if let Some(key) = selected_key {
+                        if view.expanded_symbols.contains(&key) {
+                            view.expanded_symbols.remove(&key);
+                        } else {
+                            view.expanded_symbols.insert(key);
+                        }
                     }
                 }
-                KeyCode::Char('n') if plain => {
-                    if let Some(symbol) = symbols
-                        .get(view.symbols_selected)
-                        .and_then(|item| item.get("name"))
-                        .and_then(Value::as_str)
-                    {
-                        report_action(
-                            client,
-                            json!({"type": "annotate_symbol", "name": symbol}),
-                            view,
-                        );
+                KeyCode::Char('v') if plain => {
+                    if let Some(key) = selected_key {
+                        view.expanded_symbols.insert(key);
+                    }
+                }
+                KeyCode::Char('^') => {
+                    if let Some(key) = selected_key {
+                        view.expanded_symbols.remove(&key);
                     }
                 }
                 _ => {}
@@ -1897,19 +1921,72 @@ fn handle_tab_key(
                 _ => {}
             }
         }
-        Tab::DebugRaw => match key.code {
-            KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
-            KeyCode::Down => view.scroll = view.scroll.saturating_add(1),
-            KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(8),
-            KeyCode::PageDown => view.scroll = view.scroll.saturating_add(8),
-            KeyCode::Home => view.scroll = 0,
-            KeyCode::End => view.scroll = 1000,
-            KeyCode::Char('k') if plain => view.scroll = view.scroll.saturating_sub(1),
-            KeyCode::Char('j') if plain => view.scroll = view.scroll.saturating_add(1),
-            KeyCode::Char('g') if plain => view.scroll = 0,
-            KeyCode::Char('G') if plain => view.scroll = 1000,
+    }
+}
+
+fn handle_plugin_tab_key(
+    _client: &BackendClient,
+    key: KeyEvent,
+    snapshot: &Value,
+    view: &mut ViewState,
+    area: crate::paint::Rect,
+    _theme: &automata_ui::Theme,
+) {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    let Some(id) = view.plugin_tab.clone() else {
+        return;
+    };
+    let Some(tab) = plugin_tab_by_id(snapshot, &id) else {
+        view.switch_tab(Tab::Conversation);
+        return;
+    };
+    let page = area.h.saturating_sub(4).max(2);
+    if let crate::tabs::PluginTabKind::Panel(panel) = &tab.kind {
+        let items = panel
+            .get("items")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') if plain => {
+                move_selection(&mut view.plugin_selected, items, -1);
+            }
+            KeyCode::Down | KeyCode::Char('j') if plain => {
+                move_selection(&mut view.plugin_selected, items, 1);
+            }
+            KeyCode::PageUp => {
+                move_selection(&mut view.plugin_selected, items, -(page as isize));
+            }
+            KeyCode::PageDown => {
+                move_selection(&mut view.plugin_selected, items, page as isize);
+            }
+            KeyCode::Home | KeyCode::Char('g') if plain || key.code == KeyCode::Home => {
+                view.plugin_selected = 0;
+            }
+            KeyCode::End => view.plugin_selected = items.saturating_sub(1),
             _ => {}
-        },
+        }
+    } else {
+        let max_scroll = 10_000usize;
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') if plain => {
+                view.scroll = view.scroll.saturating_sub(1).min(max_scroll);
+            }
+            KeyCode::Down | KeyCode::Char('j') if plain => {
+                view.scroll = view.scroll.saturating_add(1).min(max_scroll);
+            }
+            KeyCode::PageUp => {
+                view.scroll = view.scroll.saturating_sub(page).min(max_scroll);
+            }
+            KeyCode::PageDown => {
+                view.scroll = view.scroll.saturating_add(page).min(max_scroll);
+            }
+            KeyCode::Home | KeyCode::Char('g') if plain || key.code == KeyCode::Home => {
+                view.scroll = 0;
+            }
+            KeyCode::End => view.scroll = max_scroll,
+            _ => {}
+        }
     }
 }
 
@@ -2973,6 +3050,12 @@ fn handle_click(
                 }
                 return;
             }
+            other if other.starts_with("plugin:item:") => {
+                if let Ok(index) = other.trim_start_matches("plugin:item:").parse::<usize>() {
+                    view.plugin_selected = index;
+                }
+                return;
+            }
             other if other.starts_with("panel:toggle:") => {
                 let id = other.trim_start_matches("panel:toggle:").to_owned();
                 if !view.collapsed_panels.remove(&id) {
@@ -3035,9 +3118,9 @@ fn handle_click(
                 if let Some(index) = other
                     .strip_prefix("tab:")
                     .and_then(|value| value.parse::<usize>().ok())
-                    && let Some(tab) = Tab::ALL.get(index)
+                    && let Some(target) = strip_targets(snapshot).get(index).cloned()
                 {
-                    view.switch_tab(*tab);
+                    view.switch_target(&target);
                     return;
                 }
             }
@@ -3099,9 +3182,9 @@ fn handle_click(
         }
         return;
     }
-    if let Some(tab) = tab_at_click(buffer, x, y, width, style, &view.style_spec, view) {
-        if view.tab != tab {
-            view.switch_tab(tab);
+    if let Some(target) = tab_at_click(buffer, x, y, width, style, &view.style_spec, snapshot) {
+        if view.active_target() != target {
+            view.switch_target(&target);
         }
         return;
     }
@@ -3151,21 +3234,15 @@ fn tab_at_click(
     buffer: &CellBuffer,
     x: usize,
     y: usize,
-    width: usize,
+    _width: usize,
     _style: &str,
     spec: &crate::style::StyleSpec,
-    view: &ViewState,
-) -> Option<Tab> {
+    snapshot: &Value,
+) -> Option<TabTarget> {
     let rail = spec.navigation == crate::style::Navigation::LeftRail
         && spec.tabs == crate::style::TabStyle::Rail
-        && spec.sidebar
-        && view.sidebar_visible
-        && width >= spec.sidebar_min_width;
+        && spec.sidebar;
     if rail {
-        let start = spec.header_height() + 4;
-        if x < spec.sidebar_width && y >= start && y < start + Tab::ALL.len() {
-            return Some(Tab::ALL[y - start]);
-        }
         return None;
     }
     let tabs_y = match spec.header {
@@ -3176,24 +3253,24 @@ fn tab_at_click(
         return None;
     }
     let row = buffer.row_text(y);
-    let mut best: Option<(usize, Tab)> = None;
-    for tab in Tab::ALL {
+    let mut best: Option<(usize, TabTarget)> = None;
+    for tab in crate::tabs::strip_tabs(snapshot) {
         let label = if spec.tabs == crate::style::TabStyle::Numbered {
-            tab.upper().to_owned()
+            tab.upper.clone()
         } else {
-            tab.label().to_owned()
+            tab.label.clone()
         };
         if let Some(col) = row.find(&label) {
             let width_cols = unicode_width::UnicodeWidthStr::width(label.as_str());
             if x >= col
                 && x < col + width_cols + 4
-                && best.is_none_or(|(best_col, _)| col >= best_col)
+                && best.as_ref().is_none_or(|(best_col, _)| col >= *best_col)
             {
-                best = Some((col, tab));
+                best = Some((col, tab.target));
             }
         }
     }
-    best.map(|(_, tab)| tab)
+    best.map(|(_, target)| target)
 }
 
 fn stop_selected_subagent(client: &BackendClient, snapshot: &Value, view: &mut ViewState) {
@@ -4389,7 +4466,7 @@ fn slash_menu_active(view: &ViewState) -> Option<String> {
         || view.picker.is_some()
         || view.theme_editor.is_some()
         || view.slash_dismissed
-        || view.tab != Tab::Conversation
+        || !view.is_conversation()
     {
         return None;
     }
@@ -4620,8 +4697,14 @@ fn plugin_keybindings(snapshot: &Value) -> Vec<(String, String, Vec<String>, Str
 fn plugin_context_matches(context: &str, view: &ViewState) -> bool {
     match context {
         "" | "global" => true,
-        "conversation" | "composer" => view.tab == Tab::Conversation,
-        other => other == view.tab.label().to_lowercase(),
+        "conversation" | "composer" => view.is_conversation(),
+        other => {
+            if let Some(plugin) = view.plugin_tab.as_deref() {
+                plugin.eq_ignore_ascii_case(other)
+            } else {
+                other == view.tab.label().to_lowercase()
+            }
+        }
     }
 }
 
@@ -4800,8 +4883,12 @@ fn invoke_plugin_command_args(
 }
 
 fn plugin_action_context(view: &ViewState, style: &str, theme: &str, args: &str) -> Value {
+    let tab = view
+        .plugin_tab
+        .clone()
+        .unwrap_or_else(|| view.tab.label().to_lowercase());
     let mut context = json!({
-        "tab": view.tab.label().to_lowercase(),
+        "tab": tab,
         "style": style,
         "theme": theme,
     });
@@ -4962,23 +5049,30 @@ fn handle_wheel(
     let area = crate::render::content_area(&view.style_spec, view, width, height);
     let block_jump =
         modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::SHIFT);
+    if let Some(id) = view.plugin_tab.clone() {
+        if let Some(tab) = crate::tabs::plugin_tab_by_id(snapshot, &id)
+            && let crate::tabs::PluginTabKind::Panel(panel) = &tab.kind
+        {
+            let items = panel
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            move_selection(&mut view.plugin_selected, items, if up { -1 } else { 1 });
+            return;
+        }
+        view.scroll = if up {
+            view.scroll.saturating_sub(3)
+        } else {
+            view.scroll.saturating_add(3)
+        };
+        return;
+    }
     match view.tab {
         Tab::Conversation => {
             if up {
                 view.scroll_conversation(-3);
             } else {
                 view.scroll_conversation(3);
-            }
-        }
-        Tab::DebugRaw => {
-            let pretty = crate::views::debug_raw_pretty(snapshot);
-            let lines = pretty.lines().count();
-            let content_h = area.h.saturating_sub(4).max(1);
-            let limit = lines.saturating_sub(content_h);
-            if up {
-                view.scroll = view.scroll.saturating_sub(3);
-            } else {
-                view.scroll = view.scroll.saturating_add(3).min(limit);
             }
         }
         Tab::Repl => {
@@ -4995,7 +5089,7 @@ fn handle_wheel(
                 };
             }
         }
-        Tab::Context => {
+        Tab::System => {
             if block_jump {
                 let rounds = snapshot
                     .get("context")
@@ -5007,7 +5101,7 @@ fn handle_wheel(
                 } else {
                     Some(&rounds[view.context_selected.min(rounds.len() - 1)])
                 };
-                let blocks = crate::view_blocks::context_blocks(snapshot, round);
+                let blocks = crate::view_blocks::system_prompt_blocks(snapshot, round);
                 if !blocks.is_empty() {
                     move_selection(
                         &mut view.context_block_selected,
@@ -6410,8 +6504,8 @@ fn execute_palette(
     catalogs: &mut UiCatalogs,
 ) {
     if let Some(name) = id.strip_prefix("tab:") {
-        if let Some(tab) = Tab::from_name(name) {
-            view.switch_tab(tab);
+        if let Some(target) = crate::tabs::resolve_tab_target(snapshot, name) {
+            view.switch_target(&target);
         }
         return;
     }
@@ -6430,14 +6524,17 @@ fn execute_palette(
         }
         return;
     }
-    if id == "tab_next" {
-        let tab = view.tab.next();
-        view.switch_tab(tab);
-        return;
-    }
-    if id == "tab_prev" {
-        let tab = view.tab.previous();
-        view.switch_tab(tab);
+    if id == "tab_next" || id == "tab_prev" {
+        let targets = strip_targets(snapshot);
+        if !targets.is_empty() {
+            let current = active_strip_index(snapshot, view);
+            let index = if id == "tab_next" {
+                (current + 1) % targets.len()
+            } else {
+                (current + targets.len() - 1) % targets.len()
+            };
+            view.switch_target(&targets[index]);
+        }
         return;
     }
     if let Some(action_id) = id.strip_prefix("plugin_action:") {
@@ -7310,29 +7407,6 @@ mod tests {
             &theme,
         );
         assert_eq!(view.scroll, 0);
-
-        view.tab = Tab::DebugRaw;
-        view.scroll = 20;
-        handle_wheel(
-            &snapshot,
-            &mut view,
-            true,
-            KeyModifiers::NONE,
-            100,
-            30,
-            &theme,
-        );
-        assert_eq!(view.scroll, 17);
-        handle_wheel(
-            &snapshot,
-            &mut view,
-            false,
-            KeyModifiers::NONE,
-            100,
-            30,
-            &theme,
-        );
-        assert_eq!(view.scroll, 20);
 
         view.tab = Tab::Repl;
         view.scroll = 0;

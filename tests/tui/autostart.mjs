@@ -104,8 +104,8 @@ try {
       timeout: 20000,
     });
     assert(result.status === 0, 'tui exit ' + result.status + ': ' + result.stderr);
-    assert(result.stdout.includes('automata / harness'), 'rendered title');
-    assert(result.stdout.includes('Subagents ('), 'rendered sidebar');
+    assert(result.stdout.includes('automata /'), 'rendered title');
+    assert(result.stdout.includes('System') && result.stdout.includes('Plugins'), 'rendered tabs');
     const discovery = path.join(state1, 'server.json');
     assert(fs.existsSync(discovery), 'daemon published server.json');
     const info = JSON.parse(fs.readFileSync(discovery, 'utf8'));
@@ -231,7 +231,7 @@ try {
       timeout: 20000,
     });
     assert(result.status === 0, 'tui exit ' + result.status + ': ' + result.stderr);
-    assert(result.stdout.includes('automata / harness'), 'rendered frame after stale cleanup');
+    assert(result.stdout.includes('automata /'), 'rendered frame after stale cleanup');
     const info = JSON.parse(fs.readFileSync(path.join(state4, 'server.json'), 'utf8'));
     assert(info.url === 'http://127.0.0.1:' + port4, 'published URL ' + info.url);
     assert(fs.existsSync(staleSocket), 'a fresh socket replaced the stale file');

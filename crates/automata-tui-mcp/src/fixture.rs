@@ -1087,7 +1087,8 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
             }
             let effects: Vec<Value> = match id {
                 "automata-ui.cycle-theme" | "ui-panels.cycle-theme" => {
-                    const THEMES: [&str; 17] = [
+                    const THEMES: [&str; 18] = [
+                        "signal",
                         "ayu-slate",
                         "paper-editorial",
                         "phosphor-lab",
@@ -1109,12 +1110,12 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                     let current = state
                         .get("theme")
                         .and_then(Value::as_str)
-                        .unwrap_or("ayu-slate");
+                        .unwrap_or("signal");
                     let next = THEMES
                         .iter()
                         .position(|name| *name == current)
                         .map(|index| THEMES[(index + 1) % THEMES.len()])
-                        .unwrap_or("ayu-slate");
+                        .unwrap_or("signal");
                     if let Some(object) = state.as_object_mut() {
                         object.insert(String::from("theme"), json!(next));
                     }
@@ -1122,8 +1123,8 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 }
                 "automata-ui.status" | "ui-panels.status" => vec![json!({
                     "type": "notify",
-                    "text": "automata-ui plugin active: 17 skins, theme ".to_owned()
-                        + state.get("theme").and_then(Value::as_str).unwrap_or("ayu-slate")
+                    "text": "automata-ui plugin active: 6 skins, theme ".to_owned()
+                        + state.get("theme").and_then(Value::as_str).unwrap_or("signal")
                 })],
                 "automata-ui.open-pane" | "ui-panels.open-pane" => {
                     vec![json!({"type": "open_pane", "pane": "ui-panels"})]
@@ -1244,27 +1245,13 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
         }
         "set_style" => {
             let style = action.get("style").and_then(Value::as_str).unwrap_or("");
-            const STYLES: [&str; 20] = [
-                "loom",
-                "folio",
-                "signal",
-                "ayu-slate",
-                "paper-editorial",
-                "phosphor-lab",
-                "orchid-blueprint",
-                "nord-fjord",
-                "gruvbox-cabin",
-                "solarized-daylight",
-                "tokyo-signal",
-                "mono-press",
+            const STYLES: [&str; 6] = [
+                "pulse",
                 "ember-atelier",
-                "cobalt-ledger",
-                "rose-dusk",
-                "verdant-field",
-                "base16-tomorrow",
-                "atrium",
-                "foundry",
+                "mono-press",
                 "nocturne",
+                "paper-editorial",
+                "solarized-daylight",
             ];
             if !STYLES.contains(&style) {
                 return Err(String::from("unknown style"));
@@ -1274,11 +1261,7 @@ fn apply_action_inner(state: &mut Value, action: &Value) -> Result<Option<Value>
                 object.insert(
                     String::from("theme"),
                     json!(match style {
-                        "folio" => "paper",
-                        "signal" => "signal",
-                        "loom" => "ayu-dark",
-                        "atrium" => "catppuccin-latte",
-                        "foundry" => "ember",
+                        "pulse" => "signal",
                         "nocturne" => "rose-pine",
                         other => other,
                     }),
@@ -1817,8 +1800,8 @@ fn base_snapshot() -> Value {
         "epoch": 1,
         "revision": 1,
         "status": "idle",
-        "style": "loom",
-        "theme": "ayu-dark",
+        "style": "pulse",
+        "theme": "signal",
         "workspace": {"name": "automata-workspace", "path": "/workspace/automata"},
         "session": {
             "id": "sess_fixture", "title": "Fixture session", "branch": "main",
@@ -2093,8 +2076,8 @@ pub fn scenario_value(name: &str) -> Option<Value> {
 fn terminal() -> Value {
     let mut state = base_snapshot();
     state["status"] = json!("complete");
-    state["style"] = json!("ayu-slate");
-    state["theme"] = json!("ayu-slate");
+    state["style"] = json!("pulse");
+    state["theme"] = json!("signal");
     state["session"]["title"] = json!("Terminal workspace");
     state["session"]["status"] = json!("complete");
     state["sessions"] = json!([
@@ -2242,8 +2225,8 @@ fn showcase() -> Value {
     let mut state = base_snapshot();
     state["revision"] = json!(1);
     state["status"] = json!("complete");
-    state["style"] = json!("ayu-slate");
-    state["theme"] = json!("ayu-slate");
+    state["style"] = json!("pulse");
+    state["theme"] = json!("signal");
     state["workspace"] = json!({"name": "automata-workspace", "path": "/workspace/automata"});
     state["session"]["title"] = json!("Fix streamed parser");
     state["session"]["branch"] = json!("fix/streamed-cells");
@@ -2358,8 +2341,8 @@ fn showcase() -> Value {
         {"id": "plan", "label": "Plan", "description": "Read-only planning and research"},
         {"id": "implementer", "label": "Build", "description": "Implement changes with full tools"}
     ]);
-    // The fixture projects the Go-generated bundled design system so every
-    // fixture session exercises the same 17 skins as plugin control v2.
+    // The fixture projects the bundled Pulse-era design system so every
+    // fixture session exercises the same sidebar-free styles as plugin control v2.
     state["plugin_control"] =
         serde_json::from_str(include_str!("../../automata-tui/src/bundled_skins.json"))
             .unwrap_or(Value::Null);
@@ -2375,7 +2358,32 @@ fn showcase() -> Value {
                 {"id": "automata-ui.open-pane", "label": "Open automata-ui pane", "keys": ["alt+b"], "context": "conversation"}
             ]),
         );
+        let sidebar = control
+            .entry(String::from("sidebar"))
+            .or_insert_with(|| json!([]));
+        if let Some(items) = sidebar.as_array_mut() {
+            items.push(json!({
+                "id": "todo",
+                "title": "Todos",
+                "plugin": "automata-todo",
+                "items": [
+                    {"id": "t1", "label": "t1 Inspect parser boundary", "state": "complete", "detail": {"title": "t1 \u{00b7} Inspect parser boundary", "subtitle": "implement \u{00b7} complete", "sections": [{"label": "Description", "text": "Inspect the chunk boundary and confirm the valid commit rule."}]}},
+                    {"id": "t2", "label": "t2 Patch decoder", "state": "active", "detail": {"title": "t2 \u{00b7} Patch decoder", "subtitle": "implement \u{00b7} active", "sections": [{"label": "Description", "text": "Wait for a closed, valid block before commit."}, {"label": "Evidence", "items": [{"text": "parser tests pass", "ok": true}]}]}},
+                    {"id": "t3", "label": "t3 Verify UTF-8 tails", "state": "open", "detail": {"title": "t3 \u{00b7} Verify UTF-8 tails", "subtitle": "implement \u{00b7} open", "sections": [{"label": "Description", "text": "Cover 2/3/4-byte tails."}]}}
+                ]
+            }));
+        }
     }
+    state["integrations"] = json!({
+        "plugins": [{"name": "automata-ui", "state": "running", "description": "Automata UI plugin adding an echo tool, inspector pane and theme."}],
+        "mcp": [{"name": "filesystem", "transport": "stdio", "state": "ready", "description": "Local workspace file access server."}],
+        "mcp_rejected": [],
+        "repl_tools": [
+            {"name": "git", "namespace": "git", "state": "active", "version": "0.1.0", "description": "Safe local Git inspection and writes."},
+            {"name": "todo", "namespace": "todo", "state": "active", "version": "0.3.0", "description": "Evidence-gated session todolist."}
+        ],
+        "addons": []
+    });
     state
 }
 

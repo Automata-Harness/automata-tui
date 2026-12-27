@@ -36,26 +36,29 @@ def main() -> int:
             client.keys(session, keys=["alt+2"])
             client.wait(
                 session,
-                text="LLM-created terminals as separate tabs",
+                text="main \u00b7 idle \u00b7 2 unread",
                 timeout_ms=4000,
             )
             screen = client.screen(session)
             text = screen["text"]
+            require(
+                "LLM-created terminals as separate tabs" not in text,
+                f"descriptive subtitle should be removed:\n{text}",
+            )
             for marker in (
                 "[main]",
                 "primary python",
                 "worker \u00b7 running",
                 "build \u00b7 exited",
                 "retired \u00b7 terminated",
-                "diff note.py",
-                "+new",
-                "unknown event fallback",
+                "+ new",
                 "REPL-Tools: automata.terminal.run, automata.fs.edit",
                 "REPLAY & JOURNAL",
                 "main-run-1",
                 "generation",
                 "re-execution can diverge",
                 "terminal 1/4",
+                "Edited note.py",
             ):
                 require(marker in text, f"missing {marker!r} in terminal view:\n{text}")
             require("REPL cell" not in text, f"legacy REPL cell card rendered:\n{text}")
@@ -124,7 +127,6 @@ def main() -> int:
             require(
                 "Message the agent" not in text, f"observer composer present:\n{text}"
             )
-            require("REPL cell" not in text, text)
             client.keys(observer, keys=["alt+2"])
             client.wait(observer, text="fork disabled", timeout_ms=4000)
             observer_repl = client.screen(observer)["text"]

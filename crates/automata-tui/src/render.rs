@@ -22,11 +22,10 @@ use crate::views::{
     tab_footer_hint,
 };
 
-const BUILTIN_PRESET_STYLES: [(&str, &str); 4] = [
-    ("ayu-slate", "Ayu Slate"),
+const BUILTIN_PRESET_STYLES: [(&str, &str); 3] = [
+    ("pulse", "Pulse"),
     ("paper-editorial", "Paper Editorial"),
-    ("phosphor-lab", "Phosphor Lab"),
-    ("orchid-blueprint", "Orchid Blueprint"),
+    ("nocturne", "Nocturne"),
 ];
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -601,8 +600,14 @@ pub struct ViewState {
     /// set, document renderers may cache work keyed by it; public/test callers
     /// leave it unset so every render is fresh.
     pub render_generation: Option<u64>,
-    /// Active main view.
+    /// Active core main view.
     pub tab: Tab,
+    /// Active plugin-contributed tab id; when set it overrides `tab`.
+    pub plugin_tab: Option<String>,
+    /// Selected item in a plugin-contributed panel tab.
+    pub plugin_selected: usize,
+    /// Saved scroll offset for each plugin tab id.
+    pub plugin_scrolls: std::collections::BTreeMap<String, usize>,
     /// Selected REPL cell index.
     pub repl_selected: usize,
     /// Whether the REPL detail shows raw JSON.
@@ -614,6 +619,8 @@ pub struct ViewState {
     /// Selected instruction fragment index (retained for compatibility).
     /// Selected symbol index.
     pub symbols_selected: usize,
+    /// Expanded symbol inspection keys (terminal + name).
+    pub expanded_symbols: std::collections::BTreeSet<String>,
     /// Selected terminal in the Symbols view.
     pub symbols_terminal_selected: usize,
     /// Selected subagent index.
@@ -747,18 +754,22 @@ impl Default for ViewState {
             provider_models: Vec::new(),
             provider_models_selected: 0,
             new_workspace_draft: String::new(),
-            style_spec: StyleSpec::builtin("loom").unwrap_or_default(),
+            style_spec: StyleSpec::builtin("pulse").unwrap_or_default(),
             repl_style_override: None,
             theme_override: None,
             plugin_hints: Vec::new(),
             plugin_label: None,
             render_generation: None,
             tab: Tab::Conversation,
+            plugin_tab: None,
+            plugin_selected: 0,
+            plugin_scrolls: std::collections::BTreeMap::new(),
             repl_selected: 0,
             repl_raw: false,
             context_selected: 0,
             context_block_selected: 0,
             symbols_selected: 0,
+            expanded_symbols: std::collections::BTreeSet::new(),
             symbols_terminal_selected: 0,
             subagents_selected: 0,
             subagent_trace: false,
@@ -1064,18 +1075,64 @@ impl ViewState {
         self.scroll = max_top.saturating_sub(top);
     }
 
-    /// Switch the active view while preserving per-tab scroll offsets.
+    /// Whether the conversation composer owns input in the active view.
+    #[must_use]
+    pub fn is_conversation(&self) -> bool {
+        self.plugin_tab.is_none() && self.tab == Tab::Conversation
+    }
+
+    /// The active core or plugin-contributed tab target.
+    #[must_use]
+    pub fn active_target(&self) -> crate::tabs::TabTarget {
+        match &self.plugin_tab {
+            Some(id) => crate::tabs::TabTarget::Plugin(id.clone()),
+            None => crate::tabs::TabTarget::Core(self.tab),
+        }
+    }
+
+    /// Switch the active core view while preserving per-tab scroll offsets.
     pub fn switch_tab(&mut self, tab: Tab) {
-        if self.tab == tab {
+        if self.tab == tab && self.plugin_tab.is_none() {
             return;
         }
-        self.tab_scroll[self.tab.index()] = self.scroll;
+        if let Some(current_plugin) = self.plugin_tab.take() {
+            self.plugin_scrolls.insert(current_plugin, self.scroll);
+        } else {
+            self.tab_scroll[self.tab.index()] = self.scroll;
+        }
         self.tab = tab;
         self.scroll = self.tab_scroll[tab.index()];
         self.repl_raw = false;
         self.subagent_trace = false;
         self.search = None;
         self.search_selected = 0;
+    }
+
+    /// Switch to a plugin-contributed tab while preserving scroll offsets.
+    pub fn switch_plugin_tab(&mut self, id: &str) {
+        if self.plugin_tab.as_deref() == Some(id) {
+            return;
+        }
+        if let Some(current_plugin) = self.plugin_tab.take() {
+            self.plugin_scrolls.insert(current_plugin, self.scroll);
+        } else {
+            self.tab_scroll[self.tab.index()] = self.scroll;
+        }
+        self.plugin_tab = Some(id.to_owned());
+        self.plugin_selected = 0;
+        self.scroll = *self.plugin_scrolls.get(id).unwrap_or(&0);
+        self.repl_raw = false;
+        self.subagent_trace = false;
+        self.search = None;
+        self.search_selected = 0;
+    }
+
+    /// Switch to a resolved core or plugin tab target.
+    pub fn switch_target(&mut self, target: &crate::tabs::TabTarget) {
+        match target {
+            crate::tabs::TabTarget::Core(tab) => self.switch_tab(*tab),
+            crate::tabs::TabTarget::Plugin(id) => self.switch_plugin_tab(id),
+        }
     }
 
     /// Build a view state carrying only a modal name.
@@ -1427,10 +1484,10 @@ fn palette_items_with_transparency(
             label: String::from("Previous tab"),
         },
     ];
-    for tab in Tab::ALL {
+    for tab in crate::tabs::strip_tabs(snapshot) {
         items.push(PaletteItem {
-            id: format!("tab:{}", tab.label().to_lowercase().replace(' ', "_")),
-            label: format!("Go to tab: {}", tab.label()),
+            id: format!("tab:{}", tab.label.to_lowercase().replace(' ', "_")),
+            label: format!("Go to tab: {}", tab.label),
         });
     }
     if let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) {
@@ -2162,9 +2219,9 @@ fn status_style(theme: &Theme, meta: &Meta) -> Style {
 
 fn tab_hint(spec: &StyleSpec) -> &'static str {
     match spec.tabs {
-        TabStyle::Numbered => "Alt-1..6 view  Ctrl-P cmd",
-        TabStyle::Underline => "Alt-1..6 switch view  Ctrl-B sessions",
-        _ => "Alt-1..6 switch tab  Ctrl-P commands",
+        TabStyle::Numbered => "Alt-1..9 view  Ctrl-Tab next  Ctrl-P cmd",
+        TabStyle::Underline => "Alt-1..9 view  Ctrl-Tab next  Ctrl-P cmds",
+        _ => "Alt-1..9 view  Ctrl-Tab next  Ctrl-P commands",
     }
 }
 
@@ -2195,19 +2252,21 @@ fn render_top_tabs(
         TabStyle::Underline => 2usize,
         _ => 1usize,
     };
-    let label_for = |tab: Tab, count: Option<usize>| -> String {
+    let tabs = crate::tabs::strip_tabs(snapshot);
+    let active_target = view.active_target();
+    let label_for = |index: usize, tab: &crate::tabs::StripTab| -> String {
         match spec.tabs {
-            TabStyle::Numbered => match count {
-                Some(count) => format!(" {} {} {} ", tab.index() + 1, tab.upper(), count),
-                None => format!(" {} {} ", tab.index() + 1, tab.upper()),
+            TabStyle::Numbered => match tab.count {
+                Some(count) => format!(" {} {} {} ", index + 1, tab.upper, count),
+                None => format!(" {} {} ", index + 1, tab.upper),
             },
-            TabStyle::Pills => match count {
-                Some(count) => format!(" {} {} ", tab.label(), count),
-                None => format!(" {} ", tab.label()),
+            TabStyle::Pills => match tab.count {
+                Some(count) => format!(" {} {} ", tab.label, count),
+                None => format!(" {} ", tab.label),
             },
-            _ => match count {
-                Some(count) => format!("{} {count}", tab.label()),
-                None => tab.label().to_owned(),
+            _ => match tab.count {
+                Some(count) => format!("{} {count}", tab.label),
+                None => tab.label.clone(),
             },
         }
     };
@@ -2216,8 +2275,8 @@ fn render_top_tabs(
     } else {
         1usize
     };
-    for tab in Tab::ALL {
-        tabs_total += text_width(&label_for(tab, tab.count(snapshot))) + gap;
+    for (index, tab) in tabs.iter().enumerate() {
+        tabs_total += text_width(&label_for(index, tab)) + gap;
     }
     let hint_start = if width > tabs_total + hint_w + 4 {
         width.saturating_sub(hint_w + 2)
@@ -2241,10 +2300,9 @@ fn render_top_tabs(
     };
     let available = hint_start.saturating_sub(1);
     let mut active_span = (0usize, 0usize);
-    for tab in Tab::ALL {
-        let count = tab.count(snapshot);
-        let active = view.tab == tab;
-        let label = label_for(tab, count);
+    for (index, tab) in tabs.iter().enumerate() {
+        let active = tab.target == active_target;
+        let label = label_for(index, tab);
         let needed = text_width(&label) + gap;
         if x + needed > available {
             if x < available {
@@ -2264,8 +2322,8 @@ fn render_top_tabs(
                 } else {
                     (fg(theme, "muted"), fg(theme, "warning").bold())
                 };
-                if let Some(count) = count {
-                    let base = format!(" {} {}", tab.index() + 1, tab.upper());
+                if let Some(count) = tab.count {
+                    let base = format!(" {} {}", (index + 1), tab.upper);
                     write(buffer, x, y, &base, available - x, style);
                     let off = text_width(&base);
                     write(
@@ -2292,8 +2350,8 @@ fn render_top_tabs(
                         if active { "bg" } else { "text" },
                     ),
                 );
-                if let Some(count) = count {
-                    let base = format!(" {} ", tab.label());
+                if let Some(count) = tab.count {
+                    let base = format!(" {} ", tab.label);
                     write(
                         buffer,
                         x,
@@ -2329,15 +2387,14 @@ fn render_top_tabs(
                 } else {
                     (fg(theme, "muted"), fg(theme, "faint"))
                 };
-                if let Some(count) = count {
-                    let base = tab.label().to_owned();
-                    write(buffer, x, y, &base, available - x, style);
+                if let Some(count) = tab.count {
+                    write(buffer, x, y, &tab.label, available - x, style);
                     write(
                         buffer,
-                        x + text_width(&base) + 1,
+                        x + text_width(&tab.label) + 1,
                         y,
                         &count.to_string(),
-                        available.saturating_sub(x + text_width(&base) + 1),
+                        available.saturating_sub(x + text_width(&tab.label) + 1),
                         count_style,
                     );
                 } else {
@@ -2360,15 +2417,14 @@ fn render_top_tabs(
                 } else {
                     (fg(theme, "muted"), fg(theme, "faint"))
                 };
-                if let Some(count) = count {
-                    let base = tab.label().to_owned();
-                    write(buffer, x, y, &base, available - x, style);
+                if let Some(count) = tab.count {
+                    write(buffer, x, y, &tab.label, available - x, style);
                     write(
                         buffer,
-                        x + text_width(&base) + 1,
+                        x + text_width(&tab.label) + 1,
                         y,
                         &count.to_string(),
-                        available.saturating_sub(x + text_width(&base) + 1),
+                        available.saturating_sub(x + text_width(&tab.label) + 1),
                         count_style,
                     );
                 } else {
@@ -2380,7 +2436,7 @@ fn render_top_tabs(
             active_span = (start, start + total);
         }
         regions.push(
-            format!("tab:{}", tab.index()),
+            format!("tab:{index}"),
             Rect::new(
                 start.min(width),
                 y,
@@ -3474,7 +3530,7 @@ fn plugin_display_name(snapshot: &Value) -> Option<String> {
         })
 }
 
-fn sidebar_state_glyph(state: &str) -> &'static str {
+pub(crate) fn sidebar_state_glyph(state: &str) -> &'static str {
     match state {
         "active" | "running" => "●",
         "complete" | "done" | "ok" | "success" => "✓",
@@ -4335,10 +4391,9 @@ fn render_inspector(
         let summary = match tab {
             Tab::Conversation => "Live transcript · 1 turn · 6 cells · 1 subagent",
             Tab::Repl => "Terminals / REPL cells · stdout, results and traceback",
-            Tab::Context => "Labeled context blocks with jump navigation",
-            Tab::Symbols => "Symbols defined by REPL cells, per terminal",
+            Tab::System => "System prompts only; user context and prompt answers are excluded",
+            Tab::Symbols => "Inspect symbols and the value held by each definition",
             Tab::Subagents => "Delegated runs, token usage and traces",
-            Tab::DebugRaw => "Read-only raw snapshot and event stream",
         };
         write(
             buffer,
@@ -8418,8 +8473,8 @@ fn render_pulse_welcome(buffer: &mut CellBuffer, snapshot: &Value, theme: &Theme
     let keys = [
         ("Ctrl-P", "commands and styles"),
         ("F1", "keyboard help"),
-        ("Alt-1..7", "conversation, terminals, context, debug"),
-        ("Enter", "send prompt"),
+        ("Alt-1..9", "core views and plugin tabs"),
+        ("Ctrl-Tab", "next tab"),
     ];
     let mut row = y + 2;
     for (key, label) in keys {
@@ -8479,7 +8534,11 @@ fn render_conversation(
         .get("transcript")
         .and_then(Value::as_array)
         .is_none_or(Vec::is_empty);
-    if spec.name == "pulse" && transcript_empty && view.search.is_none() {
+    let queue_empty = snapshot
+        .get("queue")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    if spec.name == "pulse" && transcript_empty && queue_empty && view.search.is_none() {
         render_pulse_welcome(buffer, snapshot, theme, area);
         view.conversation_metrics.set(ConversationMetrics {
             total_lines: 0,
@@ -9429,18 +9488,20 @@ fn render_dock_footer(
                 .get("subagents")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            let mut line = format!("\u{03bb} automata  {}  ctx {ctx_label}", meta.model);
+            let mut line = format!(
+                "{scroll_prefix}\u{03bb} automata  {}  ctx {ctx_label}",
+                meta.model
+            );
             if !budget.is_empty() {
                 line.push_str(&format!("  \u{00b7} {budget}"));
             }
             if agents > 0 {
                 line.push_str(&format!("  \u{203a}  {agents} agents"));
             }
-            if !queue_prefix.is_empty() {
-                line.push_str(&format!("  \u{203a}  {}", queue_prefix.trim()));
-            }
             line.push_str(&stream_suffix);
-            if w >= 88 {
+            if status == "permission" {
+                line.push_str("  \u{203a}  Enter send  Alt-A/D permission");
+            } else if w >= 88 {
                 line.push_str("  \u{203a}  F1 help  Ctrl-P commands  Shift-Tab agent");
             } else if w >= 64 {
                 line.push_str("  \u{203a}  F1 help  Ctrl-P");
@@ -9833,7 +9894,7 @@ fn render_snapshot_base(
             area.w,
             fg(theme, "muted"),
         );
-    } else if view.tab == Tab::Conversation {
+    } else if view.is_conversation() {
         let composer_h = composer_height_for(
             &view.draft,
             view.cursor,
@@ -9869,14 +9930,18 @@ fn render_snapshot_base(
         view.selection_clip
             .set(Some(SelectionClip::new(area.x, area.y, area.w, area.h)));
         render_tab_view(&mut buffer, snapshot, theme, view, area, regions);
+        let base_hint = if view.plugin_tab.is_some() {
+            "\u{2191}\u{2193} select/scroll   PgUp/PgDn scroll   Esc conversation   Ctrl-Tab next"
+        } else {
+            tab_footer_hint(view.tab)
+        };
         let hint = if show_footer_context {
             format!(
-                "{}   ctx {}",
-                tab_footer_hint(view.tab),
+                "{base_hint}   ctx {}",
                 context_percent_label(snapshot.get("context").unwrap_or(&Value::Null))
             )
         } else {
-            tab_footer_hint(view.tab).to_owned()
+            base_hint.to_owned()
         };
         let footer = if spec.footer_hints {
             hint
@@ -10859,21 +10924,7 @@ fn draw_modal(
                 ));
             }
             lines.extend(plugin_security_labels(snapshot));
-            let mut style_names: Vec<String> = snapshot
-                .get("plugin_control")
-                .and_then(|control| control.get("styles"))
-                .and_then(Value::as_array)
-                .map(|styles| {
-                    styles
-                        .iter()
-                        .filter_map(|item| item.get("name").and_then(Value::as_str))
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if style_names.is_empty() {
-                style_names = view.control_styles.clone();
-            }
+            let mut style_names: Vec<String> = view.control_styles.clone();
             if style_names.is_empty() {
                 style_names = BUILTIN_PRESET_STYLES
                     .iter()
@@ -10943,7 +10994,7 @@ fn draw_modal(
             }
             if hints.is_empty() {
                 hints = vec![
-                    String::from("Alt-1..6 switch tabs"),
+                    String::from("Alt-1..9 switch tabs"),
                     String::from("Ctrl-P palette: plugin styles/themes"),
                 ];
             }
@@ -11631,7 +11682,7 @@ mod selection_tests {
             ),
             (
                 serde_json::json!({"type": "say", "id": "c", "say_kind": "code", "title": "source", "text": "fn f() {}"}),
-                "SOURCE",
+                "source",
             ),
             (
                 serde_json::json!({"type": "cell", "id": "cell-0", "n": 0, "code": "print(1)", "state": "ok", "stdout": "1", "result": "", "annotations": []}),
@@ -11660,7 +11711,11 @@ mod selection_tests {
                         <= buffer.width()
                 );
             }
-            assert!(buffer.as_text().contains(needle), "{}", buffer.as_text());
+            assert!(
+                buffer.as_text().contains(needle),
+                "missing {needle}: {}",
+                buffer.as_text()
+            );
         }
         let snapshot = serde_json::json!({
             "status": "complete",
@@ -12337,9 +12392,10 @@ mod session_tab_tests {
     fn custom_pane_canvas_and_scene_render_and_unsupported_falls_back() {
         let mut view = ViewState::default();
         view.style_spec = crate::style::StyleCatalog::bundled()
-            .get("loom")
+            .get("pulse")
             .cloned()
             .unwrap_or_default();
+        view.switch_plugin_tab("plugins");
         let base = json!({
             "status": "idle",
             "session": {"id": "s1", "title": "Pane session", "status": "idle", "model": "m", "agent": "build", "branch": "main"},

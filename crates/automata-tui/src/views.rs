@@ -1,18 +1,15 @@
 //! Renderers for the non-conversation TUI views.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use automata_ui::Theme;
 use serde_json::Value;
 
 use crate::buffer::{CellBuffer, Style};
 use crate::highlighter::Language;
 use crate::paint::{
-    Rect, clip, fg, fill, highlighted_code_lines_for, highlighted_fence_lines, rule,
+    Rect, clip, clip_ellipsis, fg, fill, highlighted_code_lines_for, highlighted_fence_lines, rule,
     selected_index, solid, thousands, width, wrap, write, write_right, write_spans,
 };
-use crate::render::ViewState;
+use crate::render::{ViewState, sidebar_state_glyph};
 use crate::tabs::Tab;
 
 pub(crate) fn cell_language(cell: &Value) -> Language {
@@ -319,15 +316,18 @@ pub fn render_tab_view(
     if area.is_empty() {
         return;
     }
+    if view.plugin_tab.is_some() {
+        render_plugin_tab(buffer, snapshot, theme, view, area, regions);
+        return;
+    }
     match view.tab {
         Tab::Conversation => {}
         Tab::Repl => render_repl(buffer, snapshot, theme, view, area, regions),
-        Tab::Context => {
+        Tab::System => {
             crate::view_blocks::render_context(buffer, snapshot, theme, view, area, regions)
         }
         Tab::Symbols => render_symbols(buffer, snapshot, theme, view, area, regions),
         Tab::Subagents => render_subagents(buffer, snapshot, theme, view, area),
-        Tab::DebugRaw => render_debug_raw(buffer, snapshot, theme, view, area),
     }
 }
 
@@ -504,6 +504,83 @@ fn format_symbol_date(ms: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 
+pub(crate) fn symbol_inspect_key(terminal: &str, symbol: &Value) -> String {
+    format!("{terminal}:{}", text(symbol, "name"))
+}
+
+fn symbol_held_value(snapshot: &Value, symbol: &Value) -> String {
+    if let Some(value) = symbol.get("value")
+        && !value.is_null()
+    {
+        return match value {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string_pretty(other).unwrap_or_default(),
+        };
+    }
+    let cell_n = symbol.get("cell_n").and_then(Value::as_u64);
+    let cell_id = symbol.get("cell").and_then(Value::as_str);
+    let find_cell = |items: Vec<Value>| -> Option<Value> {
+        items.into_iter().find(|cell| {
+            cell_n.is_some_and(|n| cell.get("n").and_then(Value::as_u64) == Some(n))
+                || cell_id.is_some_and(|id| cell.get("id").and_then(Value::as_str) == Some(id))
+        })
+    };
+    let cell = find_cell(repl_cells(snapshot)).or_else(|| {
+        snapshot
+            .get("transcript")
+            .and_then(Value::as_array)
+            .and_then(|blocks| {
+                find_cell(
+                    blocks
+                        .iter()
+                        .filter(|block| text(block, "type") == "cell")
+                        .cloned()
+                        .collect(),
+                )
+            })
+    });
+    if let Some(cell) = cell {
+        let result = text(&cell, "result").trim();
+        if !result.is_empty() {
+            return result.to_owned();
+        }
+        let stdout = text(&cell, "stdout").trim_end();
+        if !stdout.is_empty() {
+            return stdout.to_owned();
+        }
+    }
+    String::from("No value recorded for this symbol.")
+}
+
+fn symbol_detail_lines(
+    snapshot: &Value,
+    symbol: &Value,
+    theme: &Theme,
+    width_cols: usize,
+) -> Vec<(String, Style)> {
+    let mut lines = Vec::new();
+    let signature = text(symbol, "signature");
+    if !signature.is_empty() {
+        lines.push((signature.to_owned(), fg(theme, "text")));
+    }
+    let source = text(symbol, "source");
+    if !source.is_empty() {
+        lines.push((format!("source: {source}"), fg(theme, "muted")));
+    }
+    let value = symbol_held_value(snapshot, symbol);
+    lines.push((String::from("value:"), fg(theme, "accent").bold()));
+    for raw in value.lines() {
+        for wrapped in wrap(raw, width_cols.saturating_sub(4).max(8)) {
+            lines.push((format!("  {wrapped}"), fg(theme, "text")));
+        }
+    }
+    let note = text(symbol, "note");
+    if !note.is_empty() {
+        lines.push((format!("# {note}"), fg(theme, "muted")));
+    }
+    lines
+}
+
 fn render_symbols(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -517,12 +594,14 @@ fn render_symbols(
         theme,
         area,
         "Symbols",
-        "Symbols register automatically from REPL cells, per terminal. Left/Right terminal, Up/Down symbol, Enter open cell.",
-        Some("[ + Annotate ]"),
+        "Symbols from REPL cells. Enter or v inspects the held value; ^ collapses it.",
+        None,
     );
     let status_y = area.bottom().saturating_sub(1);
     let terminals = symbol_terminals(snapshot);
-    let terminal_idx = view.symbols_terminal_selected.min(terminals.len() - 1);
+    let terminal_idx = view
+        .symbols_terminal_selected
+        .min(terminals.len().saturating_sub(1));
     let terminal = &terminals[terminal_idx];
     let all_symbols = snapshot
         .get("symbols")
@@ -629,14 +708,17 @@ fn render_symbols(
         y += 1;
     }
     let selected_symbol = &symbols[selected];
-    let signature = text(selected_symbol, "signature");
-    let note = text(selected_symbol, "note");
-    let detail_h = if signature.is_empty() {
-        0
-    } else if note.is_empty() {
-        2
+    let selected_key = symbol_inspect_key(terminal, selected_symbol);
+    let selected_expanded = view.expanded_symbols.contains(&selected_key);
+    let detail_lines = if selected_expanded {
+        symbol_detail_lines(snapshot, selected_symbol, theme, area.w)
     } else {
-        3
+        Vec::new()
+    };
+    let detail_h = if detail_lines.is_empty() {
+        0
+    } else {
+        (detail_lines.len() + 2).min(area.h / 2)
     };
     let list_h = status_y.saturating_sub(y).saturating_sub(detail_h).max(1);
     let offset = selected
@@ -647,13 +729,25 @@ fn render_symbols(
             break;
         }
         let is_selected = index == selected;
+        let key = symbol_inspect_key(terminal, symbol);
+        let expanded = view.expanded_symbols.contains(&key);
         let row_bg = if is_selected {
             solid(theme, "selection", "text")
         } else {
             solid(theme, "surface", "text")
         };
         fill(buffer, Rect::new(area.x, y, area.w, 1), row_bg);
-        let marker = if is_selected { "> " } else { "  " };
+        let marker = if expanded {
+            if is_selected {
+                "\u{25be} "
+            } else {
+                "\u{25be} "
+            }
+        } else if is_selected {
+            "\u{25b8} "
+        } else {
+            "  "
+        };
         let name = text(symbol, "name");
         let kind = text(symbol, "kind");
         let glyph = symbol_kind_glyph(kind);
@@ -703,36 +797,42 @@ fn render_symbols(
     if detail_h > 0 && y < status_y {
         rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
         y += 1;
-        if !signature.is_empty() && y < status_y {
-            let spans = highlighted_code_lines_for(
-                signature,
-                Language::Python,
-                theme,
-                area.w.saturating_sub(4),
-            );
-            if let Some(spans) = spans.first() {
-                write_spans(buffer, area.x + 2, y, spans, area.w.saturating_sub(4));
+        let max_lines = status_y.saturating_sub(y);
+        let signature = text(selected_symbol, "signature");
+        for (line_index, (line, style)) in detail_lines.into_iter().take(max_lines).enumerate() {
+            if y >= status_y {
+                break;
+            }
+            if line_index == 0 && !signature.is_empty() && line == signature {
+                let spans = highlighted_code_lines_for(
+                    signature,
+                    Language::Python,
+                    theme,
+                    area.w.saturating_sub(4),
+                );
+                if let Some(spans) = spans.first() {
+                    write_spans(buffer, area.x + 2, y, spans, area.w.saturating_sub(4));
+                } else {
+                    write(
+                        buffer,
+                        area.x + 2,
+                        y,
+                        &line,
+                        area.w.saturating_sub(4),
+                        style,
+                    );
+                }
             } else {
                 write(
                     buffer,
                     area.x + 2,
                     y,
-                    signature,
+                    &line,
                     area.w.saturating_sub(4),
-                    fg(theme, "text"),
+                    style,
                 );
             }
             y += 1;
-        }
-        if !note.is_empty() && y < status_y {
-            write(
-                buffer,
-                area.x + 2,
-                y,
-                &format!("# {note}"),
-                area.w.saturating_sub(4),
-                fg(theme, "muted"),
-            );
         }
     }
     let indicator = format!(
@@ -783,11 +883,11 @@ fn render_subagents(
         area,
         if pulse { "Agent Hub" } else { "Subagents" },
         if pulse {
-            "Live subagent roster with state, model, tokens, finding and trace. Enter opens the trace, s cancels a running child."
+            "Live roster: state, model, tokens, finding and trace. Enter opens trace; s stops a running child."
         } else {
             "Delegated child runs with live state, model, tokens and summary. Enter opens the trace, s cancels a running child."
         },
-        Some("[ Delegate via ai.agents ]"),
+        None,
     );
     let body = Rect::new(area.x, body_y, area.w, area.bottom().saturating_sub(body_y));
     if subagents.is_empty() {
@@ -796,7 +896,7 @@ fn render_subagents(
             theme,
             body,
             "No subagents in this session",
-            "Ask the assistant to delegate work with ai.agents.spawn; child runs appear here live.",
+            "Subagent runs appear here when the agent delegates work.",
         );
         return;
     }
@@ -1042,281 +1142,628 @@ fn render_subagents(
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct DebugRawKey {
-    generation: u64,
-    width: usize,
-    theme: String,
-    searching: bool,
+fn draw_scrolling_lines(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    area: Rect,
+    scroll: usize,
+    lines: &[(String, Style)],
+) -> usize {
+    let max_scroll = lines.len().saturating_sub(area.h);
+    let start = scroll.min(max_scroll);
+    for (row, (line, style)) in lines.iter().skip(start).take(area.h).enumerate() {
+        let y = area.y + row;
+        fill(
+            buffer,
+            Rect::new(area.x, y, area.w, 1),
+            solid(theme, "bg", "text"),
+        );
+        write(
+            buffer,
+            area.x + 1,
+            y,
+            line,
+            area.w.saturating_sub(2),
+            *style,
+        );
+    }
+    max_scroll
 }
 
-struct DebugRawDoc {
-    plain_lines: Vec<String>,
-    line_no_width: usize,
-    show_line_numbers: bool,
-    text_w: usize,
-    prefix_w: usize,
+fn plugin_tab_lines(
+    tab: &crate::tabs::PluginTab,
+    panel: &Value,
+    theme: &Theme,
+    width_cols: usize,
+) -> Vec<(String, Style)> {
+    let _ = tab;
+    let text_style = fg(theme, "text");
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent").bold();
+    let mut lines = Vec::new();
+    let body = text(panel, "text");
+    if !body.trim().is_empty() {
+        for raw in body.lines() {
+            for wrapped in wrap(raw, width_cols.saturating_sub(2).max(8)) {
+                lines.push((wrapped, text_style));
+            }
+        }
+    }
+    let items = panel
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for item in items {
+        let selected_detail = item.get("detail");
+        let (label, state) = match item {
+            Value::String(label) => (label.as_str(), ""),
+            _ => (
+                item.get("label").and_then(Value::as_str).unwrap_or(""),
+                item.get("state").and_then(Value::as_str).unwrap_or(""),
+            ),
+        };
+        if label.is_empty() {
+            continue;
+        }
+        let glyph = if state.is_empty() {
+            String::from(" ")
+        } else {
+            String::from(sidebar_state_glyph(state))
+        };
+        let line = format!("{glyph} {label}");
+        for wrapped in wrap(&line, width_cols.saturating_sub(2).max(8)) {
+            lines.push((
+                wrapped,
+                if state == "active" {
+                    accent
+                } else {
+                    text_style
+                },
+            ));
+        }
+        if let Some(detail) = selected_detail {
+            let note = text(detail, "subtitle");
+            if !note.is_empty() {
+                for wrapped in wrap(&format!("  {note}"), width_cols.saturating_sub(4).max(8)) {
+                    lines.push((wrapped, muted));
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push((String::from("No items."), muted));
+    }
+    lines
 }
 
-thread_local! {
-    static DEBUG_RAW_CACHE: RefCell<Option<(DebugRawKey, Rc<DebugRawDoc>)>> =
-        const { RefCell::new(None) };
+fn integration_lines(snapshot: &Value, section: &str, theme: &Theme) -> Vec<(String, Style)> {
+    let items = snapshot
+        .get("integrations")
+        .and_then(|integrations| integrations.get(section))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut lines = Vec::new();
+    for item in items {
+        let name = item
+            .get("name")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("unnamed");
+        let state = text(item, "state");
+        let transport = text(item, "transport");
+        let version = text(item, "version");
+        let mut meta = Vec::new();
+        if !state.is_empty() {
+            meta.push(state.to_owned());
+        }
+        if !transport.is_empty() {
+            meta.push(transport.to_owned());
+        }
+        if !version.is_empty() {
+            meta.push(format!("v{version}"));
+        }
+        let suffix = if meta.is_empty() {
+            String::new()
+        } else {
+            format!(" \u{00b7} {}", meta.join(" \u{00b7} "))
+        };
+        lines.push((format!("{name}{suffix}"), fg(theme, "text").bold()));
+        let description = text(item, "description");
+        if !description.is_empty() {
+            lines.push((format!("  {description}"), fg(theme, "muted")));
+        }
+    }
+    if section == "mcp" {
+        if let Some(rejected) = snapshot
+            .get("integrations")
+            .and_then(|integrations| integrations.get("mcp_rejected"))
+            .and_then(Value::as_array)
+        {
+            for item in rejected {
+                let name = item
+                    .get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("mcp");
+                let reason = item
+                    .get("reason")
+                    .or_else(|| item.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("rejected");
+                lines.push((format!("! {name} \u{00b7} {reason}"), fg(theme, "warning")));
+            }
+        }
+    }
+    lines
 }
 
-fn debug_raw_document(
-    snapshot: &Value,
+#[allow(clippy::too_many_arguments)]
+fn render_panel_tab(
+    buffer: &mut CellBuffer,
+    _snapshot: &Value,
     theme: &Theme,
     view: &ViewState,
-    body_width: usize,
-    searching: bool,
-) -> Rc<DebugRawDoc> {
-    let key = view.render_generation.and_then(|generation| {
-        if view.theme_editor.is_some() || view.picker.as_deref() == Some("theme") {
-            return None;
-        }
-        Some(DebugRawKey {
-            generation,
-            width: body_width,
-            theme: theme.name.clone(),
-            searching,
-        })
-    });
-    let build = || {
-        let pretty = debug_raw_pretty(snapshot);
-        let plain_lines: Vec<String> = pretty.lines().map(str::to_owned).collect();
-        let line_no_width = plain_lines.len().max(1).to_string().len().max(2);
-        let show_line_numbers = !searching;
-        let gutter = line_no_width + 2;
-        let text_w = body_width.saturating_sub(if show_line_numbers { gutter + 1 } else { 0 });
-        let prefix_w = if searching { 2 } else { 0 };
-        DebugRawDoc {
-            plain_lines,
-            line_no_width,
-            show_line_numbers,
-            text_w,
-            prefix_w,
-        }
-    };
-    if let Some(key) = key {
-        DEBUG_RAW_CACHE.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some((existing, document)) = slot.as_ref()
-                && existing == &key
-            {
-                return Rc::clone(document);
-            }
-            let document = Rc::new(build());
-            *slot = Some((key, Rc::clone(&document)));
-            document
-        })
+    tab: &crate::tabs::PluginTab,
+    panel: &Value,
+    area: Rect,
+    regions: &mut crate::render::HitMap,
+) {
+    let plugin = text(panel, "plugin");
+    let subtitle = if plugin.is_empty() {
+        String::from("Session panel contributed by a plugin. Up/Down selects an entry.")
     } else {
-        Rc::new(build())
+        format!("Session panel from plugin {plugin}. Up/Down selects an entry.")
+    };
+    let body_y = heading(buffer, theme, area, &tab.label, &subtitle, None);
+    let status_y = area.bottom().saturating_sub(1);
+    let items = panel
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if items.is_empty() {
+        let lines = plugin_tab_lines(tab, panel, theme, area.w.saturating_sub(2));
+        draw_scrolling_lines(
+            buffer,
+            theme,
+            Rect::new(area.x, body_y, area.w, status_y.saturating_sub(body_y)),
+            view.scroll,
+            &lines,
+        );
+        return;
     }
+    let selected = view.plugin_selected.min(items.len().saturating_sub(1));
+    let detail = items[selected].get("detail");
+    let mut detail_lines: Vec<(String, Style)> = Vec::new();
+    if let Some(detail) = detail {
+        let title = text(detail, "title");
+        if !title.is_empty() {
+            detail_lines.push((title.to_owned(), fg(theme, "text").bold()));
+        }
+        let subtitle = text(detail, "subtitle");
+        if !subtitle.is_empty() {
+            detail_lines.push((subtitle.to_owned(), fg(theme, "muted")));
+        }
+        if let Some(sections) = detail.get("sections").and_then(Value::as_array) {
+            for section in sections {
+                let label = text(section, "label");
+                if !label.is_empty() {
+                    detail_lines.push((format!("{label}:"), fg(theme, "accent").bold()));
+                }
+                let body = text(section, "text");
+                if !body.is_empty() {
+                    for raw in body.lines() {
+                        for wrapped in wrap(raw, area.w.saturating_sub(6).max(8)) {
+                            detail_lines.push((format!("  {wrapped}"), fg(theme, "text")));
+                        }
+                    }
+                }
+                if let Some(entries) = section.get("items").and_then(Value::as_array) {
+                    for entry in entries {
+                        let entry_text = match entry {
+                            Value::String(text) => text.clone(),
+                            _ => text(entry, "text").to_owned(),
+                        };
+                        if entry_text.is_empty() {
+                            continue;
+                        }
+                        let ok = entry.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                        let marker = if ok { "\u{2713}" } else { "\u{2717}" };
+                        for wrapped in wrap(
+                            &format!("  {marker} {entry_text}"),
+                            area.w.saturating_sub(6).max(8),
+                        ) {
+                            detail_lines.push((
+                                wrapped,
+                                if ok {
+                                    fg(theme, "text")
+                                } else {
+                                    fg(theme, "danger")
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if detail_lines.is_empty() {
+        detail_lines.push((
+            String::from("No detail recorded for this entry."),
+            fg(theme, "muted"),
+        ));
+    }
+    let detail_h = (detail_lines.len() + 2)
+        .min(area.h.saturating_sub(5) / 2)
+        .max(2);
+    let list_top = body_y;
+    let list_h = status_y
+        .saturating_sub(list_top)
+        .saturating_sub(detail_h)
+        .max(1);
+    let offset = selected
+        .saturating_sub(list_h.saturating_sub(1))
+        .min(items.len().saturating_sub(list_h));
+    for (index, item) in items.iter().enumerate().skip(offset).take(list_h) {
+        let y = list_top + (index - offset);
+        let is_selected = index == selected;
+        if is_selected {
+            fill(
+                buffer,
+                Rect::new(area.x, y, area.w, 1),
+                solid(theme, "selection", "text"),
+            );
+        }
+        let label = match item {
+            Value::String(label) => label.as_str(),
+            _ => text(item, "label"),
+        };
+        let state = item.get("state").and_then(Value::as_str).unwrap_or("");
+        let marker = if is_selected { "\u{25b8}" } else { " " };
+        let glyph = if state.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", sidebar_state_glyph(state))
+        };
+        let line = format!("{marker} {glyph}{label}");
+        write(
+            buffer,
+            area.x + 1,
+            y,
+            &clip_ellipsis(&line, area.w.saturating_sub(2)),
+            area.w.saturating_sub(2),
+            if is_selected {
+                fg(theme, "text").bold()
+            } else {
+                fg(theme, "text")
+            },
+        );
+        regions.push(
+            format!("plugin:item:{index}"),
+            Rect::new(area.x, y, area.w, 1),
+        );
+    }
+    let mut y = list_top + list_h;
+    if y < status_y {
+        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+        y += 1;
+    }
+    for (line, style) in detail_lines {
+        if y >= status_y {
+            break;
+        }
+        write(
+            buffer,
+            area.x + 2,
+            y,
+            &line,
+            area.w.saturating_sub(4),
+            style,
+        );
+        y += 1;
+    }
+    let indicator = format!("{}/{} entries ", selected + 1, items.len());
+    write_right(
+        buffer,
+        area.x,
+        status_y,
+        area.w,
+        &indicator,
+        fg(theme, "muted"),
+    );
 }
 
-fn render_debug_raw(
+fn render_plugins_tab(
     buffer: &mut CellBuffer,
     snapshot: &Value,
     theme: &Theme,
     view: &ViewState,
+    tab: &crate::tabs::PluginTab,
     area: Rect,
 ) {
     let body_y = heading(
         buffer,
         theme,
         area,
-        "Debug raw",
-        "Raw session snapshot and event stream. Read-only; use fixtures or replay to reproduce a state.",
-        Some("[ Snapshot  JSON  Events  Log ]"),
+        &tab.label,
+        "Plugin activity, registered plugins, integration rows and UI panes.",
+        None,
     );
-    let body = Rect::new(
-        area.x,
-        body_y,
-        area.w,
-        area.h.saturating_sub(body_y - area.y),
-    );
-    if body.h < 3 {
-        return;
+    let status_y = area.bottom().saturating_sub(1);
+    let width_cols = area.w.saturating_sub(4).max(12);
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    if let Some(label) = snapshot
+        .get("plugin_control")
+        .and_then(|control| control.get("label"))
+        .and_then(Value::as_str)
+    {
+        lines.push((format!("plugin control: {label}"), fg(theme, "muted")));
     }
-    let search = view
-        .search
-        .as_deref()
-        .filter(|term| !term.is_empty() && view.tab == Tab::DebugRaw);
-    let document = debug_raw_document(snapshot, theme, view, body.w, search.is_some());
-    let plain_lines = &document.plain_lines;
-    let line_no_width = document.line_no_width;
-    let show_line_numbers = document.show_line_numbers;
-    let gutter = line_no_width + 2;
-    let text_x = body.x + if show_line_numbers { gutter + 1 } else { 0 };
-    let text_w = document.text_w;
-    let prefix_w = document.prefix_w;
-    let visible: Vec<usize> = if let Some(term) = search {
-        let needle = term.to_lowercase();
-        plain_lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.to_lowercase().contains(&needle))
-            .map(|(index, _)| index)
-            .collect()
-    } else {
-        (0..plain_lines.len()).collect()
-    };
-    let matches = visible.len();
-    let content_h = body.h.saturating_sub(1);
-    let max_scroll = visible.len().saturating_sub(content_h);
-    let scroll = view.scroll.min(max_scroll);
-    let start = scroll.min(max_scroll);
-    fill(
-        buffer,
-        Rect::new(body.x, body.y, body.w, content_h),
-        solid(theme, "surface", "text"),
-    );
-    if visible.is_empty() {
-        write(
-            buffer,
-            body.x + 2,
-            body.y + 1,
-            "No matching lines",
-            body.w.saturating_sub(4),
-            fg(theme, "muted"),
-        );
-    } else {
-        for (display_row, line_index) in visible.iter().skip(start).take(content_h).enumerate() {
-            let y = body.y + display_row;
-            if show_line_numbers {
-                let n = line_index + 1;
-                write_right(
-                    buffer,
-                    body.x + 1,
-                    y,
-                    line_no_width,
-                    &n.to_string(),
-                    fg(theme, "faint"),
-                );
-                write(
-                    buffer,
-                    body.x + line_no_width + 1,
-                    y,
-                    "│",
-                    1,
-                    fg(theme, "border"),
-                );
+    if let Some(panels) = snapshot
+        .get("plugin_control")
+        .and_then(|control| control.get("sidebar"))
+        .and_then(Value::as_array)
+    {
+        for panel in panels {
+            if text(panel, "id") != "plugin.activity" {
+                continue;
             }
-            if search.is_some() {
-                write(buffer, text_x, y, "› ", 2, fg(theme, "text").bold());
-            }
-            let x = text_x + prefix_w;
-            let width = text_w.saturating_sub(prefix_w);
-            if let Some(line) = plain_lines.get(*line_index) {
-                // Highlight only the visible viewport rows: previously a cold
-                // DebugRaw frame parsed and coloured the entire snapshot even
-                // though at most a few dozen rows can be shown.
-                let spans = debug_raw_json_line_spans(line, theme);
-                write_spans(buffer, x, y, &spans, width);
+            if let Some(items) = panel.get("items").and_then(Value::as_array) {
+                for item in items {
+                    let label = match item {
+                        Value::String(label) => label.clone(),
+                        _ => text(item, "label").to_owned(),
+                    };
+                    if !label.is_empty() {
+                        lines.push((format!("\u{25b8} {label}"), fg(theme, "accent").bold()));
+                    }
+                }
             }
         }
     }
-    // Status / search line at the bottom of the body.
-    let status_y = body.bottom().saturating_sub(1);
-    rule(
+    let mut seen: Vec<String> = Vec::new();
+    for (source, key) in [("integrations", "plugins"), ("snapshot", "plugins")] {
+        let items = if source == "integrations" {
+            snapshot
+                .get("integrations")
+                .and_then(|integrations| integrations.get(key))
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            snapshot
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+        };
+        for item in items {
+            let name = text(item, "name");
+            if name.is_empty() || seen.iter().any(|seen| seen == name) {
+                continue;
+            }
+            seen.push(name.to_owned());
+            let state = text(item, "state");
+            let suffix = if state.is_empty() {
+                String::new()
+            } else {
+                format!(" \u{00b7} {state}")
+            };
+            lines.push((format!("{name}{suffix}"), fg(theme, "text").bold()));
+            let description = text(item, "description");
+            if !description.is_empty() {
+                for wrapped in wrap(&format!("  {description}"), width_cols) {
+                    lines.push((wrapped, fg(theme, "muted")));
+                }
+            }
+        }
+    }
+    if let Some(nodes) = snapshot
+        .get("plugin_pane")
+        .and_then(|pane| pane.get("scene"))
+        .and_then(|scene| scene.get("nodes"))
+        .and_then(Value::as_array)
+    {
+        for node in nodes {
+            let name = text(node, "name");
+            let body = text(node, "text");
+            if name.is_empty() && body.is_empty() {
+                continue;
+            }
+            lines.push((format!("pane: {name}"), fg(theme, "accent").bold()));
+            for raw in body.lines() {
+                for wrapped in wrap(&format!("  {raw}"), width_cols) {
+                    lines.push((wrapped, fg(theme, "muted")));
+                }
+            }
+        }
+    }
+    if let Some(raw) = snapshot
+        .get("plugin_pane")
+        .and_then(|pane| pane.get("custom_pane"))
+    {
+        match automata_ui::custom_pane::parse_custom_pane(raw) {
+            Ok(spec) => {
+                lines.push((spec.title.clone(), fg(theme, "accent").bold()));
+                match &spec.render {
+                    automata_ui::custom_pane::PaneRender::Canvas(canvas) => {
+                        for row in &canvas.rows {
+                            lines.push((row.clone(), fg(theme, "text")));
+                        }
+                    }
+                    automata_ui::custom_pane::PaneRender::Scene(scene) => {
+                        let width = usize::from(spec.max_width).min(width_cols).max(1);
+                        let height = usize::from(spec.max_height).max(1);
+                        let mut rows = vec![vec![' '; width]; height];
+                        for primitive in &scene.primitives {
+                            if let automata_ui::custom_pane::PanePrimitive::Text { x, y, text } =
+                                primitive
+                            {
+                                let tx = usize::from(*x);
+                                let ty = usize::from(*y);
+                                if ty < height {
+                                    for (offset, ch) in text.chars().enumerate() {
+                                        if tx + offset < width {
+                                            rows[ty][tx + offset] = ch;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for row in rows {
+                            let line: String = row.into_iter().collect();
+                            if !line.trim().is_empty() {
+                                lines.push((line.trim_end().to_owned(), fg(theme, "text")));
+                            }
+                        }
+                    }
+                    automata_ui::custom_pane::PaneRender::Html(_) => {
+                        lines.push((spec.fallback_text().to_owned(), fg(theme, "muted")));
+                    }
+                }
+            }
+            Err(_) => lines.push((String::from("Custom pane unavailable"), fg(theme, "muted"))),
+        }
+    }
+    if lines.is_empty() {
+        lines.push((
+            String::from("No plugins reported for this session."),
+            fg(theme, "muted"),
+        ));
+    }
+    let max_scroll = draw_scrolling_lines(
         buffer,
-        body.x,
-        status_y,
-        body.w,
-        '\u{2500}',
-        fg(theme, "border"),
+        theme,
+        Rect::new(area.x, body_y, area.w, status_y.saturating_sub(body_y)),
+        view.scroll,
+        &lines,
     );
-    let status = if let Some(term) = search {
-        let selected = if matches == 0 {
-            0
-        } else {
-            view.search_selected.min(matches - 1) + 1
-        };
-        format!("Search: {term}   {selected}/{matches}   n/N next/prev   Ctrl-F edit   Esc clear")
-    } else {
-        let line = if plain_lines.is_empty() {
-            0
-        } else {
-            scroll.min(max_scroll) + 1
-        };
-        format!(
-            "JSON \u{00b7} UTF-8 \u{00b7} read-only \u{00b7} {}/{} lines \u{00b7} j/k scroll \u{00b7} g/G top/bottom",
-            line,
-            plain_lines.len()
-        )
-    };
-    write(
+    let indicator = format!(
+        "line {}/{} ",
+        view.scroll.min(max_scroll) + 1,
+        lines.len().max(1)
+    );
+    write_right(
         buffer,
-        body.x + 1,
+        area.x,
         status_y,
-        &status,
-        body.w.saturating_sub(2),
+        area.w,
+        &indicator,
         fg(theme, "muted"),
     );
 }
 
-/// Syntax-style one pretty-printed JSON line without invoking the whole-document
-/// tree-sitter pass. Keys are classified as variables, values as strings,
-/// numbers and constants, matching the highlighter's JSON roles.
-fn debug_raw_json_line_spans(line: &str, theme: &Theme) -> Vec<(String, crate::buffer::Style)> {
-    use crate::highlighter::SyntaxRole;
-    use crate::paint::syntax_style;
-    let bytes = line.as_bytes();
-    let mut spans = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        let start = index;
-        let byte = bytes[index];
-        let role = if byte == b'"' {
-            index += 1;
-            while index < bytes.len() {
-                match bytes[index] {
-                    b'\\' => index = (index + 2).min(bytes.len()),
-                    b'"' => {
-                        index += 1;
-                        break;
-                    }
-                    _ => index += 1,
-                }
-            }
-            let mut probe = index;
-            while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
-                probe += 1;
-            }
-            if probe < bytes.len() && bytes[probe] == b':' {
-                SyntaxRole::Variable
-            } else {
-                SyntaxRole::String
-            }
-        } else if byte.is_ascii_digit()
-            || (byte == b'-' && index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit())
-        {
-            index += 1;
-            while index < bytes.len()
-                && (bytes[index].is_ascii_digit()
-                    || matches!(bytes[index], b'.' | b'e' | b'E' | b'+' | b'-'))
-            {
-                index += 1;
-            }
-            SyntaxRole::Number
-        } else if byte.is_ascii_alphabetic() {
-            index += 1;
-            while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
-                index += 1;
-            }
-            let word = &line[start..index];
-            if matches!(word, "true" | "false" | "null") {
-                SyntaxRole::Constant
-            } else {
-                SyntaxRole::Punctuation
-            }
-        } else {
-            index += 1;
-            SyntaxRole::Punctuation
+fn render_integration_tab(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    tab: &crate::tabs::PluginTab,
+    section: &str,
+    area: Rect,
+    regions: &mut crate::render::HitMap,
+) {
+    let subtitle = match section {
+        "mcp" => "MCP servers available to this session. Up/Down scrolls the list.",
+        "repl_tools" => "REPL-Tool packages active in this workspace.",
+        "addons" => "Addons configured for this workspace.",
+        _ => "Plugin-provided integration entries.",
+    };
+    let body_y = heading(buffer, theme, area, &tab.label, subtitle, None);
+    let status_y = area.bottom().saturating_sub(1);
+    let body = Rect::new(area.x, body_y, area.w, status_y.saturating_sub(body_y));
+    let items = snapshot
+        .get("integrations")
+        .and_then(|integrations| integrations.get(section))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let rejected = if section == "mcp" {
+        snapshot
+            .get("integrations")
+            .and_then(|integrations| integrations.get("mcp_rejected"))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    } else {
+        &[]
+    };
+    let lines = integration_lines(snapshot, section, theme);
+    if items.is_empty() && rejected.is_empty() {
+        let message = match section {
+            "mcp" => "No MCP servers configured",
+            "repl_tools" => "No REPL-Tools reported",
+            "addons" => "No addons configured",
+            _ => "Nothing configured",
         };
-        spans.push((line[start..index].to_owned(), syntax_style(theme, role)));
+        let hint = match section {
+            "mcp" => "Configure MCP servers to see their transport and status here.",
+            "repl_tools" => "Active REPL-Tool packages appear here.",
+            "addons" => "Configured addons appear here.",
+            _ => "",
+        };
+        empty_state(buffer, theme, body, message, hint);
+        return;
     }
-    spans
+    let max_scroll = draw_scrolling_lines(buffer, theme, body, view.scroll, &lines);
+    let indicator = format!(
+        "line {}/{} ",
+        view.scroll.min(max_scroll) + 1,
+        lines.len().max(1)
+    );
+    write_right(
+        buffer,
+        area.x,
+        status_y,
+        area.w,
+        &indicator,
+        fg(theme, "muted"),
+    );
+    let _ = regions;
+}
+
+fn render_plugin_tab(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    area: Rect,
+    regions: &mut crate::render::HitMap,
+) {
+    let Some(id) = view.plugin_tab.as_deref() else {
+        return;
+    };
+    let Some(tab) = crate::tabs::plugin_tab_by_id(snapshot, id) else {
+        empty_state(
+            buffer,
+            theme,
+            area,
+            "Plugin tab unavailable",
+            "This plugin tab is not present in the current session snapshot.",
+        );
+        return;
+    };
+    match &tab.kind {
+        crate::tabs::PluginTabKind::Plugins => {
+            render_plugins_tab(buffer, snapshot, theme, view, &tab, area);
+        }
+        crate::tabs::PluginTabKind::Mcp => {
+            render_integration_tab(buffer, snapshot, theme, view, &tab, "mcp", area, regions);
+        }
+        crate::tabs::PluginTabKind::ReplTools => {
+            render_integration_tab(
+                buffer,
+                snapshot,
+                theme,
+                view,
+                &tab,
+                "repl_tools",
+                area,
+                regions,
+            );
+        }
+        crate::tabs::PluginTabKind::Addons => {
+            render_integration_tab(buffer, snapshot, theme, view, &tab, "addons", area, regions);
+        }
+        crate::tabs::PluginTabKind::Panel(panel) => {
+            render_panel_tab(buffer, snapshot, theme, view, &tab, panel, area, regions);
+        }
+    }
 }
 
 pub(crate) fn debug_raw_pretty(snapshot: &Value) -> String {
@@ -1389,17 +1836,16 @@ pub fn tab_footer_hint(tab: Tab) -> &'static str {
     match tab {
         Tab::Conversation => "F1 help   Ctrl-P commands   Enter send",
         Tab::Repl => {
-            "\u{2191}\u{2193}/[] terminal   o output   r rerun   f fork   t raw   Alt-1..6 tabs"
+            "\u{2191}\u{2193}/[] terminal   o output   r rerun   f fork   t raw   Alt-1..9 tabs"
         }
-        Tab::Context => {
-            "\u{2191}\u{2193} jump label   \u{2190}\u{2192} round   wheel/PgUp/PgDn scroll   Alt-1..6 tabs"
+        Tab::System => {
+            "\u{2191}\u{2193} jump prompt   \u{2190}\u{2192} round   PgUp/PgDn scroll   Alt-1..9 tabs"
         }
         Tab::Symbols => {
-            "\u{2191}\u{2193} symbol   \u{2190}\u{2192} terminal   Enter cell   n annotate   Alt-1..6 tabs"
+            "\u{2191}\u{2193} symbol   \u{2190}\u{2192} terminal   Enter/v inspect   ^ collapse   Alt-1..9 tabs"
         }
         Tab::Subagents => {
-            "\u{2191}\u{2193} subagent   Enter trace   s stop   Ctrl-F search   Alt-1..6 tabs"
+            "\u{2191}\u{2193} subagent   Enter trace   s stop   Ctrl-F search   Alt-1..9 tabs"
         }
-        Tab::DebugRaw => "j/k scroll   g/G top/bottom   Ctrl-F find   y copy   Alt-1..6 tabs",
     }
 }

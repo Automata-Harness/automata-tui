@@ -123,11 +123,11 @@ def open_path(client, path):
             {"state_dir": str(state_dir), "workspace": str(workspace), "env": env}
         )
         session = client.open(
-            None, wait_text="automata / harness", timeout_ms=10000, **params
+            None, wait_text="automata /", timeout_ms=10000, **params
         )
         return session, keymap_dir, (state_dir, workspace)
     scenario = path.get("scenario", "showcase")
-    wait_text = path.get("wait_text", "automata / harness")
+    wait_text = path.get("wait_text", "automata /")
     params.setdefault("env", {})["AUTOMATA_REDUCED_MOTION"] = "1"
     session = client.open(scenario, wait_text=wait_text, timeout_ms=5000, **params)
     return session, keymap_dir, None
@@ -231,6 +231,10 @@ def verify_expectations(client, session, path, screen):
         if "text" in expectation and expectation["text"] not in text:
             raise AssertionError(
                 f"expected text {expectation['text']!r} missing:\n{text}"
+            )
+        if "absent" in expectation and expectation["absent"] in text:
+            raise AssertionError(
+                f"unexpected text {expectation['absent']!r} present:\n{text}"
             )
         if "action" in expectation:
             actions = client.actions(session)

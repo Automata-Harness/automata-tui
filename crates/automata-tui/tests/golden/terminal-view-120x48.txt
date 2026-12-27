@@ -1,9 +1,9 @@
  ◆ automata / harness                                                                                       ● Complete
- Conversation Terminals 4 Context Symbols Subagents Debug raw                     Alt-1..6 switch tab  Ctrl-P commands
+ Conversation Terminals 4 System Symbols Subagents Plugins MCP           Alt-1..9 view  Ctrl-Tab next  Ctrl-P commands
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Terminal workspace     + new
                             │ Terminals
- workspace                  │ LLM-created terminals as separate tabs; select one to inspect its run transcript.
+ workspace                  │
  ⑂ main                     │ ─────────────────────────────────────────────────────────────────────────────────────────
                             │  main · idle · 2 unread   worker · running   build · exited   retired · terminated
  ▾ Terminals (4)            │
@@ -45,4 +45,4 @@
  10 / 1,000 tokens          │
  Rust web backend           │
                             │                                                                 terminal 1/4 · line 1/21
-                            │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..6  /tmp/opencode/workspace
+                            │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..9  /tmp/opencode/workspace

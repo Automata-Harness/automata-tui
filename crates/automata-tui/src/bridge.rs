@@ -114,7 +114,7 @@ fn open(params: &Value) -> Result<(SessionState, Value), String> {
         style: params
             .get("style")
             .and_then(Value::as_str)
-            .unwrap_or("loom")
+            .unwrap_or("pulse")
             .to_owned(),
         theme: params
             .get("theme")
@@ -127,7 +127,7 @@ fn open(params: &Value) -> Result<(SessionState, Value), String> {
                             params
                                 .get("style")
                                 .and_then(Value::as_str)
-                                .unwrap_or("loom"),
+                                .unwrap_or("pulse"),
                         )
                         .to_owned()
                     },
