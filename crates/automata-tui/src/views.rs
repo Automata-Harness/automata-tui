@@ -776,12 +776,17 @@ fn render_subagents(
     area: Rect,
 ) {
     let subagents = array(snapshot, "subagents");
+    let pulse = view.style_spec.name == "pulse";
     let body_y = heading(
         buffer,
         theme,
         area,
-        "Subagents",
-        "Delegated child runs with live state, model, tokens and summary. Enter opens the trace, s cancels a running child.",
+        if pulse { "Agent Hub" } else { "Subagents" },
+        if pulse {
+            "Live subagent roster with state, model, tokens, finding and trace. Enter opens the trace, s cancels a running child."
+        } else {
+            "Delegated child runs with live state, model, tokens and summary. Enter opens the trace, s cancels a running child."
+        },
         Some("[ Delegate via ai.agents ]"),
     );
     let body = Rect::new(area.x, body_y, area.w, area.bottom().saturating_sub(body_y));

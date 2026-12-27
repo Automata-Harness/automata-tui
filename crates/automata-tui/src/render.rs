@@ -162,7 +162,48 @@ pub fn paired_style_theme(style: &str) -> Option<&str> {
         "atrium" => Some("catppuccin-latte"),
         "foundry" => Some("ember"),
         "nocturne" => Some("rose-pine"),
+        "pulse" => Some("signal"),
         _ => None,
+    }
+}
+
+/// Pulse derives a black chassis, cyan accent and magenta link/caret palette
+/// from the paired signal theme so the theme catalog stays unchanged.
+fn pulse_theme(theme: &Theme) -> Theme {
+    let mut pulse = theme.clone();
+    pulse.name = String::from("pulse");
+    pulse.label = String::from("Pulse");
+    pulse.description =
+        String::from("Black chassis, cyan accent and magenta pulse on the signal base");
+    pulse.dark = true;
+    pulse.tokens.bg = String::from("#020203");
+    pulse.tokens.surface = String::from("#09090b");
+    pulse.tokens.surface_raised = String::from("#101013");
+    pulse.tokens.text = String::from("#ededef");
+    pulse.tokens.muted = String::from("#a0a0a8");
+    pulse.tokens.faint = String::from("#6c6c74");
+    pulse.tokens.accent = String::from("#5ad8e6");
+    pulse.tokens.success = String::from("#3ecf8e");
+    pulse.tokens.warning = String::from("#f5a524");
+    pulse.tokens.danger = String::from("#ff6166");
+    pulse.tokens.border = String::from("#1c1d23");
+    pulse.tokens.diff_add = String::from("#3ecf8e");
+    pulse.tokens.diff_remove = String::from("#ff6166");
+    pulse.tokens.selection = String::from("#242031");
+    pulse.tokens.focus = String::from("#5ad8e6");
+    pulse.tokens.link = String::from("#f068c8");
+    pulse.syntax = automata_ui::SyntaxTokens::from_tokens(&pulse.tokens);
+    pulse.syntax_styles.clear();
+    pulse
+}
+
+/// Resolve the style-specific palette derived from a bundled theme.
+#[must_use]
+pub fn resolved_style_theme(style: &str, theme: &Theme) -> Theme {
+    if style == "pulse" {
+        pulse_theme(theme)
+    } else {
+        theme.clone()
     }
 }
 
@@ -1863,6 +1904,8 @@ pub fn render_snapshot_view(
         });
         &owned
     };
+    let styled = (style == "pulse").then(|| resolved_style_theme(style, resolved));
+    let resolved = styled.as_ref().unwrap_or(resolved);
     let mut regions = HitMap::default();
     let mut buffer =
         render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
@@ -1915,6 +1958,8 @@ pub fn render_snapshot_view_frame(
         });
         &owned
     };
+    let styled = (style == "pulse").then(|| resolved_style_theme(style, resolved));
+    let resolved = styled.as_ref().unwrap_or(resolved);
     let mut regions = HitMap::default();
     let mut buffer =
         render_snapshot_base(snapshot, width, height, style, resolved, view, &mut regions);
@@ -2684,10 +2729,17 @@ fn render_workspace_session_tabs(
         }
         let is_active = active == Some(index);
         let hovered = hovered_id.as_deref() == Some(id);
+        let pulse = spec.name == "pulse";
         let style = if is_active {
-            solid(theme, "accent", "bg").bold()
+            if pulse {
+                solid(theme, "surface-raised", "accent").bold()
+            } else {
+                solid(theme, "accent", "bg").bold()
+            }
         } else if hovered {
             solid(theme, "selection", "text")
+        } else if pulse {
+            solid(theme, "surface", "muted")
         } else {
             solid(theme, "bg", "text")
         };
@@ -2737,7 +2789,6 @@ fn render_workspace_session_tabs(
         );
         regions.push("session:new", Rect::new(x, y, label_w, 1));
     }
-    let _ = spec;
 }
 
 fn session_tab_row(spec: &StyleSpec) -> usize {
@@ -2957,6 +3008,88 @@ fn render_session_tab_hover_card(
         card_w,
         border,
     );
+}
+
+fn render_pulse_header(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    spec: &StyleSpec,
+    width: usize,
+    regions: &mut HitMap,
+    show_workspace: bool,
+) {
+    let meta = snapshot_meta(snapshot);
+    let bar = widget_surface(theme, view.transparent_background, "bg", "muted");
+    fill(buffer, Rect::new(0, 1, width, 1), bar);
+    let mark = "\u{03bb}";
+    write(buffer, 1, 0, mark, 1, fg(theme, "accent").bold());
+    write(buffer, 3, 0, "automata", 8, fg(theme, "text").bold());
+    write(buffer, 11, 0, " ", 1, fg(theme, "faint"));
+    write(buffer, 12, 0, "/", 1, fg(theme, "faint"));
+    let status = format!("\u{25cf} {}", meta.status_label);
+    let status_w = text_width(&status);
+    let status_x = width.saturating_sub(status_w + 2);
+    write(
+        buffer,
+        status_x,
+        0,
+        &status,
+        status_w,
+        status_style(theme, &meta),
+    );
+    let ctx = snapshot.get("context").unwrap_or(&Value::Null);
+    let ctx_label = context_percent_label(ctx);
+    let mut right = format!("{}  ctx {}", meta.model, ctx_label);
+    if let Some(subagents) = snapshot.get("subagents").and_then(Value::as_array)
+        && !subagents.is_empty()
+    {
+        right.push_str(&format!("  {} agents", subagents.len()));
+    }
+    let right_limit = status_x.saturating_sub(2);
+    let left_end = 14usize;
+    let mut left = String::new();
+    if show_workspace {
+        left.push(' ');
+        left.push_str(&meta.workspace);
+        if !meta.branch.is_empty() {
+            left.push_str(" git:");
+            left.push_str(&meta.branch);
+        }
+    } else {
+        left.push_str(" harness");
+    }
+    let right_room = right_limit.saturating_sub(left_end + 24);
+    let right_shown = clip_ellipsis(&right, right_room);
+    let right_w = text_width(&right_shown);
+    let left_room = right_limit
+        .saturating_sub(left_end + right_w + if right_w > 0 { 3 } else { 0 })
+        .max(8);
+    let left_text = clip_ellipsis(&left, left_room);
+    write(
+        buffer,
+        left_end,
+        0,
+        &left_text,
+        right_limit.saturating_sub(left_end),
+        fg(theme, "muted"),
+    );
+    if right_w > 0 {
+        let right_x = right_limit.saturating_sub(right_w);
+        if right_x > left_end + text_width(&left_text) + 1 {
+            write(
+                buffer,
+                right_x,
+                0,
+                &right_shown,
+                right_w,
+                fg(theme, "faint"),
+            );
+        }
+    }
+    let _ = render_top_tabs(buffer, snapshot, theme, view, spec, 1, width, regions);
+    rule(buffer, 0, 2, width, '\u{2500}', fg(theme, "border"));
 }
 
 fn render_ayu_header(
@@ -8206,6 +8339,125 @@ fn conversation_document(
     }
 }
 
+fn render_pulse_welcome(buffer: &mut CellBuffer, snapshot: &Value, theme: &Theme, area: Rect) {
+    let meta = snapshot_meta(snapshot);
+    let width = area.w.saturating_sub(4).min(96);
+    if width < 48 || area.h < 9 {
+        return;
+    }
+    let height = area.h.saturating_sub(2).min(12);
+    let x = area.x + (area.w.saturating_sub(width)) / 2;
+    let y = area.y + 1;
+    let border = fg(theme, "border");
+    fill(
+        buffer,
+        Rect::new(x, y, width, height),
+        solid(theme, "surface", "text"),
+    );
+    for col in (x + 1)..(x + width.saturating_sub(1)) {
+        buffer.set(col, y, '\u{2500}', border);
+        buffer.set(col, y + height - 1, '\u{2500}', border);
+    }
+    for row in (y + 1)..(y + height - 1) {
+        buffer.set(x, row, '\u{2502}', border);
+        buffer.set(x + width - 1, row, '\u{2502}', border);
+    }
+    buffer.set(x, y, '\u{256d}', border);
+    buffer.set(x + width - 1, y, '\u{256e}', border);
+    buffer.set(x, y + height - 1, '\u{2570}', border);
+    buffer.set(x + width - 1, y + height - 1, '\u{256f}', border);
+    write(
+        buffer,
+        x + 3,
+        y + 1,
+        "\u{03bb}",
+        4,
+        fg(theme, "accent").bold(),
+    );
+    write(
+        buffer,
+        x + 3,
+        y + 2,
+        "automata",
+        16,
+        fg(theme, "text").bold(),
+    );
+    write(buffer, x + 3, y + 3, "pulse", 16, fg(theme, "link").bold());
+    write(
+        buffer,
+        x + 3,
+        y + 5,
+        &clip_ellipsis(&meta.model, 20),
+        20,
+        fg(theme, "accent"),
+    );
+    write(
+        buffer,
+        x + 3,
+        y + 6,
+        &clip_ellipsis(&format!("effort {}", meta.effort), 20),
+        20,
+        fg(theme, "muted"),
+    );
+    let ctx = snapshot.get("context").unwrap_or(&Value::Null);
+    write(
+        buffer,
+        x + 3,
+        y + 7,
+        &clip_ellipsis(&format!("ctx {}", context_percent_label(ctx)), 20),
+        20,
+        fg(theme, "muted"),
+    );
+    let split = x + 24;
+    for row in (y + 1)..(y + height - 1) {
+        buffer.set(split, row, '\u{2502}', fg(theme, "border"));
+    }
+    let rx = split + 2;
+    let rw = width.saturating_sub(28);
+    write(buffer, rx, y + 1, "START HERE", rw, fg(theme, "faint"));
+    let keys = [
+        ("Ctrl-P", "commands and styles"),
+        ("F1", "keyboard help"),
+        ("Alt-1..7", "conversation, terminals, context, debug"),
+        ("Enter", "send prompt"),
+    ];
+    let mut row = y + 2;
+    for (key, label) in keys {
+        if row >= y + height - 1 {
+            break;
+        }
+        write(buffer, rx, row, key, 10, fg(theme, "accent").bold());
+        write_ellipsis(
+            buffer,
+            rx + 11,
+            row,
+            label,
+            rw.saturating_sub(11),
+            fg(theme, "muted"),
+        );
+        row += 1;
+    }
+    row += 1;
+    if row < y + height - 1 {
+        write(buffer, rx, row, "RECENT SESSIONS", rw, fg(theme, "faint"));
+        row += 1;
+    }
+    if let Some(sessions) = snapshot.get("sessions").and_then(Value::as_array) {
+        for session in sessions
+            .iter()
+            .filter(|item| !item.get("active").and_then(Value::as_bool).unwrap_or(false))
+            .take(3)
+        {
+            if row >= y + height - 1 {
+                break;
+            }
+            let title = text(session, "title");
+            write_ellipsis(buffer, rx, row, title, rw, fg(theme, "text"));
+            row += 1;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_conversation(
     buffer: &mut CellBuffer,
@@ -8223,6 +8475,51 @@ fn render_conversation(
     // document reuses its source table in place when it is the sole owner.
     *view.conversation_sources.borrow_mut() = std::rc::Rc::new(Vec::new());
     view.graphics_slots.borrow_mut().clear();
+    let transcript_empty = snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    if spec.name == "pulse" && transcript_empty && view.search.is_none() {
+        render_pulse_welcome(buffer, snapshot, theme, area);
+        view.conversation_metrics.set(ConversationMetrics {
+            total_lines: 0,
+            content_height: area.h,
+            search_active: false,
+            viewport_x: area.x,
+            viewport_y: area.y,
+            viewport_w: area.w,
+        });
+        render_composer(
+            buffer,
+            snapshot,
+            theme,
+            view,
+            spec,
+            composer,
+            &meta_for_composer(snapshot),
+            None,
+            0,
+            0,
+            0,
+            area.h,
+            regions,
+        );
+        render_dock_footer(
+            buffer,
+            snapshot,
+            theme,
+            view,
+            spec,
+            composer,
+            None,
+            0,
+            0,
+            0,
+            show_context,
+            regions,
+        );
+        return;
+    }
     let document = conversation_document(snapshot, theme, view, spec, area, style);
     *view.conversation_sources.borrow_mut() = std::rc::Rc::clone(&document.sources);
     let flow = &document.flow;
@@ -9102,7 +9399,7 @@ fn render_dock_footer(
         let scroll_prefix = if effective_scroll > 0 {
             format!("{queue_prefix}↑{effective_scroll}   ")
         } else {
-            queue_prefix
+            queue_prefix.clone()
         };
         let stream_suffix = if status == "streaming" {
             format!("   streaming {}s", view.stream_elapsed)
@@ -9126,7 +9423,31 @@ fn render_dock_footer(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let paused_suffix = if paused { "   PAUSED" } else { "" };
-        if !spec.footer_hints {
+        if spec.name == "pulse" {
+            let meta = snapshot_meta(snapshot);
+            let agents = snapshot
+                .get("subagents")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut line = format!("\u{03bb} automata  {}  ctx {ctx_label}", meta.model);
+            if !budget.is_empty() {
+                line.push_str(&format!("  \u{00b7} {budget}"));
+            }
+            if agents > 0 {
+                line.push_str(&format!("  \u{203a}  {agents} agents"));
+            }
+            if !queue_prefix.is_empty() {
+                line.push_str(&format!("  \u{203a}  {}", queue_prefix.trim()));
+            }
+            line.push_str(&stream_suffix);
+            if w >= 88 {
+                line.push_str("  \u{203a}  F1 help  Ctrl-P commands  Shift-Tab agent");
+            } else if w >= 64 {
+                line.push_str("  \u{203a}  F1 help  Ctrl-P");
+            }
+            line.push_str(&paused_suffix);
+            line
+        } else if !spec.footer_hints {
             if show_context {
                 format!("{scroll_prefix}ctx {ctx_label}{paused_suffix}{stream_suffix}")
             } else {
@@ -9382,7 +9703,18 @@ fn render_snapshot_base(
     } else {
         spec.header_height()
     };
-    if spec.navigation == Navigation::LeftRail && !layout.rail {
+    if spec.name == "pulse" {
+        render_pulse_header(
+            &mut buffer,
+            snapshot,
+            theme,
+            view,
+            spec,
+            width,
+            regions,
+            show_workspace_in_header,
+        );
+    } else if spec.navigation == Navigation::LeftRail && !layout.rail {
         let mut fallback = (*spec).clone();
         fallback.header = HeaderStyle::Bar;
         fallback.tabs = TabStyle::Inline;
@@ -9868,7 +10200,12 @@ fn draw_workspace_footer(
         _ => raw_path,
     };
     let path = display_path;
-    let label = clip_ellipsis(&path, width.saturating_sub(2).min(60));
+    let path_budget = if spec.name == "pulse" && width < 100 {
+        width / 3
+    } else {
+        width.saturating_sub(2).min(60)
+    };
+    let label = clip_ellipsis(&path, path_budget);
     let label_w = text_width(&label);
     let x = width.saturating_sub(label_w + 1);
     fill(

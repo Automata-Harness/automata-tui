@@ -166,7 +166,8 @@ fn every_skin_renders_with_only_its_palette_colours() {
             .themes
             .get(theme_name)
             .unwrap_or_else(|_| panic!("skin {} has no bundled theme {theme_name}", style.name));
-        let allowed = palette_of(&theme);
+        let rendered_theme = automata_tui::render::resolved_style_theme(&style.name, &theme);
+        let allowed = palette_of(&rendered_theme);
         for (width, height) in [(160, 44), (80, 24)] {
             let mut view = ViewState::default();
             view.style_spec = style.clone();

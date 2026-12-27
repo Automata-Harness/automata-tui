@@ -418,6 +418,20 @@ impl StyleSpec {
                 style.bubble = BubbleStyle::Left;
                 style.line_numbers = true;
             }
+            "pulse" => {
+                style.label = String::from("Pulse");
+                style.description =
+                    String::from("Black chassis, cyan-magenta statusline and one inset panel");
+                style.sidebar = false;
+                style.sidebar_style = SidebarStyle::None;
+                style.content_width = 112;
+                style.tabs = TabStyle::Inline;
+                style.composer = ComposerStyle::Box;
+                style.footer = FooterStyle::Bar;
+                style.glyph_set = GlyphSet::Minimal;
+                style.bubble = BubbleStyle::Left;
+                style.upper_labels = false;
+            }
             "orchid-blueprint" => {
                 style.label = String::from("Orchid Blueprint");
                 style.description = String::from("Violet rail, persistent inspector, mint focus");
@@ -771,6 +785,7 @@ mod tests {
             "atrium",
             "foundry",
             "nocturne",
+            "pulse",
         ] {
             assert!(names.contains(&skin), "missing skin {skin}");
             assert!(catalog.get(skin).is_some());

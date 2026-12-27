@@ -94,6 +94,8 @@ fn main() -> std::process::ExitCode {
     let mut style_file: Option<PathBuf> = None;
     let mut repl_style: Option<automata_tui::style::ReplStyle> = None;
     let mut theme_file: Option<PathBuf> = None;
+    let mut initial_tab: Option<automata_tui::tabs::Tab> = None;
+    let mut trace_open = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -118,6 +120,26 @@ fn main() -> std::process::ExitCode {
                 index += 1;
                 color_profile = args.get(index).cloned();
             }
+            "--view" => {
+                index += 1;
+                let Some(name) = args.get(index).map(String::as_str) else {
+                    eprintln!("automata-tui: --view needs a view name");
+                    return std::process::ExitCode::from(2);
+                };
+                initial_tab = match name.to_ascii_lowercase().as_str() {
+                    "conversation" => Some(automata_tui::tabs::Tab::Conversation),
+                    "terminals" | "repl" => Some(automata_tui::tabs::Tab::Repl),
+                    "context" => Some(automata_tui::tabs::Tab::Context),
+                    "symbols" => Some(automata_tui::tabs::Tab::Symbols),
+                    "subagents" | "agents" => Some(automata_tui::tabs::Tab::Subagents),
+                    "debug" | "debug-raw" => Some(automata_tui::tabs::Tab::DebugRaw),
+                    _ => {
+                        eprintln!("automata-tui: unknown view `{name}`");
+                        return std::process::ExitCode::from(2);
+                    }
+                };
+            }
+            "--trace" => trace_open = true,
             "--print-skin" => {
                 index += 1;
                 print_skin = args.get(index).cloned();
@@ -174,7 +196,7 @@ fn main() -> std::process::ExitCode {
             "--no-start" => no_start = true,
             "--help" | "-h" => {
                 println!(
-                    "usage: automata-tui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]\n       [--style NAME --style-file FILE --repl-style notebook|ledger|instrument]\n       [--theme NAME --theme-file FILE --keymap FILE]\n       [--width N --height N --once --color]"
+                    "usage: automata-tui [--backend URL] [--workspace DIR] [--port N] [--state-dir DIR] [--no-start]\n       [--style NAME --style-file FILE --repl-style notebook|ledger|instrument]\n       [--theme NAME --theme-file FILE --keymap FILE]\n       [--width N --height N --once --color]\n       [--view conversation|terminals|context|symbols|subagents|debug] [--trace]"
                 );
                 return std::process::ExitCode::SUCCESS;
             }
@@ -333,6 +355,10 @@ fn main() -> std::process::ExitCode {
         let width = width.unwrap_or(120);
         let height = height.unwrap_or(36);
         let mut view = ViewState::default();
+        if let Some(tab) = initial_tab {
+            view.tab = tab;
+        }
+        view.subagent_trace = trace_open;
         view.style_spec = catalogs.resolve_style(&style);
         view.repl_style_override = repl_style;
         view.theme_override = catalogs.themes.get(&resolved_theme).ok().cloned();

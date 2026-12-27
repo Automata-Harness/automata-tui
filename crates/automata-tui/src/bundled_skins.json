@@ -468,6 +468,31 @@
       "code_style": "bare",
       "line_numbers": false,
       "upper_labels": false
+    },
+    {
+      "name": "pulse",
+      "label": "Pulse",
+      "description": "Black chassis, cyan-magenta statusline and one inset panel",
+      "sidebar": false,
+      "sidebar_width": 26,
+      "sidebar_min_width": 100,
+      "footer_hints": true,
+      "navigation": "top-tabs",
+      "inspector": false,
+      "inspector_width": 30,
+      "content_width": 112,
+      "header": "bar",
+      "tabs": "inline",
+      "divider": "rule",
+      "sidebar_style": "none",
+      "composer": "box",
+      "footer": "bar",
+      "density": "comfy",
+      "glyph_set": "minimal",
+      "bubble": "left",
+      "code_style": "ruled",
+      "line_numbers": false,
+      "upper_labels": false
     }
   ],
   "themes": [
