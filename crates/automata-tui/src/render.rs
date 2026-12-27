@@ -7568,10 +7568,16 @@ fn conversation_document(
                             continue;
                         }
                         let expanded = view.expanded_shows.contains(&thought_id);
-                        let seconds = block
-                            .get("seconds")
-                            .and_then(Value::as_f64)
-                            .map_or_else(String::new, |seconds| format!(" · {seconds:.1}s"));
+                        let seconds = block.get("seconds").and_then(Value::as_f64).map_or_else(
+                            String::new,
+                            |seconds| {
+                                if seconds < 0.05 {
+                                    String::from(" · <0.1s")
+                                } else {
+                                    format!(" · {seconds:.1}s")
+                                }
+                            },
+                        );
                         let body = text(block, "text");
                         let marker = if expanded { "▾" } else { "▸" };
                         let index = flow.len();
@@ -10980,6 +10986,19 @@ mod selection_tests {
         expanded_view.expanded_shows.insert(String::from("t1"));
         let expanded = rendered_text(&snapshot, &expanded_view);
         assert!(expanded.contains("secret first line"), "{expanded}");
+    }
+
+    #[test]
+    fn a_measured_zero_thought_renders_as_a_range_not_zero() {
+        let snapshot = test_snapshot(serde_json::json!([
+            {"type": "thought", "id": "t1", "seconds": 0.0, "text": "instant"}
+        ]));
+        let rendered = rendered_text(&snapshot, &crate::ViewState::default());
+        assert!(
+            rendered.contains("Thinking summary \u{00b7} <0.1s"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("0.0s"), "{rendered}");
     }
 
     #[test]
