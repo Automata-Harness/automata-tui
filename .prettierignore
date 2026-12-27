@@ -15,3 +15,5 @@ fixtures/
 .github/commit-format-grandfathered.txt
 # Prompt sources are byte-pinned by automata-roles fingerprints.
 prompts/
+# Workspace .automata notes and layer files keep their hand layout.
+.automata/

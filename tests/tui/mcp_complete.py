@@ -361,6 +361,50 @@ def _():
             client.close(session)
 
 
+@test("composer drag selection copies and paste replaces the selection")
+def _():
+    with TuiMcp() as client:
+        session = client.open(
+            "showcase",
+            cols=120,
+            rows=36,
+            env={"AUTOMATA_TUI_CLIPBOARD": "osc52"},
+        )
+        try:
+            client.keys(session, text="alpha beta gamma")
+            client.wait(session, text="alpha beta gamma", timeout_ms=4000)
+            found = client.tool(
+                "tui_find", {"session": session, "text": "alpha beta gamma"}
+            )
+            assert_true(found["count"] == 1, str(found))
+            match = found["matches"][0]
+            x, y = match["x"], match["y"]
+            drag = client.tool(
+                "tui_mouse",
+                {
+                    "session": session,
+                    "action": "drag",
+                    "x": x + 6,
+                    "y": y,
+                    "to_x": x + 16,
+                    "to_y": y,
+                    "settle": "frame",
+                },
+            )
+            assert_true(drag["events"] >= 4 and drag["encoding"] == "sgr", str(drag))
+            client.wait(session, clipboard="beta gamma", timeout_ms=4000)
+            client.wait(session, text="Copied 10 chars", timeout_ms=4000)
+            client.tool("tui_clipboard", {"session": session, "op": "clear"})
+            client.keys(session, keys=["ctrl+shift+c"])
+            client.wait(session, clipboard="beta gamma", timeout_ms=4000)
+            client.keys(session, paste="B")
+            client.wait(session, text="alpha B", timeout_ms=4000)
+            screen = client.screen(session)["text"]
+            assert_true("alpha B" in screen and "gamma" not in screen, screen)
+        finally:
+            client.close(session)
+
+
 @test("frame timeline captures animation, full frames and screenshots")
 def _():
     with TuiMcp() as client:

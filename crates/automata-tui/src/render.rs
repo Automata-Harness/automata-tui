@@ -8511,6 +8511,114 @@ pub fn layout_composer_draft_lines(draft: &str, max_width: usize) -> Vec<String>
     layout_composer_draft(draft, 0, max_width).lines
 }
 
+/// Composer widget rectangle for the active conversation view.
+#[must_use]
+pub fn composer_rect(
+    spec: &StyleSpec,
+    view: &ViewState,
+    width: usize,
+    height: usize,
+) -> Option<Rect> {
+    if view.tab != Tab::Conversation {
+        return None;
+    }
+    let layout = compute_layout(spec, view, width);
+    let composer_h = composer_height_for(
+        &view.draft,
+        view.cursor,
+        spec,
+        layout.col_w,
+        height,
+        layout.content_y,
+    );
+    let composer_top = height.saturating_sub(1 + composer_h);
+    if composer_top >= height {
+        return None;
+    }
+    Some(Rect::new(
+        layout.col_x,
+        composer_top,
+        layout.col_w,
+        composer_h.min(height.saturating_sub(composer_top)),
+    ))
+}
+
+fn snap_draft_cursor(text: &str, cursor: usize) -> usize {
+    let byte = text
+        .char_indices()
+        .nth(cursor)
+        .map_or(text.len(), |(index, _)| index);
+    let snapped = automata_ui::selection::snap_to_grapheme_boundary(text, byte);
+    text[..snapped].chars().count()
+}
+
+/// Resolve a pointer position over the composer draft to a draft char offset.
+///
+/// With clamp true, positions outside the input clamp to the start, end or
+/// visible row edges so dragging a selection past the composer still extends
+/// it predictably.
+#[must_use]
+pub fn composer_cursor_at(
+    view: &ViewState,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    clamp: bool,
+) -> Option<usize> {
+    let spec = &view.style_spec;
+    let rect = composer_rect(spec, view, width, height)?;
+    if rect.h < 4 || rect.w < 20 {
+        return None;
+    }
+    let inward = if spec.composer == ComposerStyle::Box {
+        2
+    } else {
+        1
+    };
+    let input_x = rect.x + inward + 2;
+    let input_w = composer_input_width(spec, rect.w).max(1);
+    let first_y = rect.y + 1;
+    let max_lines = rect.h.saturating_sub(3).max(1);
+    if !clamp && (x < input_x || x >= input_x + input_w || y < first_y || y >= first_y + max_lines)
+    {
+        return None;
+    }
+    let layout = layout_composer_draft(&view.draft, view.cursor, input_w);
+    let scroll_start = if layout.lines.len() <= max_lines {
+        0
+    } else {
+        layout.cursor_row.saturating_sub(max_lines - 1)
+    };
+    let draft_len = view.draft.chars().count();
+    if clamp {
+        if y < first_y {
+            return Some(0);
+        }
+        if y >= first_y + max_lines {
+            return Some(draft_len);
+        }
+    }
+    let row = (y - first_y + scroll_start).min(layout.lines.len().saturating_sub(1));
+    let line = layout.lines.get(row)?;
+    let col = x.saturating_sub(input_x);
+    let mut offset = 0usize;
+    let mut used = 0usize;
+    for ch in line.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch)
+            .unwrap_or(1)
+            .max(1);
+        if used + cw > col {
+            break;
+        }
+        used += cw;
+        offset += 1;
+    }
+    let prefix = layout.line_starts.get(row).copied().unwrap_or(0);
+    let cursor = (prefix + offset).min(draft_len);
+    Some(snap_draft_cursor(&view.draft, cursor))
+}
+
 pub fn composer_height_for(
     draft: &str,
     cursor: usize,
@@ -12127,5 +12235,88 @@ mod slash_system_tests {
         assert_eq!(session_day_label(0, day), "Undated");
         assert_eq!(session_day_label(day, 2 * day), "Yesterday - 1970-01-02");
         assert_eq!(session_day_label(day, 4 * day), "1970-01-02");
+    }
+}
+
+#[cfg(test)]
+mod composer_pointer_tests {
+    use super::{
+        composer_cursor_at, composer_input_width, composer_rect, layout_composer_draft,
+        render_snapshot_view_frame, solid,
+    };
+    use crate::ViewState;
+    use crate::custom::UiCatalogs;
+    use crate::style::StyleSpec;
+    use serde_json::json;
+
+    fn conversation_view(style: &str) -> ViewState {
+        let mut view = ViewState::default();
+        view.style_spec = StyleSpec::builtin(style).expect("style");
+        view
+    }
+
+    #[test]
+    fn composer_pointer_maps_sidebar_offset_and_wrapped_rows() {
+        let mut view = conversation_view("loom");
+        let initial = composer_rect(&view.style_spec, &view, 120, 36).expect("composer rect");
+        let input_w = composer_input_width(&view.style_spec, initial.w).max(1);
+        view.draft = "abcdefghij".repeat((input_w / 4) + 4);
+        view.cursor = 0;
+        let rect = composer_rect(&view.style_spec, &view, 120, 36).expect("composer rect");
+        assert!(rect.x >= 28, "sidebar must offset the composer");
+        let input_x = rect.x + 4;
+        let first_y = rect.y + 1;
+        let cursor = composer_cursor_at(&view, input_x + 5, first_y, 120, 36, false)
+            .expect("click on first row");
+        assert_eq!(cursor, 5);
+        let wrapped = composer_cursor_at(&view, input_x, first_y + 1, 120, 36, false)
+            .expect("click on wrapped row");
+        let layout = layout_composer_draft(&view.draft, view.cursor, input_w);
+        assert_eq!(
+            wrapped, layout.line_starts[1],
+            "wrapped row must map to its exact draft offset"
+        );
+        assert_eq!(
+            composer_cursor_at(&view, input_x, first_y.saturating_sub(4), 120, 36, true),
+            Some(0)
+        );
+        assert_eq!(
+            composer_cursor_at(&view, input_x, first_y + 40, 120, 36, true),
+            Some(view.draft.chars().count())
+        );
+    }
+
+    #[test]
+    fn composer_selection_highlight_paints_selected_cells() {
+        let mut view = conversation_view("loom");
+        view.draft = String::from("hello world");
+        view.cursor = 5;
+        view.caret_on = false;
+        view.draft_selection = Some((0, 5));
+        let snapshot = json!({
+            "status": "idle",
+            "transcript": [],
+            "workspace": {"name": "w", "path": "/tmp"}
+        });
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
+        let rect = composer_rect(&view.style_spec, &view, 120, 36).expect("composer rect");
+        let input_x = rect.x + 4;
+        let row = rect.y + 1;
+        let theme = UiCatalogs::bundled()
+            .themes
+            .get("ayu-slate")
+            .expect("theme")
+            .clone();
+        let selected = solid(&theme, "selection", "text");
+        for offset in 0..5 {
+            let cell = buffer.cell(input_x + offset, row).expect("cell");
+            assert_eq!(
+                cell.style, selected,
+                "selected cell {offset} must use selection colours"
+            );
+        }
+        let unselected = buffer.cell(input_x + 5, row).expect("cell");
+        assert_ne!(unselected.style, selected);
     }
 }

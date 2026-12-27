@@ -318,11 +318,11 @@ pub fn run_interactive(
                                 let was_empty = view.draft.is_empty();
                                 let clean = crate::clipboard::sanitize_pasted(&text);
                                 if let Some(mention) = crate::clipboard::file_mention(&clean) {
-                                    insert_text(&mut view.draft, &mut view.cursor, &mention);
+                                    insert_into_draft_replacing_selection(&mut view, &mention);
                                     view.notice =
                                         Some(format!("Attached file mention {}", mention.trim()));
                                 } else {
-                                    insert_text(&mut view.draft, &mut view.cursor, &clean);
+                                    insert_into_draft_replacing_selection(&mut view, &clean);
                                 }
                                 if was_empty {
                                     view.slash_dismissed = false;
@@ -358,12 +358,13 @@ pub fn run_interactive(
                             }
                             if matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left))
                                 && let Some((anchor, _)) = view.draft_selection
-                                && let Some(cursor) = composer_cursor_at(
+                                && let Some(cursor) = crate::render::composer_cursor_at(
                                     &view,
                                     usize::from(mouse.column),
                                     usize::from(mouse.row),
                                     width,
                                     height,
+                                    true,
                                 )
                             {
                                 view.cursor = cursor;
@@ -445,6 +446,9 @@ pub fn run_interactive(
                             let message_region = hit_id
                                 .as_deref()
                                 .is_some_and(|id| id.starts_with("message:"));
+                            if hit_id.as_deref() != Some("composer.input") {
+                                view.draft_selection = None;
+                            }
                             if view.modal.is_none()
                                 && view.picker.is_none()
                                 && view.theme_editor.is_none()
@@ -521,22 +525,7 @@ pub fn run_interactive(
                                 if anchor == focus {
                                     view.draft_selection = None;
                                 } else if view.copy_on_select {
-                                    let (lo, hi) = if anchor <= focus {
-                                        (anchor, focus)
-                                    } else {
-                                        (focus, anchor)
-                                    };
-                                    let selected: String = view
-                                        .draft
-                                        .chars()
-                                        .skip(lo)
-                                        .take(hi.saturating_sub(lo))
-                                        .collect();
-                                    copy_text_to_clipboard(
-                                        &selected,
-                                        "Nothing selected to copy",
-                                        &mut view,
-                                    );
+                                    let _ = copy_draft_selection(&mut view);
                                 }
                             }
                             if let Some(selection) = view.selection {
@@ -960,17 +949,21 @@ fn handle_key(
     if semantic == Some(SemanticAction::Copy) {
         if let Some(selection) = view.selection {
             copy_selection(buffer, selection, view);
-        } else {
+        } else if !copy_draft_selection(view) {
             view.notice = Some(String::from("Select text to copy"));
         }
         return;
     }
     if key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
-        && let Some(selection) = view.selection
     {
-        copy_selection(buffer, selection, view);
-        return;
+        if let Some(selection) = view.selection {
+            copy_selection(buffer, selection, view);
+            return;
+        }
+        if copy_draft_selection(view) {
+            return;
+        }
     }
     if keymap.quit.matches(key.code, key.modifiers) {
         *quit = true;
@@ -1272,8 +1265,7 @@ fn handle_key(
         && (key.modifiers.contains(KeyModifiers::ALT)
             || key.modifiers.contains(KeyModifiers::SHIFT))
     {
-        view.draft_selection = None;
-        insert_text(&mut view.draft, &mut view.cursor, "\n");
+        insert_into_draft_replacing_selection(view, "\n");
         *history_index = None;
         return;
     }
@@ -1293,18 +1285,23 @@ fn handle_key(
     if let Some(action) = semantic {
         match action {
             SemanticAction::MoveCharLeft => {
+                view.draft_selection = None;
                 view.cursor = grapheme_cursor_left(&view.draft, view.cursor);
             }
             SemanticAction::MoveCharRight => {
+                view.draft_selection = None;
                 view.cursor = grapheme_cursor_right(&view.draft, view.cursor);
             }
             SemanticAction::MoveWordLeft => {
+                view.draft_selection = None;
                 view.cursor = word_left(&view.draft, view.cursor);
             }
             SemanticAction::MoveWordRight => {
+                view.draft_selection = None;
                 view.cursor = word_right(&view.draft, view.cursor);
             }
             SemanticAction::MoveLineStart => {
+                view.draft_selection = None;
                 if view.draft.is_empty() {
                     if view.tab == Tab::Conversation {
                         view.scroll_conversation(-100_000);
@@ -1316,6 +1313,7 @@ fn handle_key(
                 }
             }
             SemanticAction::MoveLineEnd => {
+                view.draft_selection = None;
                 if view.draft.is_empty() {
                     if view.tab == Tab::Conversation {
                         view.jump_to_current();
@@ -1326,15 +1324,33 @@ fn handle_key(
                     view.cursor = line_end_index(&view.draft, view.cursor);
                 }
             }
-            SemanticAction::MoveDocumentStart => view.cursor = 0,
+            SemanticAction::MoveDocumentStart => {
+                view.draft_selection = None;
+                view.cursor = 0;
+            }
             SemanticAction::MoveDocumentEnd => {
+                view.draft_selection = None;
                 view.cursor = view.draft.chars().count();
             }
-            SemanticAction::DeleteCharBack => backspace(&mut view.draft, &mut view.cursor),
-            SemanticAction::DeleteCharForward => delete_at(&mut view.draft, &mut view.cursor),
-            SemanticAction::DeleteWordBack => delete_word(&mut view.draft, &mut view.cursor),
+            SemanticAction::DeleteCharBack => {
+                if !delete_draft_selection(view) {
+                    backspace(&mut view.draft, &mut view.cursor);
+                }
+            }
+            SemanticAction::DeleteCharForward => {
+                if !delete_draft_selection(view) {
+                    delete_at(&mut view.draft, &mut view.cursor);
+                }
+            }
+            SemanticAction::DeleteWordBack => {
+                if !delete_draft_selection(view) {
+                    delete_word(&mut view.draft, &mut view.cursor);
+                }
+            }
             SemanticAction::DeleteWordForward => {
-                delete_word_forward(&mut view.draft, &mut view.cursor);
+                if !delete_draft_selection(view) {
+                    delete_word_forward(&mut view.draft, &mut view.cursor);
+                }
             }
             _ => {}
         }
@@ -1371,6 +1387,7 @@ fn handle_key(
     }
     match key.code {
         KeyCode::Up => {
+            view.draft_selection = None;
             if view.draft.contains('\n') && move_cursor_vertical(&view.draft, &mut view.cursor, -1)
             {
                 *history_index = None;
@@ -1379,6 +1396,7 @@ fn handle_key(
             }
         }
         KeyCode::Down => {
+            view.draft_selection = None;
             if view.draft.contains('\n') && move_cursor_vertical(&view.draft, &mut view.cursor, 1) {
                 *history_index = None;
             } else {
@@ -1408,11 +1426,15 @@ fn handle_key(
             *history_index = None;
         }
         KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            insert_text(&mut view.draft, &mut view.cursor, "\n");
+            insert_into_draft_replacing_selection(view, "\n");
             *history_index = None;
         }
-        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => view.cursor = 0,
+        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            view.draft_selection = None;
+            view.cursor = 0;
+        }
         KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            view.draft_selection = None;
             view.cursor = view.draft.chars().count();
         }
         KeyCode::Char(ch)
@@ -1421,8 +1443,7 @@ fn handle_key(
         {
             if !ch.is_control() {
                 let was_empty = view.draft.is_empty();
-                view.draft_selection = None;
-                insert_text(&mut view.draft, &mut view.cursor, &ch.to_string());
+                insert_into_draft_replacing_selection(view, &ch.to_string());
                 if was_empty {
                     view.slash_dismissed = false;
                 }
@@ -3006,6 +3027,7 @@ fn handle_click(
                 if let Some(cursor) = composer_cursor_at(view, x, y, width, height) {
                     view.cursor = cursor;
                     view.draft_selection = Some((cursor, cursor));
+                    view.selection = None;
                 }
                 return;
             }
@@ -3217,6 +3239,53 @@ fn insert_text(draft: &mut String, cursor: &mut usize, text: &str) {
     }
     *draft = chars.into_iter().collect();
     *cursor = position;
+}
+
+fn draft_selection_bounds(view: &ViewState) -> Option<(usize, usize)> {
+    let (anchor, focus) = view.draft_selection?;
+    let len = view.draft.chars().count();
+    let lo = anchor.min(focus).min(len);
+    let hi = anchor.max(focus).min(len);
+    (lo < hi).then_some((lo, hi))
+}
+
+fn draft_selection_text(view: &ViewState) -> Option<String> {
+    let (lo, hi) = draft_selection_bounds(view)?;
+    Some(
+        view.draft
+            .chars()
+            .skip(lo)
+            .take(hi - lo)
+            .collect::<String>(),
+    )
+}
+
+fn delete_draft_selection(view: &mut ViewState) -> bool {
+    let Some((lo, hi)) = draft_selection_bounds(view) else {
+        view.draft_selection = None;
+        return false;
+    };
+    let mut chars: Vec<char> = view.draft.chars().collect();
+    chars.drain(lo..hi);
+    view.draft = chars.into_iter().collect();
+    view.cursor = lo;
+    view.draft_selection = None;
+    true
+}
+
+fn insert_into_draft_replacing_selection(view: &mut ViewState, text: &str) {
+    if !delete_draft_selection(view) {
+        view.draft_selection = None;
+    }
+    insert_text(&mut view.draft, &mut view.cursor, text);
+}
+
+fn copy_draft_selection(view: &mut ViewState) -> bool {
+    let Some(text) = draft_selection_text(view) else {
+        return false;
+    };
+    copy_text_to_clipboard(&text, "Nothing selected to copy", view);
+    true
 }
 
 fn char_to_byte(text: &str, char_index: usize) -> usize {
@@ -3863,11 +3932,7 @@ fn apply_clipboard_paste(
                 crate::clipboard::clipboard_media_name(media.mime),
                 view,
             ) {
-                insert_text(
-                    &mut view.draft,
-                    &mut view.cursor,
-                    &format!("@attachment:{id} ({name}) "),
-                );
+                insert_into_draft_replacing_selection(view, &format!("@attachment:{id} ({name}) "));
                 view.notice = Some(format!(
                     "Attached {name} · {} · {} bytes",
                     media.mime,
@@ -3880,9 +3945,8 @@ fn apply_clipboard_paste(
             let mut attached = 0usize;
             for (name, bytes) in files {
                 if let Some((id, stored)) = upload_attachment(client, &bytes, &name, view) {
-                    insert_text(
-                        &mut view.draft,
-                        &mut view.cursor,
+                    insert_into_draft_replacing_selection(
+                        view,
                         &format!("@attachment:{id} ({stored}) "),
                     );
                     attached += 1;
@@ -3895,13 +3959,17 @@ fn apply_clipboard_paste(
         ClipboardPaste::Text(text) => {
             let clean = crate::clipboard::sanitize_pasted(&text);
             if let Some(mention) = crate::clipboard::file_mention(&clean) {
-                insert_text(&mut view.draft, &mut view.cursor, &mention);
+                insert_into_draft_replacing_selection(view, &mention);
                 view.notice = Some(format!("Attached file mention {}", mention.trim()));
             } else {
-                insert_text(&mut view.draft, &mut view.cursor, &clean);
+                let count = clean.chars().count();
+                insert_into_draft_replacing_selection(view, &clean);
+                view.notice = Some(format!("Pasted {count} chars"));
             }
         }
-        ClipboardPaste::Empty => {}
+        ClipboardPaste::Empty => {
+            view.notice = Some(String::from("Clipboard has no text"));
+        }
     }
 }
 
@@ -3914,11 +3982,7 @@ fn paste_into_draft_with_client(client: &BackendClient, view: &mut ViewState) {
             view,
         )
     {
-        insert_text(
-            &mut view.draft,
-            &mut view.cursor,
-            &format!("@attachment:{id} ({name}) "),
-        );
+        insert_into_draft_replacing_selection(view, &format!("@attachment:{id} ({name}) "));
         view.notice = Some(format!(
             "Attached {name} · {} · {} bytes",
             media.mime,
@@ -3932,9 +3996,8 @@ fn paste_into_draft_with_client(client: &BackendClient, view: &mut ViewState) {
             let mut attached = 0usize;
             for (name, bytes) in files {
                 if let Some((id, stored)) = upload_attachment(client, &bytes, &name, view) {
-                    insert_text(
-                        &mut view.draft,
-                        &mut view.cursor,
+                    insert_into_draft_replacing_selection(
+                        view,
                         &format!("@attachment:{id} ({stored}) "),
                     );
                     attached += 1;
@@ -4013,7 +4076,7 @@ fn paste_into_draft(view: &mut ViewState) {
     match crate::clipboard::paste() {
         Ok(Some(text)) => {
             let clean = crate::clipboard::sanitize_pasted(&text);
-            insert_text(&mut view.draft, &mut view.cursor, &clean);
+            insert_into_draft_replacing_selection(view, &clean);
             view.notice = Some(format!("Pasted {} chars", clean.chars().count()));
         }
         Ok(None) => {
@@ -4318,51 +4381,7 @@ fn composer_cursor_at(
     width: usize,
     height: usize,
 ) -> Option<usize> {
-    let spec = view.style_spec.clone();
-    let composer_h =
-        crate::render::composer_height_for(&view.draft, view.cursor, &spec, width, height, 0);
-    let top = height.saturating_sub(1 + composer_h);
-    let inward = if spec.composer == crate::style::ComposerStyle::Box {
-        2
-    } else {
-        1
-    };
-    let input_x = inward + 2;
-    let input_w = crate::render::composer_input_width(&spec, width).max(1);
-    let first_y = top + 1;
-    let max_lines = composer_h.saturating_sub(3).max(1);
-    if x < input_x || x >= input_x + input_w || y < first_y || y >= first_y + max_lines {
-        return None;
-    }
-    let layout = crate::render::layout_composer_draft(&view.draft, view.cursor, input_w);
-    let scroll_start = if layout.lines.len() <= max_lines {
-        0
-    } else {
-        layout.cursor_row.saturating_sub(max_lines - 1)
-    };
-    let row = y - first_y + scroll_start;
-    let line = layout.lines.get(row)?;
-    let col = x - input_x;
-    let mut offset = 0usize;
-    let mut used = 0usize;
-    for ch in line.chars() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch)
-            .unwrap_or(1)
-            .max(1);
-        if used + cw > col {
-            break;
-        }
-        used += cw;
-        offset += 1;
-    }
-    let prefix: usize = layout
-        .lines
-        .iter()
-        .take(row)
-        .map(|line| line.chars().count() + 1)
-        .sum();
-    let cursor = snap_cursor_to_grapheme(&view.draft, prefix + offset);
-    Some(cursor)
+    crate::render::composer_cursor_at(view, x, y, width, height, false)
 }
 
 fn slash_menu_active(view: &ViewState) -> Option<String> {
@@ -7925,18 +7944,11 @@ mod tests {
         view.draft = String::from("abcdefghij");
         view.cursor = 0;
         view.style_spec = crate::style::StyleSpec::builtin("loom").expect("loom");
-        let composer_h = crate::render::composer_height_for(
-            &view.draft,
-            view.cursor,
-            &view.style_spec,
-            80,
-            36,
-            0,
-        );
-        let top = 36usize.saturating_sub(1 + composer_h);
-        let (_, cursor) = super::composer_click_position(&view, 5, top + 1, 80, 36)
+        let rect =
+            crate::render::composer_rect(&view.style_spec, &view, 80, 36).expect("composer rect");
+        let (_, cursor) = super::composer_click_position(&view, rect.x + 4 + 3, rect.y + 1, 80, 36)
             .expect("clicking the visible composer input should resolve a caret position");
-        assert!(cursor > 0 && cursor <= view.draft.chars().count());
+        assert_eq!(cursor, 3);
         let (buffer, regions) = crate::render::render_snapshot_view_frame(
             &json!({"status": "idle", "transcript": [], "workspace": {"name": "w", "path": "/tmp"}}),
             80,
@@ -7953,6 +7965,43 @@ mod tests {
                 .any(|region| region.id == "composer.input"),
             "composer input must be addressable"
         );
+    }
+
+    #[test]
+    fn draft_selection_copy_text_replace_and_delete_helpers() {
+        let mut view = ViewState::default();
+        view.draft = String::from("alpha beta gamma");
+        view.cursor = 11;
+        view.draft_selection = Some((10, 6));
+        assert_eq!(super::draft_selection_text(&view).as_deref(), Some("beta"));
+        super::insert_into_draft_replacing_selection(&mut view, "B");
+        assert_eq!(view.draft, "alpha B gamma");
+        assert_eq!(view.cursor, 7);
+        assert!(view.draft_selection.is_none());
+        view.draft_selection = Some((0, 5));
+        assert!(super::delete_draft_selection(&mut view));
+        assert_eq!(view.draft, " B gamma");
+        assert_eq!(view.cursor, 0);
+        assert!(view.draft_selection.is_none());
+    }
+
+    #[test]
+    fn clipboard_paste_replaces_selected_draft_text() {
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let mut view = ViewState::default();
+        view.draft = String::from("hello world");
+        view.cursor = 11;
+        view.draft_selection = Some((6, 11));
+        super::apply_clipboard_paste(
+            &client,
+            Ok(crate::clipboard::ClipboardPaste::Text(String::from(
+                "there",
+            ))),
+            &mut view,
+        );
+        assert_eq!(view.draft, "hello there");
+        assert_eq!(view.cursor, 11);
+        assert!(view.draft_selection.is_none());
     }
 
     #[test]
