@@ -10,26 +10,10 @@
  ▸ main  idle  2 unread     │ [main] primary python · idle · 2 unread
    worker  running          │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff, automata.knowledg
    build  exited            │
-   retired  terminated      │   ▾ run 01 · main-run-1                                                           [ ok ]
+   retired  terminated      │   ▸ run 01 · main-run-1                                                           [ ok ]
                             │ ───────────────────────────────────────────────────────────────────────────────────────
- ▾ Subagents (0)            │    print('main ready')
-  none running              │    21 * 2
-                            │ ─────────────────────────────────────────────────────────────────────────────────────
-                            │    main ready
-                            │    42
-                            │    [mystery_event] unknown event fallback
-                            │ ─────────────────────────────────────────────────────────────────────────────────────
-                            │    diff note.py · Edited note.py
-                            │    --- a/note.py
-                            │    +++ b/note.py
-                            │    @@ -1 +1 @@
-                            │    -old
-                            │    +new
-                            │ ─────────────────────────────────────────────────────────────────────────────────────
-                            │    table · file │ result
-                            │    note.py │ ok
-                            │    Edited note.py safely
-                            │ ───────────────────────────────────────────────────────────────────────────────────────
+ ▾ Subagents (0)            │   2 stdout lines · 3 semantic · 1 note
+  none running              │ ───────────────────────────────────────────────────────────────────────────────────────
                             │
                             │
                             │ REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live
@@ -40,9 +24,25 @@
                             │ 2 output_delta c0:2 [snapshot] main ready
                             │ 42
                             │ 3 semantic_cell c0:3 [snapshot] Edited note.py
- Context                 1% │ 4 semantic_cell c0:4 [snapshot] [semantic_cell]
- ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │ {"cell":"table","columns":["file","result"],"rows":[["note.py","ok"]]}
- 10 / 1,000 tokens          │ 5 semantic_cell c0:5 [snapshot] **Edited** note.py safely
- Rust web backend           │ 6 run_finished c0:6 [snapshot] [run finished: ok]
-                            │                                                                 terminal 1/4 · line 1/37
+                            │ 4 semantic_cell c0:4 [snapshot] [semantic_cell]
+                            │ {"cell":"table","columns":["file","result"],"rows":[["note.py","ok"]]}
+                            │ 5 semantic_cell c0:5 [snapshot] **Edited** note.py safely
+                            │ 6 run_finished c0:6 [snapshot] [run finished: ok]
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+ Context                 1% │
+ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │
+ 10 / 1,000 tokens          │
+ Rust web backend           │
+                            │                                                                 terminal 1/4 · line 1/21
                             │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..6  /tmp/opencode/workspace

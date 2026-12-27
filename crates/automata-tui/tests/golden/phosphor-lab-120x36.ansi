@@ -2,33 +2,33 @@
  1 CONVERSATION  2 TERMINALS 1  3 CONTEXT  4 SYMBOLS 2  5 SUBAGENTS 2  6 DEBUG RAW           Alt-1..6 view  Ctrl-P cmd
 ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
   Fix streamed parser    New session            Review parser patch    Investigate flaky t…   1›  + new
-                            │ 081 │DECODER FLOW AFTER THE FIX
- // WORKSPACE               │ 082 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
-                            │ 083 │result
- automata                   │ 084 │Decoder flow after the fix
- branch: fix/streamed-cells │ 085 │
-                            │ 086 │Fixed
- ▾ // Terminals (1)         │ 087 │Cells now commit only when the block assembler reports a closed, valid input. The
-   main  idle               │ 088 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
-                            │ 089 │commit_ready stays annotated for compaction. The full patch and test log are
- ▾ // Subagents (2)         │ 090 │attached.
-   · complete · deepseek-f… │ 091 │diff patch.diff  +4 −2
-   · running · deepseek-fl… │ 092 │@@ -186,7 +186,8 @@ def feed(chunk):
-                            │ 093 │-     if guess_kind(entry):
- ▾ Plugins (1)              │ 094 │-         commit(entry)
-  automata-tui-panel        │ 095 │+     if block.closed and block.valid:
-                            │ 096 │+         dispatch(entry)
- ▾ REPL-Tools               │ 097 │+     else:
-  git · active              │ 098 │+         assembler.queue(entry)
-  knowledge · active        │ 099 │
-  todo · active             │ 100 │diff test-report.txt  14 passed · 2 skipped
+                            │ 052 │DECODER FLOW AFTER THE FIX
+ // WORKSPACE               │ 053 │[diagram] stream chunks → block assembler → closed ∧ valid → kernel queue → cell
+                            │ 054 │result
+ automata                   │ 055 │Decoder flow after the fix
+ branch: fix/streamed-cells │ 056 │
+                            │ 057 │Fixed
+ ▾ // Terminals (1)         │ 058 │Cells now commit only when the block assembler reports a closed, valid input. The
+   main  idle               │ 059 │split-object regression is green, and the focused suite reports 14 passed, 2 skippe
+                            │ 060 │commit_ready stays annotated for compaction. The full patch and test log are
+ ▾ // Subagents (2)         │ 061 │attached.
+   · complete · deepseek-f… │ 062 │diff patch.diff  +4 −2
+   · running · deepseek-fl… │ 063 │@@ -186,7 +186,8 @@ def feed(chunk):
+                            │ 064 │-     if guess_kind(entry):
+ ▾ Plugins (1)              │ 065 │-         commit(entry)
+  automata-tui-panel        │ 066 │+     if block.closed and block.valid:
+                            │ 067 │+         dispatch(entry)
+ ▾ REPL-Tools               │ 068 │+     else:
+  git · active              │ 069 │+         assembler.queue(entry)
+  knowledge · active        │ 070 │
+  todo · active             │ 071 │diff test-report.txt  14 passed · 2 skipped
   workspace · active        │      14 passed, 2 skipped in 1.42s
                             │
                             │      stream/parser.py::test_split_object_across_chunks PASSED
                             │      stream/parser.py::test_trailing_partial_object PASSED
                             │
-                            │ 106 │
-                            │ 107 │
+                            │ 077 │
+                            │ 078 │
                             │ ═════════════════════════════════════════════════════════════════════════════════════════
  // Context              5% │  ❯ Message the agent…
  ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │   deepseek-flash ▾   effort low ▾   build ▾                                    [ Send ]

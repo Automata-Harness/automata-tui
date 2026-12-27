@@ -62,7 +62,7 @@ fn composer_no_longer_shows_skin_or_theme_chips() {
 }
 
 #[test]
-fn repl_cell_scrolls_to_the_bottom_of_long_content() {
+fn repl_cell_collapses_whole_body_and_expands() {
     let mut snapshot = base_snapshot();
     let code = (0..45)
         .map(|n| format!("line_{n:02} = {n}"))
@@ -74,22 +74,41 @@ fn repl_cell_scrolls_to_the_bottom_of_long_content() {
         "cells": [{"n": 0, "state": "ok", "duration": "0.1s", "code": code, "stdout": "tail output marker\n", "result": "", "annotations": []}]
     });
     let mut view = view(Tab::Repl);
-    let top = render(&snapshot, &view);
-    assert!(top.contains("line_00"), "{top}");
-    assert!(!top.contains("tail output marker"), "{top}");
-    // Outputs are hidden by default behind the toggle; the bottom of the code
-    // still scrolls into view and shows the toggle instead of stdout.
-    view.scroll = 999;
     let collapsed = render(&snapshot, &view);
-    assert!(collapsed.contains("[ Show output ]"), "{collapsed}");
+    assert!(collapsed.contains("REPL cell 0"), "{collapsed}");
+    assert!(collapsed.contains("1 stdout line"), "{collapsed}");
+    assert!(!collapsed.contains("line_00"), "{collapsed}");
     assert!(!collapsed.contains("tail output marker"), "{collapsed}");
-    assert!(collapsed.contains("line_44"), "{collapsed}");
-    // Expanding the cell reveals its output at the bottom of the document.
-    view.repl_expanded.insert(0);
+    // Expanding the cell reveals its code and output.
+    view.toggle_cell("cell:0", false);
+    let expanded = render(&snapshot, &view);
+    assert!(expanded.contains("line_00"), "{expanded}");
+    view.scroll = 999;
     let bottom = render(&snapshot, &view);
+    assert!(bottom.contains("line_44"), "{bottom}");
     assert!(bottom.contains("tail output marker"), "{bottom}");
-    assert!(bottom.contains("[ Hide output ]"), "{bottom}");
-    assert!(bottom.contains("line "), "{bottom}");
+}
+
+#[test]
+fn failed_repl_cells_default_expanded_and_running_cells_show_tail() {
+    let mut snapshot = base_snapshot();
+    snapshot["repl"] = json!({
+        "count": 2,
+        "annotations": [],
+        "cells": [
+            {"n": 0, "state": "error", "duration": "0.1s", "code": "boom()",
+             "stdout": "", "result": "", "traceback": "Traceback: boom", "annotations": []},
+            {"n": 1, "state": "running", "duration": "0.1s", "code": "work()",
+             "stdout": "first\nsecond\nthird\nfourth\n", "result": "", "annotations": []}
+        ]
+    });
+    let view = view(Tab::Repl);
+    let rendered = render(&snapshot, &view);
+    assert!(rendered.contains("boom()"), "{rendered}");
+    assert!(rendered.contains("Traceback: boom"), "{rendered}");
+    assert!(!rendered.contains("work()"), "{rendered}");
+    assert!(!rendered.contains("first"), "{rendered}");
+    assert!(rendered.contains("fourth"), "{rendered}");
 }
 
 #[test]
@@ -126,9 +145,13 @@ fn cached_tab_documents_match_uncached_and_invalidate_on_generation() {
         "messages": [{"role": "user", "n": 1, "tokens_est": 2, "text": "hello context"}]
     }]);
     for tab in [Tab::Conversation, Tab::Repl, Tab::Context] {
-        let fresh = view(tab);
+        let mut fresh = view(tab);
         let mut cached = view(tab);
         cached.render_generation = Some(1);
+        if tab == Tab::Repl {
+            fresh.toggle_cell("cell:0", false);
+            cached.toggle_cell("cell:0", false);
+        }
         let first = render(&snapshot, &cached);
         let second = render(&snapshot, &cached);
         let reference = render(&snapshot, &fresh);

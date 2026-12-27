@@ -579,6 +579,7 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
     let mut view = ViewState::default();
     view.tab = automata_tui::tabs::Tab::Repl;
     view.repl_raw = true;
+    view.toggle_cell("cell:0", false);
     view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
     view.theme_override = Some(theme.clone());
     let buffer = render_snapshot_view(&snapshot, 120, 40, "ayu-slate", "ayu-slate", &view);

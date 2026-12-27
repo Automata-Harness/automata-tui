@@ -110,14 +110,26 @@ fn terminal_view_golden_and_states() {
         "retired \u{00b7} terminated",
         "[main] primary python",
         "REPL-Tools: automata.terminal.run, automata.fs.edit",
-        "diff note.py",
-        "+new",
-        "table",
-        "unknown event fallback",
+        "run 01",
+        "2 stdout lines \u{00b7} 3 semantic \u{00b7} 1 note",
     ] {
         assert!(
             repl_text.contains(marker),
             "missing {marker} in:\n{repl_text}"
+        );
+    }
+    assert!(!repl_text.contains("diff note.py"), "{repl_text}");
+    assert!(!repl_text.contains("+new"), "{repl_text}");
+    let mut expanded_view = view(Tab::Repl);
+    expanded_view
+        .expanded_cells
+        .insert(String::from("run:main:main-run-1"));
+    let expanded_text =
+        render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &expanded_view).as_text();
+    for marker in ["diff note.py", "+new", "table", "unknown event fallback"] {
+        assert!(
+            expanded_text.contains(marker),
+            "missing {marker} in expanded terminal:\n{expanded_text}"
         );
     }
     let mut worker_view = view(Tab::Repl);
@@ -165,6 +177,9 @@ fn terminal_repl_styles_render_distinct_chrome() {
     let render = |style| {
         let mut view_state = view(Tab::Repl);
         view_state.repl_style_override = Some(style);
+        view_state
+            .expanded_cells
+            .insert(String::from("run:main:main-run-1"));
         render_snapshot_view(&owner, 120, 48, "ayu-slate", "ayu-slate", &view_state).as_text()
     };
     let notebook = render(ReplStyle::Notebook);
@@ -233,6 +248,9 @@ fn terminal_rework_switcher_replay_resize_themes_and_observer() {
                 .expect("theme")
                 .clone(),
         );
+        view_state
+            .expanded_cells
+            .insert(String::from("run:main:main-run-1"));
         let first =
             render_snapshot_view(&owner, width, height, style, theme, &view_state).as_text();
         let second =

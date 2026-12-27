@@ -1169,6 +1169,7 @@ fn handle_key(
             view.search = None;
             view.search_selected = 0;
             view.expanded_shows.clear();
+            view.clear_cell_state();
         }
         return;
     }
@@ -1182,6 +1183,10 @@ fn handle_key(
     }
     if keymap.toggle_sidebar.matches(key.code, key.modifiers) {
         view.sidebar_visible = !view.sidebar_visible;
+        return;
+    }
+    if keymap.expand_all.matches(key.code, key.modifiers) {
+        toggle_all_cells(snapshot, view);
         return;
     }
     if keymap.style_cycle.matches(key.code, key.modifiers) {
@@ -1493,6 +1498,74 @@ fn repl_cells(snapshot: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn toggle_cell_by_key(snapshot: &Value, view: &mut ViewState, key: &str) {
+    let default_open = crate::render::cell_states(snapshot)
+        .into_iter()
+        .find(|(cell_key, _)| cell_key == key)
+        .is_some_and(|(_, default_open)| default_open);
+    view.toggle_cell(key, default_open);
+}
+
+fn toggle_all_cells(snapshot: &Value, view: &mut ViewState) {
+    let states = crate::render::cell_states(snapshot);
+    if states.is_empty() {
+        return;
+    }
+    let all_open = states
+        .iter()
+        .all(|(key, default_open)| view.cell_is_expanded(key, *default_open));
+    for (key, _default_open) in states {
+        if all_open {
+            view.expanded_cells.remove(&key);
+            view.collapsed_cells.insert(key);
+        } else {
+            view.collapsed_cells.remove(&key);
+            view.expanded_cells.insert(key);
+        }
+    }
+}
+
+fn toggle_latest_terminal_cell(snapshot: &Value, view: &mut ViewState) {
+    let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) else {
+        return;
+    };
+    if terminals.is_empty() {
+        return;
+    }
+    let terminal = &terminals[view.repl_selected.min(terminals.len() - 1)];
+    let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+    let Some(events) = terminal.get("events").and_then(Value::as_array) else {
+        return;
+    };
+    let mut latest_run: Option<String> = None;
+    for event in events {
+        let payload = event.get("payload").unwrap_or(&Value::Null);
+        let run_id = payload
+            .get("run_id")
+            .and_then(Value::as_str)
+            .or_else(|| event.get("run_id").and_then(Value::as_str));
+        if let Some(run_id) = run_id {
+            latest_run = Some(run_id.to_owned());
+        }
+    }
+    let Some(run_id) = latest_run else {
+        return;
+    };
+    let state = events
+        .iter()
+        .rev()
+        .find_map(|event| {
+            let payload = event.get("payload").unwrap_or(&Value::Null);
+            (event.get("kind").and_then(Value::as_str) == Some("run_finished")
+                && payload.get("run_id").and_then(Value::as_str) == Some(run_id.as_str()))
+            .then(|| payload.get("run_state").and_then(Value::as_str))
+            .flatten()
+        })
+        .unwrap_or("running");
+    let key = crate::views::run_key(terminal_id, &run_id);
+    view.toggle_cell(&key, state == "error" || state == "failed");
+}
+
 fn move_selection(selected: &mut usize, len: usize, delta: isize) {
     if len == 0 {
         *selected = 0;
@@ -1571,6 +1644,9 @@ fn handle_tab_key(
                     KeyCode::Char('t') if plain => {
                         view.repl_raw = !view.repl_raw;
                     }
+                    KeyCode::Char('o') if plain => {
+                        toggle_latest_terminal_cell(snapshot, view);
+                    }
                     _ => {}
                 }
                 return;
@@ -1614,13 +1690,14 @@ fn handle_tab_key(
                 }
                 KeyCode::Char('o') if plain => {
                     let cells = repl_cells(snapshot);
-                    if let Some(cell) =
-                        cells.get(view.repl_selected.min(cells.len().saturating_sub(1)))
+                    if let Some((index, cell)) = cells
+                        .iter()
+                        .enumerate()
+                        .nth(view.repl_selected.min(cells.len().saturating_sub(1)))
                     {
-                        let n = cell.get("n").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        if !view.repl_expanded.remove(&n) {
-                            view.repl_expanded.insert(n);
-                        }
+                        let key = crate::views::cell_key(cell, index);
+                        let default_open = crate::views::cell_default_expanded(cell);
+                        view.toggle_cell(&key, default_open);
                     }
                 }
                 KeyCode::Char('r') if plain => {
@@ -2438,6 +2515,7 @@ fn handle_modal_key(
                             ) {
                                 view.modal = None;
                                 view.expanded_shows.clear();
+                                view.clear_cell_state();
                                 view.sessions_query.clear();
                                 view.sessions_filter_mode = false;
                                 view.sessions_selected_id = None;
@@ -2450,6 +2528,7 @@ fn handle_modal_key(
                         if report_action(client, json!({"type": "new_session"}), view) {
                             view.modal = None;
                             view.expanded_shows.clear();
+                            view.clear_cell_state();
                             view.sessions_query.clear();
                             view.sessions_filter_mode = false;
                             view.sessions_selected_id = None;
@@ -2685,6 +2764,7 @@ fn handle_modal_key(
                 ) {
                     view.modal = None;
                     view.expanded_shows.clear();
+                    view.clear_cell_state();
                 }
             }
             KeyCode::Backspace => {
@@ -2797,6 +2877,7 @@ fn handle_click(
             "session:new" => {
                 if report_action(client, json!({"type": "new_session"}), view) {
                     view.expanded_shows.clear();
+                    view.clear_cell_state();
                 }
                 return;
             }
@@ -2808,6 +2889,7 @@ fn handle_click(
                     view,
                 ) {
                     view.expanded_shows.clear();
+                    view.clear_cell_state();
                 }
                 return;
             }
@@ -2829,12 +2911,12 @@ fn handle_click(
                 }
                 return;
             }
-            other if other.starts_with("repl:output:") => {
-                if let Ok(n) = other.trim_start_matches("repl:output:").parse::<usize>() {
-                    if !view.repl_expanded.remove(&n) {
-                        view.repl_expanded.insert(n);
-                    }
-                }
+            "cell:toggle_all" => {
+                toggle_all_cells(snapshot, view);
+                return;
+            }
+            other if other.starts_with("cell:toggle:") => {
+                toggle_cell_by_key(snapshot, view, other.trim_start_matches("cell:toggle:"));
                 return;
             }
             other if other.starts_with("context:block:") => {
@@ -4958,6 +5040,7 @@ fn close_session_tab(client: &BackendClient, snapshot: &Value, view: &mut ViewSt
             view.cursor = 0;
             view.search = None;
             view.expanded_shows.clear();
+            view.clear_cell_state();
         }
     }
 }
@@ -4992,6 +5075,7 @@ fn reopen_closed_session_tab(client: &BackendClient, snapshot: &Value, view: &mu
             view,
         ) {
             view.expanded_shows.clear();
+            view.clear_cell_state();
         }
         return;
     }
@@ -5172,6 +5256,7 @@ fn switch_session(client: &BackendClient, snapshot: &Value, delta: isize, view: 
         ) {
             view.search = None;
             view.expanded_shows.clear();
+            view.clear_cell_state();
         }
     }
 }
@@ -5179,24 +5264,6 @@ fn switch_session(client: &BackendClient, snapshot: &Value, delta: isize, view: 
 fn toggle_show(view: &mut ViewState, id: &str) {
     if !view.expanded_shows.remove(id) {
         view.expanded_shows.insert(id.to_owned());
-    }
-}
-
-fn toggle_all_context_shows(snapshot: &Value, view: &mut ViewState) {
-    let ids: Vec<String> = crate::render::show_context_entries(snapshot)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    if ids.is_empty() {
-        return;
-    }
-    let all_expanded = ids.iter().all(|id| view.expanded_shows.contains(id));
-    for id in ids {
-        if all_expanded {
-            view.expanded_shows.remove(&id);
-        } else {
-            view.expanded_shows.insert(id);
-        }
     }
 }
 
@@ -6578,8 +6645,12 @@ fn execute_palette(
         persist_preferences(catalogs, style, theme, view);
         return;
     }
-    if id == "show:toggle_all" {
-        toggle_all_context_shows(snapshot, view);
+    if id == "cell:toggle_all" {
+        toggle_all_cells(snapshot, view);
+        return;
+    }
+    if let Some(key) = id.strip_prefix("cell:toggle:") {
+        toggle_cell_by_key(snapshot, view, key);
         return;
     }
     if let Some(show_id) = id.strip_prefix("show:toggle:") {
@@ -6597,6 +6668,7 @@ fn execute_palette(
             if report_action(client, json!({"type": "new_session"}), view) {
                 view.search = None;
                 view.expanded_shows.clear();
+                view.clear_cell_state();
             }
         }
         "toggle_sidebar" => view.sidebar_visible = !view.sidebar_visible,
@@ -7246,6 +7318,7 @@ mod tests {
         view.tab = Tab::Repl;
         view.scroll = 0;
         view.repl_selected = 1;
+        view.expanded_cells.insert(String::from("cell:0"));
         handle_wheel(
             &snapshot,
             &mut view,
@@ -8019,7 +8092,7 @@ mod tests {
     }
 
     #[test]
-    fn repl_outputs_are_hidden_by_default_and_toggle_from_the_region() {
+    fn repl_cells_are_collapsed_by_default_and_toggle_from_the_region() {
         let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
         let snapshot = json!({
             "status": "complete",
@@ -8041,13 +8114,15 @@ mod tests {
             .map(|row| buffer.row_text(row))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("[ Show output ]"), "{rendered}");
+        assert!(rendered.contains("REPL cell 0"), "{rendered}");
+        assert!(rendered.contains("1 stdout line"), "{rendered}");
         assert!(!rendered.contains("hidden stdout"), "{rendered}");
+        assert!(!rendered.contains("print(42)"), "{rendered}");
         let toggle = regions
             .regions()
             .iter()
-            .find(|region| region.id == "repl:output:0")
-            .expect("repl output toggle region");
+            .find(|region| region.id == "cell:toggle:cell:0")
+            .expect("repl cell toggle region");
         let mut style = String::from("loom");
         let mut theme_name = String::from("ayu-slate");
         let keymap = crate::Keymap::default();
@@ -8069,16 +8144,144 @@ mod tests {
             &mut history,
             &mut catalogs,
         );
-        assert!(view.repl_expanded.contains(&0));
+        assert!(view.expanded_cells.contains("cell:0"));
         let (buffer, _) =
             render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
         let expanded = (0..buffer.height())
             .map(|row| buffer.row_text(row))
             .collect::<Vec<_>>()
             .join("\n");
+        assert!(expanded.contains("print(42)"), "{expanded}");
         assert!(expanded.contains("hidden stdout"), "{expanded}");
         assert!(expanded.contains("=> 42"), "{expanded}");
-        assert!(expanded.contains("[ Hide output ]"), "{expanded}");
+        assert!(expanded.contains("REPL cell 0"), "{expanded}");
+    }
+
+    #[test]
+    fn transcript_repl_cell_toggles_and_session_switch_clears_state() {
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let snapshot = json!({
+            "status": "complete",
+            "session": {"id": "s1", "title": "s1", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s1", "title": "s1", "active": true}, {"id": "s2", "title": "s2", "active": false}],
+            "open_sessions": [{"id": "s1", "title": "s1", "active": true}, {"id": "s2", "title": "s2", "active": false}],
+            "transcript": [
+                {"type": "user", "id": "u1", "text": "show me"},
+                {"type": "cell", "id": "cell-1", "n": 1, "state": "ok", "duration": "0.1s",
+                 "code": "print(7)", "stdout": "seven\n", "result": "", "annotations": []}
+            ],
+            "repl": {"count": 0, "annotations": []},
+            "context": {"rounds": []}
+        });
+        let mut view = ViewState::default();
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let collapsed = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(collapsed.contains("REPL cell 1"), "{collapsed}");
+        assert!(collapsed.contains("1 stdout line"), "{collapsed}");
+        assert!(!collapsed.contains("print(7)"), "{collapsed}");
+        assert!(!collapsed.contains("seven"), "{collapsed}");
+        let toggle = regions
+            .regions()
+            .iter()
+            .find(|region| region.id == "cell:toggle:id:cell-1")
+            .expect("transcript cell toggle region");
+        let mut style = String::from("loom");
+        let mut theme_name = String::from("ayu-slate");
+        let keymap = crate::Keymap::default();
+        let mut history = Vec::new();
+        let mut catalogs = UiCatalogs::bundled();
+        super::handle_click(
+            &client,
+            toggle.rect.x + 1,
+            toggle.rect.y,
+            &snapshot,
+            100,
+            30,
+            &buffer,
+            &regions,
+            &mut style,
+            &mut theme_name,
+            &keymap,
+            &mut view,
+            &mut history,
+            &mut catalogs,
+        );
+        assert!(view.expanded_cells.contains("id:cell-1"));
+        let (buffer, _) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let expanded = (0..buffer.height())
+            .map(|row| buffer.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded.contains("print(7)"), "{expanded}");
+        assert!(expanded.contains("seven"), "{expanded}");
+        assert!(view.sync_active_session(Some("s2")));
+        assert!(view.expanded_cells.is_empty() && view.collapsed_cells.is_empty());
+    }
+
+    #[test]
+    fn terminal_run_toggles_and_global_toggle_expands_all_cells() {
+        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let snapshot = json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [],
+            "terminals": [{
+                "id": "main", "purpose": "primary python", "state": "idle", "unread": 0,
+                "events": [
+                    {"seq": 1, "kind": "run_started", "run_id": "run1",
+                     "payload": {"run_id": "run1", "text": "print(9)", "state": "ok", "cell_index": 0}},
+                    {"seq": 2, "kind": "output_delta", "run_id": "run1",
+                     "payload": {"text": "nine\n"}},
+                    {"seq": 3, "kind": "run_finished", "run_id": "run1",
+                     "payload": {"run_id": "run1", "run_state": "ok"}}
+                ]
+            }],
+            "repl": {"count": 1, "annotations": []},
+            "context": {"rounds": []}
+        });
+        let mut view = ViewState::default();
+        view.tab = Tab::Repl;
+        let (buffer, regions) =
+            render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view);
+        let toggle = regions
+            .regions()
+            .iter()
+            .find(|region| region.id == "cell:toggle:run:main:run1")
+            .expect("terminal run toggle region");
+        let mut style = String::from("loom");
+        let mut theme_name = String::from("ayu-slate");
+        let keymap = crate::Keymap::default();
+        let mut history = Vec::new();
+        let mut catalogs = UiCatalogs::bundled();
+        super::handle_click(
+            &client,
+            toggle.rect.x + 1,
+            toggle.rect.y,
+            &snapshot,
+            100,
+            30,
+            &buffer,
+            &regions,
+            &mut style,
+            &mut theme_name,
+            &keymap,
+            &mut view,
+            &mut history,
+            &mut catalogs,
+        );
+        assert!(view.expanded_cells.contains("run:main:run1"));
+        super::toggle_all_cells(&snapshot, &mut view);
+        assert!(view.expanded_cells.is_empty());
+        assert!(view.collapsed_cells.contains("run:main:run1"));
+        super::toggle_all_cells(&snapshot, &mut view);
+        assert!(view.expanded_cells.contains("run:main:run1"));
     }
 
     #[test]

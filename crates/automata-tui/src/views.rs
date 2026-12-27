@@ -19,6 +19,78 @@ pub(crate) fn cell_language(cell: &Value) -> Language {
     Language::detect(text(cell, "language")).unwrap_or(Language::Python)
 }
 
+/// Stable collection key for one REPL cell: transcript id first, then cell n.
+pub(crate) fn cell_key(cell: &Value, fallback_index: usize) -> String {
+    if let Some(id) = cell
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        return format!("id:{id}");
+    }
+    if let Some(n) = cell.get("n").and_then(Value::as_u64) {
+        return format!("cell:{n}");
+    }
+    format!("cell-index:{fallback_index}")
+}
+
+/// Stable collection key for one terminal run.
+pub(crate) fn run_key(terminal_id: &str, run_id: &str) -> String {
+    format!("run:{terminal_id}:{run_id}")
+}
+
+/// Failed cells open by default; finished and running cells start folded.
+pub(crate) fn cell_default_expanded(cell: &Value) -> bool {
+    text(cell, "state") == "error"
+}
+
+/// Compact output summary for a folded cell header.
+pub(crate) fn cell_summary(cell: &Value) -> String {
+    let mut parts = Vec::new();
+    let stdout_lines = text(cell, "stdout").trim_end().lines().count();
+    if stdout_lines > 0 {
+        parts.push(format!(
+            "{stdout_lines} stdout {}",
+            if stdout_lines == 1 { "line" } else { "lines" }
+        ));
+    }
+    if !text(cell, "result").trim().is_empty() {
+        parts.push(String::from("result"));
+    }
+    if !text(cell, "traceback").trim().is_empty() {
+        parts.push(String::from("traceback"));
+    }
+    let annotations = cell
+        .get("annotations")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if annotations > 0 {
+        parts.push(format!(
+            "{annotations} {}",
+            if annotations == 1 {
+                "annotation"
+            } else {
+                "annotations"
+            }
+        ));
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// Bounded tail preview shown under a folded running cell.
+pub(crate) fn live_output_tail(cell: &Value, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for key in ["stdout", "stderr"] {
+        for line in text(cell, key).trim_end().lines() {
+            if !line.trim().is_empty() {
+                lines.push(line.to_owned());
+            }
+        }
+    }
+    let start = lines.len().saturating_sub(max_lines);
+    lines.split_off(start)
+}
+
 pub(crate) struct FenceAwareLine {
     pub(crate) text: String,
     pub(crate) spans: Option<Vec<(String, Style)>>,

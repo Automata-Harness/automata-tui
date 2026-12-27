@@ -161,11 +161,10 @@ fn transparent_background_clears_repl_and_context_collapsible_boxes() {
         "context": {"used": 10, "window": 1000, "percent": 1},
         "repl": {"count": 0, "annotations": []}
     });
-    let mut show_view = view_for("ayu-slate", "ayu-slate", true);
-    show_view.expanded_shows.insert(String::from("s1"));
+    let show_view = view_for("ayu-slate", "ayu-slate", true);
     let rendered =
         render_snapshot_view(&context_only, 120, 36, "ayu-slate", "ayu-slate", &show_view);
-    let body_row = row_with(&rendered, "visible context body").expect("expanded context body row");
+    let body_row = row_with(&rendered, "visible context body").expect("context body row");
     assert!(
         row_all_transparent(&rendered, body_row),
         "context collapsible body kept a background"

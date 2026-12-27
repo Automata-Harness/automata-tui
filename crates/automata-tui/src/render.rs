@@ -17,7 +17,10 @@ use crate::style::{
     SidebarStyle, StyleSpec, TabStyle,
 };
 use crate::tabs::Tab;
-use crate::views::{render_tab_view, tab_footer_hint};
+use crate::views::{
+    cell_default_expanded, cell_key, cell_summary, live_output_tail, render_tab_view, run_key,
+    tab_footer_hint,
+};
 
 const BUILTIN_PRESET_STYLES: [(&str, &str); 4] = [
     ("ayu-slate", "Ayu Slate"),
@@ -475,9 +478,11 @@ pub struct ViewState {
     pub(crate) conversation_sources: std::cell::RefCell<std::rc::Rc<Vec<String>>>,
     /// Active content rectangle for text selection (excludes chrome/borders).
     pub(crate) selection_clip: std::cell::Cell<Option<SelectionClip>>,
-    /// REPL cell indices whose output block is expanded. Empty means outputs
-    /// are hidden by default; the toggle button reveals one cell at a time.
-    pub repl_expanded: std::collections::BTreeSet<usize>,
+    /// REPL cell keys explicitly expanded by the operator.
+    pub expanded_cells: std::collections::BTreeSet<String>,
+    /// REPL cell keys explicitly collapsed by the operator. A key absent from
+    /// both sets uses the cell state default (errors open, others folded).
+    pub collapsed_cells: std::collections::BTreeSet<String>,
     /// Sidebar plugin panel ids collapsed by the operator.
     pub collapsed_panels: std::collections::BTreeSet<String>,
     /// Session id targeted by the rename modal; None means the active session.
@@ -663,7 +668,8 @@ impl Default for ViewState {
             conversation_source_rows: std::cell::RefCell::new(Vec::new()),
             conversation_sources: std::cell::RefCell::new(std::rc::Rc::new(Vec::new())),
             selection_clip: std::cell::Cell::new(None),
-            repl_expanded: std::collections::BTreeSet::new(),
+            expanded_cells: std::collections::BTreeSet::new(),
+            collapsed_cells: std::collections::BTreeSet::new(),
             collapsed_panels: std::collections::BTreeSet::new(),
             rename_target: None,
             message_actions_index: None,
@@ -753,6 +759,35 @@ impl ViewState {
     pub fn repl_style(&self) -> crate::style::ReplStyle {
         self.repl_style_override
             .unwrap_or(self.style_spec.repl_style)
+    }
+
+    /// Whether a cell is open, honoring explicit overrides before its default.
+    #[must_use]
+    pub fn cell_is_expanded(&self, key: &str, default_open: bool) -> bool {
+        if self.expanded_cells.contains(key) {
+            true
+        } else if self.collapsed_cells.contains(key) {
+            false
+        } else {
+            default_open
+        }
+    }
+
+    /// Toggle one cell and record the explicit state.
+    pub fn toggle_cell(&mut self, key: &str, default_open: bool) {
+        if self.cell_is_expanded(key, default_open) {
+            self.expanded_cells.remove(key);
+            self.collapsed_cells.insert(key.to_owned());
+        } else {
+            self.collapsed_cells.remove(key);
+            self.expanded_cells.insert(key.to_owned());
+        }
+    }
+
+    /// Clear all per-cell expansion state, such as on a session switch.
+    pub fn clear_cell_state(&mut self) {
+        self.expanded_cells.clear();
+        self.collapsed_cells.clear();
     }
 
     /// Shared source-range selection model covering the rendered rows touched
@@ -892,6 +927,7 @@ impl ViewState {
             }
         }
         self.active_session = session.map(str::to_owned);
+        self.clear_cell_state();
         if let Some(saved) = session.and_then(|id| self.session_drafts.get(id)) {
             self.draft.clone_from(&saved.draft);
             self.cursor = saved.cursor.min(self.draft.chars().count());
@@ -1395,18 +1431,11 @@ fn palette_items_with_transparency(
             },
         );
     }
-    let context_entries = show_context_entries(snapshot);
-    if !context_entries.is_empty() {
+    if snapshot_has_cells(snapshot) {
         items.push(PaletteItem {
-            id: String::from("show:toggle_all"),
-            label: String::from("Toggle all context entries"),
+            id: String::from("cell:toggle_all"),
+            label: String::from("Toggle all REPL cells"),
         });
-        for (id, label) in context_entries {
-            items.push(PaletteItem {
-                id: format!("show:toggle:{id}"),
-                label: format!("Toggle context entry: {label}"),
-            });
-        }
     }
     let mut style_names = std::collections::BTreeSet::new();
     let mut theme_names = std::collections::BTreeSet::new();
@@ -5384,39 +5413,101 @@ fn push_say_artifacts(
     }
 }
 
-fn show_block_id(block: &Value, index: usize) -> String {
-    block
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map_or_else(|| format!("show-{index}"), str::to_owned)
-}
-
-fn show_targets_context(block: &Value) -> bool {
-    block
-        .get("targets")
-        .and_then(Value::as_array)
-        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("context")))
-}
-
-/// Context show entries in transcript order as `(block id, context label)`.
-#[must_use]
-pub fn show_context_entries(snapshot: &Value) -> Vec<(String, String)> {
-    let mut entries = Vec::new();
+/// Cell keys and default-open states present in a snapshot.
+pub(crate) fn cell_states(snapshot: &Value) -> Vec<(String, bool)> {
+    let mut states = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut add = |key: String, default_open: bool| {
+        if seen.insert(key.clone()) {
+            states.push((key, default_open));
+        }
+    };
     if let Some(blocks) = snapshot.get("transcript").and_then(Value::as_array) {
         for (index, block) in blocks.iter().enumerate() {
-            if text(block, "type") != "show" || !show_targets_context(block) {
-                continue;
+            if text(block, "type") == "cell" {
+                add(cell_key(block, index), cell_default_expanded(block));
             }
-            let label = block
-                .get("context")
-                .and_then(|context| context.get("label"))
-                .and_then(Value::as_str)
-                .unwrap_or("show");
-            entries.push((show_block_id(block, index), label.to_owned()));
         }
     }
-    entries
+    if let Some(cells) = snapshot
+        .get("repl")
+        .and_then(|repl| repl.get("cells"))
+        .and_then(Value::as_array)
+    {
+        for (index, cell) in cells.iter().enumerate() {
+            add(cell_key(cell, index), cell_default_expanded(cell));
+        }
+    }
+    if let Some(terminals) = snapshot.get("terminals").and_then(Value::as_array) {
+        for terminal in terminals {
+            let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
+            let mut order = Vec::new();
+            let mut runs: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            for event in terminal
+                .get("events")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+                if kind == "run_started" {
+                    let payload = event.get("payload").unwrap_or(&Value::Null);
+                    let run_id = payload
+                        .get("run_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("run")
+                        .to_owned();
+                    if !runs.contains_key(&run_id) {
+                        order.push(run_id.clone());
+                    }
+                    let state = payload
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("running")
+                        .to_owned();
+                    runs.insert(run_id, state);
+                } else if kind == "run_finished" {
+                    let payload = event.get("payload").unwrap_or(&Value::Null);
+                    let run_id = payload
+                        .get("run_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("run")
+                        .to_owned();
+                    if !runs.contains_key(&run_id) {
+                        order.push(run_id.clone());
+                    }
+                    let state = payload
+                        .get("run_state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ok")
+                        .to_owned();
+                    runs.insert(run_id, state);
+                }
+            }
+            for run_id in order {
+                let state = runs.get(&run_id).map_or("running", String::as_str);
+                add(run_key(terminal_id, &run_id), state == "error");
+            }
+        }
+    }
+    states
+}
+
+fn snapshot_has_cells(snapshot: &Value) -> bool {
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| blocks.iter().any(|block| text(block, "type") == "cell"))
+        || snapshot
+            .get("repl")
+            .and_then(|repl| repl.get("cells"))
+            .and_then(Value::as_array)
+            .is_some_and(|cells| !cells.is_empty())
+        || snapshot
+            .get("terminals")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -5962,10 +6053,7 @@ fn push_show_block(
     block: &Value,
     theme: &Theme,
     wrap_w: usize,
-    show_id: &str,
-    expanded: bool,
     transparent: bool,
-    toggle_lines: &mut std::collections::BTreeMap<usize, String>,
 ) {
     let base = fg(theme, "text");
     let muted = fg(theme, "muted");
@@ -5989,10 +6077,10 @@ fn push_show_block(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let to_user = targets.iter().any(|target| target == "user");
+    let to_user = targets.is_empty() || targets.iter().any(|target| target == "user");
     let to_context = targets.iter().any(|target| target == "context");
 
-    if to_user {
+    if to_user || to_context {
         let header_style = accent.bold();
         match show_kind {
             "plain" => {
@@ -6214,23 +6302,10 @@ fn push_show_block(
             .unwrap_or(false);
         let chars = fallback.chars().count();
         let suffix = if keep { " \u{00b7} keep" } else { "" };
-        let glyph = if expanded { "\u{25be}" } else { "\u{25b8}" };
-        let prefix = format!("{glyph} context");
-        toggle_lines.insert(flow.len(), show_id.to_owned());
         flow.push(FlowLine::plain(
-            format!("{prefix} [{label}] \u{00b7} {show_kind} \u{00b7} {chars} chars{suffix}"),
+            format!("  context [{label}] \u{00b7} {show_kind} \u{00b7} {chars} chars{suffix}"),
             muted,
         ));
-        if expanded {
-            for line in wrap(fallback, wrap_w.saturating_sub(4)) {
-                flow.push(FlowLine::styled(
-                    format!("    {line}"),
-                    muted,
-                    surface,
-                    FlowAlign::Left,
-                ));
-            }
-        }
     }
     flow.push(FlowLine::plain("", base));
 }
@@ -6251,6 +6326,8 @@ struct ConversationKey {
     style: String,
     theme: String,
     expanded: Vec<String>,
+    expanded_cells: Vec<String>,
+    collapsed_cells: Vec<String>,
     transparent: bool,
     terminals_present: bool,
 }
@@ -6263,6 +6340,8 @@ impl ConversationKey {
             && self.style == other.style
             && self.theme == other.theme
             && self.expanded == other.expanded
+            && self.expanded_cells == other.expanded_cells
+            && self.collapsed_cells == other.collapsed_cells
             && self.transparent == other.transparent
             && self.terminals_present == other.terminals_present
     }
@@ -7108,6 +7187,8 @@ fn conversation_document(
             style: style.to_owned(),
             theme: theme.name.clone(),
             expanded: view.expanded_shows.iter().cloned().collect(),
+            expanded_cells: view.expanded_cells.iter().cloned().collect(),
+            collapsed_cells: view.collapsed_cells.iter().cloned().collect(),
             transparent: view.transparent_background,
             terminals_present,
         })
@@ -7655,22 +7736,27 @@ fn conversation_document(
                         flow.push(FlowLine::plain("", fg_style));
                     }
                     "show" => {
-                        let show_id = show_block_id(block, block_index);
-                        let expanded = view.expanded_shows.contains(&show_id);
                         push_show_block(
                             &mut flow,
                             block,
                             theme,
                             wrap_w,
-                            &show_id,
-                            expanded,
                             view.transparent_background,
-                            &mut toggle_lines,
                         );
                     }
                     "cell" => {
                         let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
                         let state = text(block, "state");
+                        let key = cell_key(block, block_index);
+                        let default_open = cell_default_expanded(block);
+                        let expanded = view.cell_is_expanded(&key, default_open);
+                        let summary = cell_summary(block);
+                        let summary_suffix = if summary.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" \u{00b7} {summary}")
+                        };
+                        let marker = if expanded { "\u{25be}" } else { "\u{25b8}" };
                         let state_label = match state {
                             "error" => "FAILED",
                             "cancelled" => "CANCELLED",
@@ -7707,21 +7793,38 @@ fn conversation_document(
                         let header = match repl_style {
                             crate::style::ReplStyle::Notebook => {
                                 format!(
-                                    " {} REPL cell {n} \u{00b7} {state_label}{rerun} ",
-                                    if state == "running" {
-                                        "\u{25b8}"
-                                    } else {
-                                        "\u{25be}"
-                                    }
+                                    " {marker} REPL cell {n} \u{00b7} {state_label}{rerun}{summary_suffix} "
                                 )
                             }
                             crate::style::ReplStyle::Ledger => {
-                                format!(" REPL cell {n}  {state_label}{rerun}")
+                                format!(
+                                    " {marker} REPL cell {n}  {state_label}{rerun}{summary_suffix}"
+                                )
                             }
                             crate::style::ReplStyle::Instrument => {
-                                format!(" [{n}] REPL cell \u{00b7} {state_label}{rerun}")
+                                format!(
+                                    " {marker} [{n}] REPL cell \u{00b7} {state_label}{rerun}{summary_suffix}"
+                                )
                             }
                         };
+                        let code = text(block, "code");
+                        let stdout = text(block, "stdout");
+                        let result = text(block, "result");
+                        let traceback = text(block, "traceback");
+                        let annotations: Vec<&str> = block
+                            .get("annotations")
+                            .and_then(Value::as_array)
+                            .map(|items| items.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        let has_output = !stdout.trim().is_empty()
+                            || !result.trim().is_empty()
+                            || !traceback.trim().is_empty()
+                            || !annotations.is_empty();
+                        let has_body = !code.is_empty() || has_output;
+                        let header_line = flow.len();
+                        if has_body {
+                            toggle_lines.insert(header_line, format!("cell:toggle:{key}"));
+                        }
                         flow.push(FlowLine::styled(
                             header,
                             state_style,
@@ -7734,101 +7837,128 @@ fn conversation_document(
                             header_bg.or(cell_bg),
                             FlowAlign::Left,
                         ));
-                        let code = text(block, "code");
-                        if code.is_empty() {
-                            flow.push(FlowLine::styled("", fg_style, cell_bg, FlowAlign::Left));
-                        } else {
-                            let language = Language::detect(text(block, "language"))
-                                .unwrap_or(Language::Python);
-                            let gutter = match repl_style {
-                                crate::style::ReplStyle::Instrument => ("\u{2502} ", border),
-                                _ => ("  ", border),
-                            };
-                            for spans in highlighted_code_lines_for(
-                                code,
-                                language,
-                                theme,
-                                wrap_w.saturating_sub(3),
-                            ) {
-                                let mut prefixed = vec![(gutter.0.to_owned(), gutter.1)];
-                                prefixed.extend(spans);
-                                let plain: String =
-                                    prefixed.iter().map(|(chunk, _)| chunk.as_str()).collect();
-                                let index = flow.len();
-                                syntax_lines.insert(index, prefixed);
-                                flow.push(FlowLine {
-                                    text: plain,
-                                    style: fg_style,
-                                    spans: None,
-                                    bg: cell_bg,
-                                    align: FlowAlign::Left,
-                                    source_range: None,
-                                    source_block: None,
-                                    image: None,
-                                });
-                            }
-                        }
-                        let stdout = text(block, "stdout");
-                        let result = text(block, "result");
-                        let traceback = text(block, "traceback");
-                        let has_output = !stdout.trim().is_empty()
-                            || !result.trim().is_empty()
-                            || !traceback.trim().is_empty();
-                        if has_output {
-                            flow.push(FlowLine::styled(
-                                "\u{2500}".repeat(wrap_w.saturating_sub(4).max(1)),
-                                border,
-                                cell_bg,
-                                FlowAlign::Left,
-                            ));
-                        }
-                        if !stdout.trim().is_empty() {
-                            for line in wrap(stdout.trim_end(), wrap_w.saturating_sub(3)) {
-                                let prefix = if repl_style == crate::style::ReplStyle::Instrument {
-                                    "  \u{203a} "
-                                } else {
-                                    "   "
+                        if expanded {
+                            if !code.is_empty() {
+                                let language = Language::detect(text(block, "language"))
+                                    .unwrap_or(Language::Python);
+                                let gutter = match repl_style {
+                                    crate::style::ReplStyle::Instrument => ("\u{2502} ", border),
+                                    _ => ("  ", border),
                                 };
+                                for spans in highlighted_code_lines_for(
+                                    code,
+                                    language,
+                                    theme,
+                                    wrap_w.saturating_sub(3),
+                                ) {
+                                    let mut prefixed = vec![(gutter.0.to_owned(), gutter.1)];
+                                    prefixed.extend(spans);
+                                    let plain: String =
+                                        prefixed.iter().map(|(chunk, _)| chunk.as_str()).collect();
+                                    let index = flow.len();
+                                    syntax_lines.insert(index, prefixed);
+                                    flow.push(FlowLine {
+                                        text: plain,
+                                        style: fg_style,
+                                        spans: None,
+                                        bg: cell_bg,
+                                        align: FlowAlign::Left,
+                                        source_range: None,
+                                        source_block: None,
+                                        image: None,
+                                    });
+                                }
+                            }
+                            if has_output {
                                 flow.push(FlowLine::styled(
-                                    format!("{prefix}{line}"),
+                                    "\u{2500}".repeat(wrap_w.saturating_sub(4).max(1)),
+                                    border,
+                                    cell_bg,
+                                    FlowAlign::Left,
+                                ));
+                            }
+                            if !stdout.trim().is_empty() {
+                                for line in wrap(stdout.trim_end(), wrap_w.saturating_sub(3)) {
+                                    let prefix =
+                                        if repl_style == crate::style::ReplStyle::Instrument {
+                                            "  \u{203a} "
+                                        } else {
+                                            "   "
+                                        };
+                                    flow.push(FlowLine::styled(
+                                        format!("{prefix}{line}"),
+                                        muted,
+                                        cell_bg,
+                                        FlowAlign::Left,
+                                    ));
+                                }
+                            }
+                            if !result.trim().is_empty() {
+                                for (index, line) in result.lines().enumerate() {
+                                    let prefix = if index == 0 { "  => " } else { "     " };
+                                    flow.push(FlowLine::styled(
+                                        format!("{prefix}{line}"),
+                                        accent,
+                                        cell_bg,
+                                        FlowAlign::Left,
+                                    ));
+                                }
+                            }
+                            if !traceback.trim().is_empty() {
+                                for (index, line) in traceback.lines().enumerate() {
+                                    let prefix = if index == 0 {
+                                        "  \u{25b8} Traceback: "
+                                    } else {
+                                        "    "
+                                    };
+                                    flow.push(FlowLine::styled(
+                                        format!("{prefix}{line}"),
+                                        danger,
+                                        cell_bg,
+                                        FlowAlign::Left,
+                                    ));
+                                }
+                            }
+                            if !annotations.is_empty() {
+                                flow.push(FlowLine::styled(
+                                    format!("   annotations: {}", annotations.join(", ")),
                                     muted,
                                     cell_bg,
                                     FlowAlign::Left,
                                 ));
                             }
-                        }
-                        if !result.trim().is_empty() {
-                            for (index, line) in result.lines().enumerate() {
-                                let prefix = if index == 0 { "  => " } else { "     " };
-                                flow.push(FlowLine::styled(
-                                    format!("{prefix}{line}"),
-                                    accent,
-                                    cell_bg,
-                                    FlowAlign::Left,
-                                ));
-                            }
-                        }
-                        if !traceback.trim().is_empty() {
-                            for (index, line) in traceback.lines().enumerate() {
-                                let prefix = if index == 0 {
-                                    "  \u{25b8} Traceback: "
+                            flow.push(FlowLine::styled(
+                                "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
+                                border,
+                                cell_bg,
+                                FlowAlign::Left,
+                            ));
+                        } else if state == "running" {
+                            let tail = live_output_tail(block, 3);
+                            if !tail.is_empty() {
+                                let prefix = if repl_style == crate::style::ReplStyle::Instrument {
+                                    "  \u{203a} "
                                 } else {
-                                    "    "
+                                    "   "
                                 };
+                                for line in tail {
+                                    for wrapped in wrap(&line, wrap_w.saturating_sub(3)) {
+                                        flow.push(FlowLine::styled(
+                                            format!("{prefix}{wrapped}"),
+                                            muted,
+                                            cell_bg,
+                                            FlowAlign::Left,
+                                        ));
+                                    }
+                                }
                                 flow.push(FlowLine::styled(
-                                    format!("{prefix}{line}"),
-                                    danger,
+                                    "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
+                                    border,
                                     cell_bg,
                                     FlowAlign::Left,
                                 ));
                             }
                         }
-                        flow.push(FlowLine::styled(
-                            "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
-                            border,
-                            cell_bg,
-                            FlowAlign::Left,
-                        ));
                         flow.push(FlowLine::plain("", fg_style));
                     }
                     "permission" => {
@@ -8179,9 +8309,9 @@ fn render_conversation(
                 Rect::new(area.x + gutter, row, area.w.saturating_sub(gutter + 1), 1),
             );
         }
-        if let Some(show_id) = toggle_lines.get(&line_index) {
+        if let Some(region_id) = toggle_lines.get(&line_index) {
             regions.push(
-                format!("show:toggle:{show_id}"),
+                region_id.clone(),
                 Rect::new(area.x + gutter, row, area.w.saturating_sub(gutter + 1), 1),
             );
         }
@@ -9745,6 +9875,7 @@ fn draw_modal(
                 String::from("Alt-Enter insert newline"),
                 String::from("Ctrl+P   command palette"),
                 String::from("Ctrl+F   search transcript"),
+                String::from("Alt-O    toggle all REPL cells"),
                 String::from("Ctrl+O   artifact viewer"),
                 String::from("F1       help"),
                 String::from("Ctrl+B   toggle sidebar"),
@@ -11042,6 +11173,7 @@ mod selection_tests {
                 "print(1)",
             ),
         ] {
+            let is_cell = block.get("type").and_then(serde_json::Value::as_str) == Some("cell");
             let snapshot = serde_json::json!({
                 "status": "complete",
                 "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
@@ -11051,7 +11183,10 @@ mod selection_tests {
                 "context": {"rounds": []},
                 "workspace": {"name": "w", "path": "/tmp"}
             });
-            let view = crate::ViewState::default();
+            let mut view = crate::ViewState::default();
+            if is_cell {
+                view.toggle_cell("id:cell-0", false);
+            }
             let (buffer, _) =
                 super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
             for y in 0..buffer.height() {

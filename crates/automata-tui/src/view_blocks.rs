@@ -14,15 +14,15 @@ use crate::paint::{
 };
 use crate::render::ViewState;
 use crate::views::{
-    cell_language, empty_state, fence_aware_lines, heading, number, repl_cells, repl_cells_len,
-    state_style, text,
+    cell_default_expanded, cell_key, cell_language, cell_summary, empty_state, fence_aware_lines,
+    heading, live_output_tail, number, repl_cells, repl_cells_len, run_key, state_style, text,
 };
 
 struct Document {
     lines: Vec<BlockLine>,
     ranges: Vec<(usize, usize)>,
-    /// (line index, cell number) for each REPL output toggle button.
-    toggles: Vec<(usize, usize)>,
+    /// (line index, cell key) for each REPL cell toggle button.
+    toggles: Vec<(usize, String)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -32,7 +32,8 @@ struct DocumentKey {
     width: usize,
     selected: usize,
     raw: bool,
-    expanded: Vec<usize>,
+    expanded_cells: Vec<String>,
+    collapsed_cells: Vec<String>,
     transparent: bool,
     theme: String,
 }
@@ -67,8 +68,13 @@ fn document_cache_key(
         width,
         selected,
         raw,
-        expanded: if kind == 1 {
-            view.repl_expanded.iter().copied().collect()
+        expanded_cells: if kind == 1 || kind == 2 {
+            view.expanded_cells.iter().cloned().collect()
+        } else {
+            Vec::new()
+        },
+        collapsed_cells: if kind == 1 || kind == 2 {
+            view.collapsed_cells.iter().cloned().collect()
         } else {
             Vec::new()
         },
@@ -79,7 +85,7 @@ fn document_cache_key(
 
 fn cached_document(
     key: Option<DocumentKey>,
-    build: impl FnOnce() -> (Vec<BlockLine>, Vec<(usize, usize)>, Vec<(usize, usize)>),
+    build: impl FnOnce() -> (Vec<BlockLine>, Vec<(usize, usize)>, Vec<(usize, String)>),
 ) -> Rc<Document> {
     let Some(key) = key else {
         let (lines, ranges, toggles) = build();
@@ -207,7 +213,7 @@ fn repl_document(
     selected: usize,
     width_cols: usize,
     transparent: bool,
-    expanded: &std::collections::BTreeSet<usize>,
+    view: &ViewState,
     key: Option<DocumentKey>,
 ) -> Rc<Document> {
     cached_document(key, || {
@@ -216,7 +222,8 @@ fn repl_document(
         let mut toggles = Vec::new();
         let mut offset = 0usize;
         for (index, cell) in cells.iter().enumerate() {
-            let n = number(cell, "n") as usize;
+            let cell_key = cell_key(cell, index);
+            let expanded = view.cell_is_expanded(&cell_key, cell_default_expanded(cell));
             let (lines, toggle_offset) = repl_lines(
                 cell,
                 theme,
@@ -225,11 +232,11 @@ fn repl_document(
                     raw,
                     selected: index == selected,
                     transparent,
-                    expanded: expanded.contains(&n),
+                    expanded,
                 },
             );
             if let Some(toggle_offset) = toggle_offset {
-                toggles.push((offset + toggle_offset, n));
+                toggles.push((offset + toggle_offset, cell_key));
             }
             offset += lines.len() + 1;
             blocks.push(lines);
@@ -613,13 +620,32 @@ fn repl_lines(
     let inner_w = width_cols.saturating_sub(4);
     let n = number(cell, "n");
     let state = text(cell, "state");
-    let title = format!(" REPL cell {n} \u{00b7} {} ", cell_state_label(state));
+    let marker = if expanded { "\u{25be}" } else { "\u{25b8}" };
+    let title = format!(
+        " {marker} REPL cell {n} \u{00b7} {} ",
+        cell_state_label(state)
+    );
     let badge = format!(
         "{} \u{00b7} {}",
         if state == "ok" { "ok" } else { state },
         text(cell, "duration")
     );
     let badge = badge.trim_end_matches(" \u{00b7} ");
+    let summary = if raw {
+        String::from("raw JSON")
+    } else {
+        cell_summary(cell)
+    };
+    let code = text(cell, "code");
+    let has_output = !raw
+        && (!text(cell, "stdout").trim_end().is_empty()
+            || !text(cell, "result").trim().is_empty()
+            || !text(cell, "traceback").trim().is_empty()
+            || cell
+                .get("annotations")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty()));
+    let has_body = raw || !code.is_empty() || has_output;
     let mut lines = vec![
         BlockLine::split(
             title,
@@ -630,47 +656,34 @@ fn repl_lines(
         ),
         BlockLine::rule(width_cols, border, bg),
     ];
-    let mut toggle_offset = None;
-    if raw {
-        let pretty = serde_json::to_string_pretty(cell).unwrap_or_default();
-        for spans in
-            highlighted_code_lines_for(&pretty, crate::highlighter::Language::Json, theme, inner_w)
-        {
-            lines.push(BlockLine::spans(spans, fg(theme, "text"), bg, 2));
-        }
-    } else {
-        let code_lines =
-            highlighted_code_lines_for(text(cell, "code"), cell_language(cell), theme, inner_w);
-        for spans in code_lines {
-            lines.push(BlockLine::spans(spans, fg(theme, "text"), bg, 2));
-        }
-        let stdout = text(cell, "stdout").trim_end();
-        let result = text(cell, "result");
-        let traceback = text(cell, "traceback");
-        let annotations: Vec<&str> = cell
-            .get("annotations")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let has_output = !stdout.is_empty()
-            || !result.trim().is_empty()
-            || !traceback.is_empty()
-            || !annotations.is_empty();
-        if has_output {
-            toggle_offset = Some(lines.len());
-            let label = if expanded {
-                "[ Hide output ]"
-            } else {
-                "[ Show output ]"
-            };
-            lines.push(BlockLine::text(
-                label.to_owned(),
-                fg(theme, "accent").bold(),
-                bg,
-                2,
-            ));
-        }
-        if expanded {
+    let toggle_offset = has_body.then_some(0);
+    if expanded {
+        if raw {
+            let pretty = serde_json::to_string_pretty(cell).unwrap_or_default();
+            for spans in highlighted_code_lines_for(
+                &pretty,
+                crate::highlighter::Language::Json,
+                theme,
+                inner_w,
+            ) {
+                lines.push(BlockLine::spans(spans, fg(theme, "text"), bg, 2));
+            }
+        } else {
+            if !code.is_empty() {
+                let code_lines =
+                    highlighted_code_lines_for(code, cell_language(cell), theme, inner_w);
+                for spans in code_lines {
+                    lines.push(BlockLine::spans(spans, fg(theme, "text"), bg, 2));
+                }
+            }
+            let stdout = text(cell, "stdout").trim_end();
+            let result = text(cell, "result");
+            let traceback = text(cell, "traceback");
+            let annotations: Vec<&str> = cell
+                .get("annotations")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
             if !stdout.is_empty() {
                 for line in wrap(stdout, inner_w) {
                     lines.push(BlockLine::text(
@@ -695,7 +708,7 @@ fn repl_lines(
             if !traceback.is_empty() {
                 for (index, line) in traceback.lines().enumerate() {
                     let prefix = if index == 0 {
-                        "  ▸ Traceback: "
+                        "  \u{25b8} Traceback: "
                     } else {
                         "    "
                     };
@@ -714,6 +727,27 @@ fn repl_lines(
                     bg,
                     2,
                 ));
+            }
+        }
+    } else {
+        if !summary.is_empty() {
+            lines.push(BlockLine::text(
+                format!("  {summary}"),
+                fg(theme, "muted"),
+                bg,
+                2,
+            ));
+        }
+        if state == "running" && !raw {
+            for line in live_output_tail(cell, 3) {
+                for wrapped in wrap(&line, inner_w.saturating_sub(2)) {
+                    lines.push(BlockLine::text(
+                        format!("  {wrapped}"),
+                        fg(theme, "muted"),
+                        bg,
+                        2,
+                    ));
+                }
             }
         }
     }
@@ -900,6 +934,54 @@ fn strip_inline_markdown(text: &str) -> String {
     lines.join("\n")
 }
 
+fn terminal_cell_summary(cell: &TerminalCell) -> String {
+    let mut parts = Vec::new();
+    let stdout = cell.stdout.trim_end().lines().count();
+    if stdout > 0 {
+        parts.push(format!(
+            "{stdout} stdout {}",
+            if stdout == 1 { "line" } else { "lines" }
+        ));
+    }
+    let stderr = cell.stderr.trim_end().lines().count();
+    if stderr > 0 {
+        parts.push(format!(
+            "{stderr} stderr {}",
+            if stderr == 1 { "line" } else { "lines" }
+        ));
+    }
+    if cell.exception.is_some() {
+        parts.push(String::from("exception"));
+    }
+    if !cell.semantics.is_empty() {
+        parts.push(format!("{} semantic", cell.semantics.len()));
+    }
+    if !cell.notes.is_empty() {
+        parts.push(format!("{} note", cell.notes.len()));
+    }
+    parts.join(" \u{00b7} ")
+}
+
+fn terminal_cell_tail(cell: &TerminalCell) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for text in [&cell.stdout, &cell.stderr] {
+        for line in text.trim_end().lines() {
+            if !line.trim().is_empty() {
+                lines.push(line.to_owned());
+            }
+        }
+    }
+    if let Some(exception) = &cell.exception {
+        for line in exception.lines() {
+            if !line.trim().is_empty() {
+                lines.push(line.to_owned());
+            }
+        }
+    }
+    let start = lines.len().saturating_sub(3);
+    lines.split_off(start)
+}
+
 fn terminal_cell_lines(
     cell: &TerminalCell,
     index: usize,
@@ -909,7 +991,8 @@ fn terminal_cell_lines(
     selected: bool,
     style: crate::style::ReplStyle,
     transparent: bool,
-) -> Vec<BlockLine> {
+    expanded: bool,
+) -> (Vec<BlockLine>, Option<usize>) {
     let surface = if transparent {
         fg(theme, "text")
     } else {
@@ -938,6 +1021,7 @@ fn terminal_cell_lines(
     let width_cols = width_cols.max(20);
     let inner_w = width_cols.saturating_sub(5).max(12);
     let mut lines: Vec<BlockLine> = Vec::new();
+    let marker = if expanded { "\u{25be}" } else { "\u{25b8}" };
     let state_label = match cell.state.as_str() {
         "error" | "failed" => "error",
         "running" => "running",
@@ -946,12 +1030,7 @@ fn terminal_cell_lines(
     };
     match style {
         crate::style::ReplStyle::Notebook => {
-            let left = format!(
-                " {} run {:02} \u{00b7} {} ",
-                if selected { "\u{25be}" } else { " " },
-                index + 1,
-                cell.run_id
-            );
+            let left = format!(" {marker} run {:02} \u{00b7} {} ", index + 1, cell.run_id);
             let right = format!("[ {state_label} ] ");
             lines.push(BlockLine::split(
                 left,
@@ -963,7 +1042,12 @@ fn terminal_cell_lines(
             lines.push(BlockLine::rule(width_cols, border, header_bg));
         }
         crate::style::ReplStyle::Ledger => {
-            let left = format!(" {:02}  {}  {}", index + 1, cell.run_id, terminal_id);
+            let left = format!(
+                " {marker} {:02}  {}  {}",
+                index + 1,
+                cell.run_id,
+                terminal_id
+            );
             let right = format!("{state_label} ");
             lines.push(BlockLine::split(
                 left,
@@ -975,7 +1059,7 @@ fn terminal_cell_lines(
             lines.push(BlockLine::rule(width_cols, fg(theme, "border"), header_bg));
         }
         crate::style::ReplStyle::Instrument => {
-            let left = format!(" {}  {}", cell.run_id, terminal_id);
+            let left = format!(" {marker} {}  {}", cell.run_id, terminal_id);
             let right = format!(" {state_label} ");
             let badge_bg = match state_label {
                 "error" => solid(theme, "danger", "bg"),
@@ -992,164 +1076,200 @@ fn terminal_cell_lines(
             lines.push(BlockLine::rule(width_cols, border, header_bg));
         }
     }
-    let code_bg = if matches!(style, crate::style::ReplStyle::Ledger) || transparent {
-        fg(theme, "text")
-    } else {
-        surface
-    };
-    if !cell.code.is_empty() {
-        let code_w = width_cols.saturating_sub(4);
-        for spans in
-            crate::paint::highlighted_code_lines_for(&cell.code, Language::Python, theme, code_w)
-        {
-            let mut prefixed: Vec<(String, Style)> = match style {
-                crate::style::ReplStyle::Instrument => vec![(String::from(" \u{2502} "), border)],
-                _ => vec![(String::from("   "), border)],
-            };
-            prefixed.extend(spans);
-            lines.push(BlockLine::spans(prefixed, fg(theme, "text"), code_bg, 0));
-        }
-    }
-    let mut separated = false;
-    let mut push_output = |lines: &mut Vec<BlockLine>, text: &str, style_color: Style| {
-        if text.trim().is_empty() {
-            return;
-        }
-        if !separated {
-            let rule_style = match style {
-                crate::style::ReplStyle::Ledger => fg(theme, "border"),
-                _ => fg(theme, "border"),
-            };
-            lines.push(BlockLine::rule(
-                width_cols.saturating_sub(2),
-                rule_style,
-                code_bg,
-            ));
-            separated = true;
-        }
-        for raw in text.trim_end().lines() {
-            for wrapped in wrap(raw, inner_w) {
-                let prefix = match style {
-                    crate::style::ReplStyle::Instrument => " \u{203a} ",
-                    _ => "   ",
+    let summary = terminal_cell_summary(cell);
+    let has_body = !cell.code.is_empty()
+        || !cell.stdout.trim().is_empty()
+        || !cell.stderr.trim().is_empty()
+        || cell.exception.is_some()
+        || !cell.semantics.is_empty()
+        || !cell.notes.is_empty();
+    let toggle_offset = has_body.then_some(0);
+    if expanded {
+        let code_bg = if matches!(style, crate::style::ReplStyle::Ledger) || transparent {
+            fg(theme, "text")
+        } else {
+            surface
+        };
+        if !cell.code.is_empty() {
+            let code_w = width_cols.saturating_sub(4);
+            for spans in crate::paint::highlighted_code_lines_for(
+                &cell.code,
+                Language::Python,
+                theme,
+                code_w,
+            ) {
+                let mut prefixed: Vec<(String, Style)> = match style {
+                    crate::style::ReplStyle::Instrument => {
+                        vec![(String::from(" \u{2502} "), border)]
+                    }
+                    _ => vec![(String::from("   "), border)],
                 };
-                lines.push(BlockLine::text(
-                    format!("{prefix}{wrapped}"),
-                    style_color,
-                    code_bg,
-                    if prefix.starts_with(' ') { 0 } else { 0 },
-                ));
+                prefixed.extend(spans);
+                lines.push(BlockLine::spans(prefixed, fg(theme, "text"), code_bg, 0));
             }
         }
-    };
-    push_output(&mut lines, &cell.stdout, fg(theme, "text"));
-    push_output(&mut lines, &cell.stderr, fg(theme, "danger"));
-    if let Some(exception) = &cell.exception {
-        push_output(&mut lines, exception, fg(theme, "danger"));
-    }
-    for note in &cell.notes {
-        push_output(&mut lines, note, fg(theme, "muted"));
-    }
-    for semantic in &cell.semantics {
-        let kind = semantic
-            .get("cell")
-            .and_then(Value::as_str)
-            .unwrap_or("semantic");
-        match kind {
-            "diff" => {
-                let path = semantic.get("path").and_then(Value::as_str).unwrap_or("");
-                let summary = semantic
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("diff");
+        let mut separated = false;
+        let mut push_output = |lines: &mut Vec<BlockLine>, text: &str, style_color: Style| {
+            if text.trim().is_empty() {
+                return;
+            }
+            if !separated {
+                let rule_style = match style {
+                    crate::style::ReplStyle::Ledger => fg(theme, "border"),
+                    _ => fg(theme, "border"),
+                };
                 lines.push(BlockLine::rule(
                     width_cols.saturating_sub(2),
-                    fg(theme, "border"),
+                    rule_style,
                     code_bg,
                 ));
-                lines.push(BlockLine::text(
-                    format!("   diff {path} \u{00b7} {summary}"),
-                    fg(theme, "accent").bold(),
-                    code_bg,
-                    0,
-                ));
-                for raw in semantic
-                    .get("diff")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .lines()
-                {
-                    let style_color = if raw.starts_with('+') {
-                        fg(theme, "diff-add")
-                    } else if raw.starts_with('-') {
-                        fg(theme, "diff-remove")
-                    } else {
-                        fg(theme, "muted")
+                separated = true;
+            }
+            for raw in text.trim_end().lines() {
+                for wrapped in wrap(raw, inner_w) {
+                    let prefix = match style {
+                        crate::style::ReplStyle::Instrument => " \u{203a} ",
+                        _ => "   ",
                     };
-                    for wrapped in wrap(raw, inner_w) {
-                        lines.push(BlockLine::text(
-                            format!("   {wrapped}"),
-                            style_color,
-                            code_bg,
-                            0,
-                        ));
-                    }
+                    lines.push(BlockLine::text(
+                        format!("{prefix}{wrapped}"),
+                        style_color,
+                        code_bg,
+                        if prefix.starts_with(' ') { 0 } else { 0 },
+                    ));
                 }
             }
-            "table" => {
-                let columns: Vec<String> = semantic
-                    .get("columns")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .take(8)
-                            .map(|item| item.as_str().unwrap_or("").to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                lines.push(BlockLine::rule(
-                    width_cols.saturating_sub(2),
-                    fg(theme, "border"),
-                    code_bg,
-                ));
-                lines.push(BlockLine::text(
-                    format!("   table \u{00b7} {}", columns.join(" \u{2502} ")),
-                    fg(theme, "accent").bold(),
-                    code_bg,
-                    0,
-                ));
-                if let Some(rows) = semantic.get("rows").and_then(Value::as_array) {
-                    for row in rows.iter().take(32) {
-                        let text = row
-                            .as_array()
-                            .map(|cells| {
-                                cells
-                                    .iter()
-                                    .take(8)
-                                    .map(|cell| cell.as_str().unwrap_or("").to_owned())
-                                    .collect::<Vec<_>>()
-                                    .join(" \u{2502} ")
-                            })
-                            .unwrap_or_default();
-                        for wrapped in wrap(&text, inner_w) {
+        };
+        push_output(&mut lines, &cell.stdout, fg(theme, "text"));
+        push_output(&mut lines, &cell.stderr, fg(theme, "danger"));
+        if let Some(exception) = &cell.exception {
+            push_output(&mut lines, exception, fg(theme, "danger"));
+        }
+        for note in &cell.notes {
+            push_output(&mut lines, note, fg(theme, "muted"));
+        }
+        for semantic in &cell.semantics {
+            let kind = semantic
+                .get("cell")
+                .and_then(Value::as_str)
+                .unwrap_or("semantic");
+            match kind {
+                "diff" => {
+                    let path = semantic.get("path").and_then(Value::as_str).unwrap_or("");
+                    let summary = semantic
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("diff");
+                    lines.push(BlockLine::rule(
+                        width_cols.saturating_sub(2),
+                        fg(theme, "border"),
+                        code_bg,
+                    ));
+                    lines.push(BlockLine::text(
+                        format!("   diff {path} \u{00b7} {summary}"),
+                        fg(theme, "accent").bold(),
+                        code_bg,
+                        0,
+                    ));
+                    for raw in semantic
+                        .get("diff")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .lines()
+                    {
+                        let style_color = if raw.starts_with('+') {
+                            fg(theme, "diff-add")
+                        } else if raw.starts_with('-') {
+                            fg(theme, "diff-remove")
+                        } else {
+                            fg(theme, "muted")
+                        };
+                        for wrapped in wrap(raw, inner_w) {
                             lines.push(BlockLine::text(
                                 format!("   {wrapped}"),
-                                fg(theme, "text"),
+                                style_color,
                                 code_bg,
                                 0,
                             ));
                         }
                     }
                 }
+                "table" => {
+                    let columns: Vec<String> = semantic
+                        .get("columns")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .take(8)
+                                .map(|item| item.as_str().unwrap_or("").to_owned())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    lines.push(BlockLine::rule(
+                        width_cols.saturating_sub(2),
+                        fg(theme, "border"),
+                        code_bg,
+                    ));
+                    lines.push(BlockLine::text(
+                        format!("   table \u{00b7} {}", columns.join(" \u{2502} ")),
+                        fg(theme, "accent").bold(),
+                        code_bg,
+                        0,
+                    ));
+                    if let Some(rows) = semantic.get("rows").and_then(Value::as_array) {
+                        for row in rows.iter().take(32) {
+                            let text = row
+                                .as_array()
+                                .map(|cells| {
+                                    cells
+                                        .iter()
+                                        .take(8)
+                                        .map(|cell| cell.as_str().unwrap_or("").to_owned())
+                                        .collect::<Vec<_>>()
+                                        .join(" \u{2502} ")
+                                })
+                                .unwrap_or_default();
+                            for wrapped in wrap(&text, inner_w) {
+                                lines.push(BlockLine::text(
+                                    format!("   {wrapped}"),
+                                    fg(theme, "text"),
+                                    code_bg,
+                                    0,
+                                ));
+                            }
+                        }
+                    }
+                }
+                "markdown" => {
+                    let raw = semantic.get("text").and_then(Value::as_str).unwrap_or("");
+                    push_output(&mut lines, &strip_inline_markdown(raw), fg(theme, "text"));
+                }
+                _ => {
+                    let text = serde_json::to_string(semantic).unwrap_or_default();
+                    push_output(&mut lines, &text, fg(theme, "muted"));
+                }
             }
-            "markdown" => {
-                let raw = semantic.get("text").and_then(Value::as_str).unwrap_or("");
-                push_output(&mut lines, &strip_inline_markdown(raw), fg(theme, "text"));
-            }
-            _ => {
-                let text = serde_json::to_string(semantic).unwrap_or_default();
-                push_output(&mut lines, &text, fg(theme, "muted"));
+        }
+    } else {
+        if !summary.is_empty() {
+            lines.push(BlockLine::text(
+                format!("  {summary}"),
+                fg(theme, "muted"),
+                header_bg,
+                0,
+            ));
+        }
+        if cell.state == "running" {
+            for line in terminal_cell_tail(cell) {
+                for wrapped in wrap(&line, inner_w.saturating_sub(2)) {
+                    lines.push(BlockLine::text(
+                        format!("  {wrapped}"),
+                        fg(theme, "muted"),
+                        header_bg,
+                        0,
+                    ));
+                }
             }
         }
     }
@@ -1166,7 +1286,7 @@ fn terminal_cell_lines(
             lines.push(BlockLine::rule(width_cols, border, header_bg));
         }
     }
-    lines
+    (lines, toggle_offset)
 }
 
 fn terminal_cells_lines(
@@ -1175,7 +1295,7 @@ fn terminal_cells_lines(
     theme: &Theme,
     view: &ViewState,
     width_cols: usize,
-) -> Vec<BlockLine> {
+) -> (Vec<BlockLine>, Vec<(usize, String)>) {
     let terminal_id = terminal.get("id").and_then(Value::as_str).unwrap_or("main");
     let (cells, omitted) = terminal_cells(terminal);
     let bg = if view.transparent_background {
@@ -1196,6 +1316,7 @@ fn terminal_cells_lines(
             .and_then(Value::as_bool)
             .unwrap_or(false);
     let mut lines = Vec::new();
+    let mut toggles = Vec::new();
     if observer {
         lines.push(BlockLine::text(
             "OBSERVER \u{00b7} READ-ONLY \u{00b7} no input/run/terminate",
@@ -1253,10 +1374,14 @@ fn terminal_cells_lines(
             bg,
             0,
         ));
-        return lines;
+        return (lines, toggles);
     }
     for (index, cell) in cells.iter().enumerate() {
-        lines.extend(terminal_cell_lines(
+        let key = run_key(terminal_id, &cell.run_id);
+        let default_open = cell.state == "error" || cell.state == "failed";
+        let expanded = view.cell_is_expanded(&key, default_open);
+        let offset = lines.len();
+        let (cell_lines, toggle_offset) = terminal_cell_lines(
             cell,
             index,
             terminal_id,
@@ -1265,7 +1390,12 @@ fn terminal_cells_lines(
             index == cells.len().saturating_sub(1),
             view.repl_style(),
             view.transparent_background,
-        ));
+            expanded,
+        );
+        if let Some(toggle_offset) = toggle_offset {
+            toggles.push((offset + toggle_offset, key));
+        }
+        lines.extend(cell_lines);
         if !matches!(view.repl_style(), crate::style::ReplStyle::Instrument) {
             lines.push(BlockLine::text("", fg(theme, "text"), bg, 0));
         }
@@ -1278,7 +1408,7 @@ fn terminal_cells_lines(
     ) {
         lines.push(BlockLine::text(text_line, style, bg, 0));
     }
-    lines
+    (lines, toggles)
 }
 
 fn selected_terminal_index(snapshot: &Value, terminal_id: &str) -> usize {
@@ -1378,14 +1508,26 @@ fn render_terminal_repl(
         theme,
     );
     let document = cached_document(key, || {
-        let lines = terminals.get(selected).map_or_else(Vec::new, |terminal| {
-            terminal_cells_lines(snapshot, terminal, theme, view, area.w.saturating_sub(2))
-        });
-        (lines, Vec::new(), Vec::new())
+        let (lines, toggles) = terminals.get(selected).map_or_else(
+            || (Vec::new(), Vec::new()),
+            |terminal| {
+                terminal_cells_lines(snapshot, terminal, theme, view, area.w.saturating_sub(2))
+            },
+        );
+        (lines, Vec::new(), toggles)
     });
     let lines = &document.lines;
     let max_scroll = draw_lines(buffer, lines, pane, view.scroll, bg);
     let top = view.scroll.min(max_scroll);
+    for (line_index, key) in &document.toggles {
+        if *line_index >= top && *line_index < top.saturating_add(pane.h) {
+            let row = pane.y + (*line_index - top);
+            regions.push(
+                format!("cell:toggle:{key}"),
+                Rect::new(pane.x, row, pane.w, 1),
+            );
+        }
+    }
     let indicator = format!(
         "terminal {}/{} \u{00b7} line {}/{} ",
         if terminal_count == 0 { 0 } else { selected + 1 },
@@ -1464,7 +1606,7 @@ pub(crate) fn render_repl(
         selected,
         body.w,
         view.transparent_background,
-        &view.repl_expanded,
+        view,
         key,
     );
     let bg = if view.transparent_background {
@@ -1474,13 +1616,12 @@ pub(crate) fn render_repl(
     };
     let max_scroll = draw_lines(buffer, &document.lines, body, view.scroll, bg);
     let top = view.scroll.min(max_scroll);
-    for (line_index, cell_n) in &document.toggles {
+    for (line_index, key) in &document.toggles {
         if *line_index >= top && *line_index < top.saturating_add(body.h) {
             let row = body.y + (*line_index - top);
-            let button_w = 15.min(body.w.saturating_sub(2));
             regions.push(
-                format!("repl:output:{cell_n}"),
-                Rect::new(body.x + 2, row, button_w, 1),
+                format!("cell:toggle:{key}"),
+                Rect::new(body.x, row, body.w, 1),
             );
         }
     }
@@ -1848,7 +1989,7 @@ pub(crate) fn scroll_limit(snapshot: &Value, theme: &Theme, view: &ViewState, ar
                 selected,
                 area.w,
                 view.transparent_background,
-                &view.repl_expanded,
+                view,
                 key,
             );
             document.lines.len().saturating_sub(body_h)
@@ -1933,7 +2074,7 @@ pub(crate) fn focus_selected_block(
                 selected,
                 area.w,
                 view.transparent_background,
-                &view.repl_expanded,
+                view,
                 key,
             );
             (document, selected)

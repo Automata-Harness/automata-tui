@@ -202,7 +202,7 @@ Body
 }
 
 #[test]
-fn context_target_renders_one_collapsed_chip() {
+fn context_target_renders_body_and_metadata_automatically() {
     let value = snapshot(serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "plain",
          "value": "alpha = 1", "fallback": "alpha = 1", "targets": ["context"],
@@ -210,53 +210,36 @@ fn context_target_renders_one_collapsed_chip() {
     ]));
     let text = render(&value);
     assert!(
-        text.contains("▸ context [vars]") && text.contains("9 chars") && text.contains("keep"),
-        "collapsed context chip missing: {text}"
+        text.contains("context [vars]") && text.contains("9 chars") && text.contains("keep"),
+        "context metadata missing: {text}"
     );
     assert!(
-        !text.contains("alpha = 1"),
-        "collapsed context leaked its body: {text}"
+        text.contains("alpha = 1"),
+        "context show body missing: {text}"
     );
-}
-
-#[test]
-fn expanded_context_renders_body_under_chip() {
-    let value = snapshot(serde_json::json!([
-        {"type": "show", "id": "s1", "show_kind": "plain",
-         "value": "alpha = 1", "fallback": "alpha = 1", "targets": ["context"],
-         "context": {"label": "vars", "keep": true}}
-    ]));
-    let text = render_with(&value, &["s1"]);
     assert!(
-        text.contains("▾ context [vars]"),
-        "expanded chip missing: {text}"
-    );
-    assert!(text.contains("alpha = 1"), "expanded body missing: {text}");
-    assert!(
-        !text.contains("▸ context [vars]"),
+        !text.contains("\u{25b8} context"),
         "stale collapsed chip: {text}"
     );
 }
 
 #[test]
-fn palette_lists_context_toggles() {
+fn palette_lists_cell_toggle_when_cells_exist() {
     let value = snapshot(serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "plain",
-         "value": "user only", "fallback": "user only", "targets": ["user"]},
-        {"type": "show", "id": "s2", "show_kind": "plain",
          "value": "alpha = 1", "fallback": "alpha = 1", "targets": ["context"],
-         "context": {"label": "vars", "keep": false}}
+         "context": {"label": "vars", "keep": false}},
+        {"type": "cell", "id": "cell-a", "n": 0, "state": "ok",
+         "code": "value = 1", "stdout": "1\n", "result": "", "annotations": []}
     ]));
-    let entries = automata_tui::render::show_context_entries(&value);
-    assert_eq!(entries, vec![(String::from("s2"), String::from("vars"))]);
     let items = automata_tui::palette_items(&value);
-    assert!(items.iter().any(|item| item.id == "show:toggle_all"));
-    assert!(items.iter().any(|item| item.id == "show:toggle:s2"));
-    assert!(!items.iter().any(|item| item.id == "show:toggle:s1"));
+    assert!(items.iter().any(|item| item.id == "cell:toggle_all"));
+    assert!(!items.iter().any(|item| item.id == "show:toggle_all"));
+    assert!(!items.iter().any(|item| item.id.starts_with("show:toggle:")));
 }
 
 #[test]
-fn both_targets_render_content_and_the_context_chip() {
+fn both_targets_render_content_and_context_metadata() {
     let value = snapshot(serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "plain",
          "value": "beta = 2", "fallback": "beta = 2", "targets": ["user", "context"],
@@ -265,12 +248,12 @@ fn both_targets_render_content_and_the_context_chip() {
     let text = render(&value);
     assert!(text.contains("beta = 2"), "user content missing: {text}");
     assert!(
-        text.contains("▸ context [vars]"),
-        "context chip missing: {text}"
+        text.contains("context [vars]"),
+        "context metadata missing: {text}"
     );
     let expanded = render_with(&value, &["s1"]);
     assert!(
-        expanded.contains("▾ context [vars]"),
-        "expanded context chip missing: {expanded}"
+        expanded.contains("beta = 2") && expanded.contains("context [vars]"),
+        "expanded render changed show content: {expanded}"
     );
 }
