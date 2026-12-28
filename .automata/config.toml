@@ -1,0 +1,29 @@
+# Automata configuration — generated minimal skeleton.
+# Defaults live in the binary; only overrides belong here. Edit freely:
+# migrations preserve values and comments.
+# Precedence (wider -> narrower): ~/.automata < ancestor .automata
+# < workspace/repo .automata < session --set.
+schema_version = 1
+
+# Sections (commented examples; see `automata config schema --json`):
+# [workspace]
+# name = "project"
+#
+# [providers.<name>]
+# kind = "openai"
+# base_url = "https://api.example/v1"
+# credential = "PROVIDER_API_KEY"     # env name or broker key, never a secret
+#
+# [routing]
+# approved = ["<provider>"]
+#
+# [extensions.tools.<name>]
+# enabled = true
+#
+# [extensions.plugins.<name>]
+# enabled = true
+# targets = ["tui", "web", "gui"]      # only narrows plugin.toml targets
+#
+# [mcp.servers.<name>]
+# transport = "stdio"
+# command = "server"

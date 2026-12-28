@@ -1,0 +1,23 @@
+bug:
+  - crates/**
+security:
+  - SECURITY.md
+  - scripts/ci/**
+documentation:
+  - '**/*.md'
+  - docs/**
+dependencies:
+  - Cargo.toml
+  - Cargo.lock
+  - go.mod
+  - go.sum
+  - pyproject.toml
+  - uv.lock
+  - renovate.json5
+area/ci:
+  - .github/**
+  - scripts/**
+area/release:
+  - release-plz.toml
+  - CHANGELOG.md
+  - versions.toml

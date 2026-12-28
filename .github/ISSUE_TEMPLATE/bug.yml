@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a defect in a private repository
+labels: ['bug', 'status/needs-triage']
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One sentence describing the defect.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Numbered steps or exact command, with minimal fixture.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What should have happened.
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit/version and platform
+      description: Commit SHA/version, OS and sandbox backend if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics
+      description: Run automata doctor --root <dir> --json and automata support --root <dir> --out <new-dir> --json; inspect locally, then paste only relevant findings. Never paste secrets or raw session contents.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Private data check
+      options:
+        - label: I removed credentials, tokens, session data and personal data.
+          required: true

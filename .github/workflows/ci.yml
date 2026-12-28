@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev, main]
+  merge_group:
+    branches: [dev, main]
+  push:
+    branches: [dev]
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CACHE_VERSION: v1
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  metadata:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check PR title, Angular commits and DCO sign-off
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/check_commits.py
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Repository hygiene
+        run: python3 scripts/ci/hygiene.py
+
+  config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: CI config, gate inventory, labels and checker self-tests
+        run: bash scripts/gates/config.sh
+
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout pinned sibling dependencies
+        env:
+          AUTOMATA_SUBMODULE_TOKEN: ${{ secrets.AUTOMATA_SUBMODULE_TOKEN }}
+        run: bash scripts/ci/checkout-deps.sh
+      - name: Free hosted runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h
+      - name: Allow unprivileged user namespaces for sandbox tests
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ runner.os }}-${{ env.CACHE_VERSION }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.22'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a
+      - name: Install Python 3.14 for runtime tests
+        run: |
+          sudo mkdir -p /usr/local/lib/uv-python
+          sudo chown "$(id -u):$(id -g)" /usr/local/lib/uv-python
+          export UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python
+          uv python install 3.14
+          python_bin="$(uv python find --no-project --managed-python 3.14)"
+          sudo ln -sf "$python_bin" /usr/local/bin/python3
+          sudo ln -sf "$python_bin" /usr/local/bin/python3.14
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
+      - name: Install lint and format tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck shfmt
+          npm install -g prettier@3.8.1 @taplo/cli@0.7.0
+      - name: Install wasm-bindgen CLI
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - name: Warm locked dependency cache
+        run: cargo fetch --locked
+      - name: Install Rust dependency gates
+        run: |
+          cargo install --locked cargo-machete --version 0.10.1
+          cargo install --locked cargo-deny --version 0.22.3
+      - name: Run repository gates (same script as local)
+        run: bash scripts/ci/gates.sh
+
+  ci-required:
+    if: always()
+    needs: [metadata, hygiene, config, gates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail closed unless every required job succeeded
+        env:
+          NEEDS: ${{ toJson(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          event = os.environ["EVENT"]
+          bad = []
+          for name, job in needs.items():
+              result = job.get("result")
+              if name == "metadata" and event != "pull_request":
+                  if result not in ("skipped", "success"):
+                      bad.append(f"{name}={result}")
+                  continue
+              if result != "success":
+                  bad.append(f"{name}={result}")
+          if bad:
+              print("ci-required failed: " + ", ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("ci-required: all required jobs green")
+          PY

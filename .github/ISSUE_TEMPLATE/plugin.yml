@@ -1,0 +1,37 @@
+name: Plugin or automation issue
+description: Report a Go plugin, Python REPL-Tool, MCP or automation problem
+labels: ['bug', 'area/plugins', 'status/needs-triage']
+body:
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin/tool/automation name and version
+      description: Repository/package name, version, host binary version and commit.
+    validations:
+      required: true
+  - type: textarea
+    id: manifest
+    attributes:
+      label: Manifest and capabilities
+      description: Paste relevant plugin.toml/tool declaration fields and declared capabilities (redact secrets).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Exact command or UI action sequence, expected vs actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics/logs
+      description: Include automata doctor --root <dir> --json and a redacted automata support --root <dir> --out <new-dir> --json summary. Never paste credentials, tokens or raw session data.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Private data check
+      options:
+        - label: I removed credentials, tokens, session data and personal data.
+          required: true

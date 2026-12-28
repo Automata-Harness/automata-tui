@@ -1,0 +1,48 @@
+ ◆ automata / harness                                                                                       ● Complete
+ Conversation Terminals 4 System Symbols Subagents Plugins MCP           Alt-1..9 view  Ctrl-Tab next  Ctrl-P commands
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Terminal workspace     + new
+                            │ Terminals
+ workspace                  │
+ ⑂ main                     │ ─────────────────────────────────────────────────────────────────────────────────────────
+                            │  main · idle · 2 unread   worker · running   build · exited   retired · terminated
+ ▾ Terminals (4)            │
+ ▸ main  idle  2 unread     │ [main] primary python · idle · 2 unread
+   worker  running          │ REPL-Tools: automata.terminal.run, automata.fs.edit, automata.git.diff, automata.knowledg
+   build  exited            │
+   retired  terminated      │   ▸ run 01 · main-run-1                                                           [ ok ]
+                            │ ───────────────────────────────────────────────────────────────────────────────────────
+ ▾ Subagents (0)            │   2 stdout lines · 3 semantic · 1 note
+  none running              │ ───────────────────────────────────────────────────────────────────────────────────────
+                            │
+                            │
+                            │ REPLAY & JOURNAL · recorded replay exact · fork branches session (Alt-E/f) · live
+                            │ re-execution can diverge
+                            │ main-run-1 · main · ok · 6 events
+                            │ 1 run_started c0:1 print('main ready')
+                            │ 21 * 2
+                            │ 2 output_delta c0:2 main ready
+                            │ 42
+                            │ 3 semantic_cell c0:3 Edited note.py
+                            │ 4 semantic_cell c0:4 [semantic_cell]
+                            │ {"cell":"table","columns":["file","result"],"rows":[["note.py","ok"]]}
+                            │ 5 semantic_cell c0:5 **Edited** note.py safely
+                            │ 6 run_finished c0:6 [run finished: ok]
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+ Context                 1% │
+ ▰ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱ ▱  │
+ 10 / 1,000 tokens          │
+ Rust web backend           │
+                            │                                                                 terminal 1/4 · line 1/21
+                            │  ↑↓/[] terminal   o output   r rerun   f fork   t raw   Alt-1..9  /tmp/opencode/workspace

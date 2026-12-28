@@ -1,0 +1,14 @@
+# Shared shellcheck policy for this repository.
+# Resolve `# shellcheck source=` paths relative to the script being checked.
+source-path=SCRIPTDIR
+external-sources=true
+# Single-quoted inline Python/shell snippets are deliberately literal; the inner
+# program is passed as code, not expanded by the outer shell.
+disable=SC2016
+# `A && B || C` is the deliberate failure-stack idiom in the gate tests.
+disable=SC2015
+# Helper functions are invoked indirectly by generated fixtures.
+disable=SC2329
+# Trap handlers are invoked indirectly by the shell; shellcheck 0.9 reports
+# their commands as unreachable when the handler is registered via trap.
+disable=SC2317

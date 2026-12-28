@@ -1,0 +1,114 @@
+- name: bug
+  color: d73a4a
+  description: A defect or regression
+- name: enhancement
+  color: a2eeef
+  description: New capability or improvement
+- name: documentation
+  color: 0075ca
+  description: Documentation only
+- name: refactor
+  color: fbca04
+  description: No behaviour change
+- name: performance
+  color: 5319e7
+  description: Performance work
+- name: dependencies
+  color: 0366d6
+  description: Dependency updates
+- name: security
+  color: b60205
+  description: Security impact
+- name: breaking-change
+  color: e99695
+  description: Breaking change footer present
+- name: good first issue
+  color: 7057ff
+  description: Good entry point
+- name: help wanted
+  color: 008672
+  description: Help wanted
+- name: area/base
+  color: 1d76db
+  description: base area
+- name: area/daemon
+  color: 1d76db
+  description: daemon area
+- name: area/web
+  color: 1d76db
+  description: web area
+- name: area/tui
+  color: 1d76db
+  description: tui area
+- name: area/gui
+  color: 1d76db
+  description: gui area
+- name: area/cli
+  color: 1d76db
+  description: cli area
+- name: area/python
+  color: 1d76db
+  description: python area
+- name: area/plugins
+  color: 1d76db
+  description: plugins area
+- name: area/repl-tools
+  color: 1d76db
+  description: repl-tools area
+- name: area/docs
+  color: 1d76db
+  description: docs area
+- name: area/ci
+  color: 1d76db
+  description: ci area
+- name: area/release
+  color: 1d76db
+  description: release area
+- name: area/security
+  color: 1d76db
+  description: security area
+- name: priority/1
+  color: 0e8a16
+  description: Priority 1
+- name: priority/2
+  color: 0e8a16
+  description: Priority 2
+- name: priority/3
+  color: 0e8a16
+  description: Priority 3
+- name: status/needs-triage
+  color: fbca04
+  description: Status needs-triage
+- name: status/needs-info
+  color: fbca04
+  description: Status needs-info
+- name: status/blocked
+  color: fbca04
+  description: Status blocked
+- name: status/waiting-on-author
+  color: fbca04
+  description: Status waiting-on-author
+- name: status/ready-for-review
+  color: fbca04
+  description: Status ready-for-review
+- name: status/needs-maintainer-review
+  color: fbca04
+  description: Status needs-maintainer-review
+- name: status/auto-merge
+  color: fbca04
+  description: Status auto-merge
+- name: size/XS
+  color: c5def5
+  description: Work size XS
+- name: size/S
+  color: c5def5
+  description: Work size S
+- name: size/M
+  color: c5def5
+  description: Work size M
+- name: size/L
+  color: c5def5
+  description: Work size L
+- name: release
+  color: ededed
+  description: Release automation PR
