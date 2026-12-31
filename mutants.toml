@@ -1,5 +1,5 @@
 # Scoped TUI mutation campaign. The MCP interaction suite is exercised by
 # scripts/tui-mcp-gate.sh; cargo-mutants complements it for unit-level logic.
-examine_globs = ["crates/automata-tui/src/**/*.rs"]
-exclude_globs = ["crates/automata-tui/src/main.rs"]
+examine_globs = ["crates/replen-tui/src/**/*.rs"]
+exclude_globs = ["crates/replen-tui/src/main.rs"]
 timeout = 60

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Protocol-aware MCP tests driving the real automata-tui binary directly."""
+"""Protocol-aware MCP tests driving the real replen-tui binary directly."""
 
 import json
 import os
@@ -78,7 +78,7 @@ def _():
             )
 
 
-@test("real automata-tui reports negotiated modes, frame metadata and journal")
+@test("real replen-tui reports negotiated modes, frame metadata and journal")
 def _():
     with TuiMcp() as client:
         session = client.open("showcase", cols=120, rows=36)
@@ -120,7 +120,7 @@ def _():
             client.close(session)
 
 
-@test("mode-aware paste, focus and clipboard work on real automata-tui")
+@test("mode-aware paste, focus and clipboard work on real replen-tui")
 def _():
     with TuiMcp() as client:
         session = client.open("showcase", cols=120, rows=36)
@@ -321,7 +321,7 @@ def _():
             "showcase",
             cols=120,
             rows=36,
-            env={"AUTOMATA_TUI_CLIPBOARD": "osc52"},
+            env={"REPLEN_TUI_CLIPBOARD": "osc52"},
         )
         try:
             first = client.tool("tui_find", {"session": session, "text": "I patched"})
@@ -368,7 +368,7 @@ def _():
             "showcase",
             cols=120,
             rows=36,
-            env={"AUTOMATA_TUI_CLIPBOARD": "osc52"},
+            env={"REPLEN_TUI_CLIPBOARD": "osc52"},
         )
         try:
             client.keys(session, text="alpha beta gamma")

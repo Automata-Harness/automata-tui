@@ -4,7 +4,7 @@
 The daemon, kernel, sandbox, permissions, plugin host and TUI stay real; only
 the model is scripted. A script is bound to an agent role and a prompt
 substring, and each model request consumes the next step. Tool calls use the
-same frame shape as `automata-daemon`'s own `MockTransport`, so a scripted
+same frame shape as `replen-daemon`'s own `MockTransport`, so a scripted
 turn exercises the production provider parser.
 """
 
@@ -228,10 +228,10 @@ class ScriptedModel:
             if isinstance(message, dict) and message.get("role") == "tool"
         ]
         system_checks = {
-            "plan_prompt": "automata-prompt role=plan" in system,
-            "plan_workflow": "Write the plan through automata.todo" in system,
+            "plan_prompt": "replen-prompt role=plan" in system,
+            "plan_workflow": "Write the plan through replen.todo" in system,
             "plan_accept_rule": "Never call `accept_plan`" in system,
-            "todo_prompt": "automata.todo" in system,
+            "todo_prompt": "replen.todo" in system,
         }
         role = _assistant_role(system)
         step = self._reply(role, user)

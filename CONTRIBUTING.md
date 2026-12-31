@@ -71,7 +71,7 @@ link evidence, and never commit secrets, sessions, runtime state or binaries.
   behavior from proposed/owner-gated behavior; keep examples executable and
   links relative; run <code>python3 scripts/ci/check_docs_links.py</code> and
   the docs site checks in the umbrella docs/docs-site.md.
-- Ownership/review: CODEOWNERS routes every change to <code>@Automata-Harness/owners</code> and <code>@Automata-Harness/maintainers</code>; one approval is required.
+- Ownership/review: CODEOWNERS routes every change to <code>@replen-harness/owners</code> and <code>@replen-harness/maintainers</code>; one approval is required.
   Maintainer rotation, triage cadence and response targets are in
   [MAINTAINERS.md](MAINTAINERS.md) and the umbrella docs/community/triage.md.
 - Release process: merge `dev` into `main` through a release PR, tag

@@ -10,9 +10,9 @@ decision.
 
 1. Read the umbrella troubleshooting, tutorial and install docs under docs/
    when present (install.md, tutorial.md, troubleshooting.md).
-2. Run <code>automata doctor --root &lt;workspace&gt; --json</code> and
-   <code>automata config check --root &lt;workspace&gt;</code>.
-3. For diagnostics, create a redacted bundle with <code>automata support
+2. Run <code>replen doctor --root &lt;workspace&gt; --json</code> and
+   <code>replen config check --root &lt;workspace&gt;</code>.
+3. For diagnostics, create a redacted bundle with <code>replen support
    --root &lt;workspace&gt; --out &lt;new-dir&gt; --json</code>, inspect it
    locally, then share only the needed files through the private channel.
    Never attach raw credentials, session logs or personal data.

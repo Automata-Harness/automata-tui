@@ -7,11 +7,11 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const target = process.env.AUTOMATA_TARGET_DIR || path.join(root, 'target');
-const tui = path.join(target, 'debug/automata-tui');
-const daemon = path.join(target, 'debug/automatad');
-const sandbox = path.join(target, 'debug/automata-sandbox-exec');
-const python = process.env.AUTOMATA_PYTHON_PATH || path.join(root, '..', 'automata-base', 'python');
+const target = process.env.REPLEN_TARGET_DIR || path.join(root, 'target');
+const tui = path.join(target, 'debug/replen-tui');
+const daemon = path.join(target, 'debug/replend');
+const sandbox = path.join(target, 'debug/replen-sandbox-exec');
+const python = process.env.REPLEN_PYTHON_PATH || path.join(root, '..', 'replen-base', 'python');
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -43,7 +43,7 @@ function waitFor(fn, timeoutMs, label) {
   });
 }
 
-const base = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-multi-ws-'));
+const base = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-multi-ws-'));
 const state = path.join(base, 'state');
 const wsA = path.join(base, 'wsA');
 const wsB = path.join(base, 'wsB');
@@ -53,18 +53,18 @@ fs.mkdirSync(wsB, { recursive: true });
 const port = await freePort();
 const env = {
   ...process.env,
-  AUTOMATA_STATE_DIR: state,
-  AUTOMATA_PORT: String(port),
-  AUTOMATA_DAEMON: daemon,
-  AUTOMATA_PYTHON_PATH: python,
-  AUTOMATA_SANDBOX_EXEC: sandbox,
+  REPLEN_STATE_DIR: state,
+  REPLEN_PORT: String(port),
+  REPLEN_DAEMON: daemon,
+  REPLEN_PYTHON_PATH: python,
+  REPLEN_SANDBOX_EXEC: sandbox,
   NO_COLOR: '1',
 };
 
 function runTui(workspace) {
   return spawnSync(tui, ['--once', '--width', '100', '--height', '30'], {
     cwd: workspace,
-    env: { ...env, AUTOMATA_WORKSPACE: workspace },
+    env: { ...env, REPLEN_WORKSPACE: workspace },
     encoding: 'utf8',
     timeout: 30000,
   });
@@ -72,7 +72,7 @@ function runTui(workspace) {
 
 async function stateFor(focus) {
   const info = JSON.parse(fs.readFileSync(path.join(state, 'server.json'), 'utf8'));
-  const headers = focus ? { 'X-Automata-Focus-Workspace': focus } : {};
+  const headers = focus ? { 'X-Replen-Focus-Workspace': focus } : {};
   const response = await fetch(info.url + '/api/tui/state', { headers });
   assert(response.ok, 'state fetch failed: ' + response.status);
   return response.json();
@@ -84,7 +84,7 @@ async function action(payload) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Automata-UI': '1',
+      'X-Replen-UI': '1',
       Origin: info.url,
     },
     body: JSON.stringify(payload),
@@ -135,11 +135,11 @@ try {
     assert(a.sessions[0].workspace === fs.realpathSync(wsA), 'wsA row workspace');
     assert(b.sessions[0].workspace === fs.realpathSync(wsB), 'wsB row workspace');
     assert(
-      fs.readdirSync(path.join(wsA, '.automata', 'sessions')).length === 1,
+      fs.readdirSync(path.join(wsA, '.replen', 'sessions')).length === 1,
       'wsA event log directory',
     );
     assert(
-      fs.readdirSync(path.join(wsB, '.automata', 'sessions')).length === 1,
+      fs.readdirSync(path.join(wsB, '.replen', 'sessions')).length === 1,
       'wsB event log directory',
     );
   });
@@ -156,7 +156,7 @@ try {
       ['serve', '--root', wsA, '--socket', socket, '--web-port', String(restartPort)],
       {
         cwd: wsA,
-        env: { ...env, AUTOMATA_PORT: String(restartPort) },
+        env: { ...env, REPLEN_PORT: String(restartPort) },
         stdio: 'ignore',
       },
     );

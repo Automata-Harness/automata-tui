@@ -18,8 +18,8 @@ import termios
 import time
 
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-target = os.environ.get("AUTOMATA_TARGET_DIR") or os.path.join(root, "target")
-tui = os.path.join(target, "debug", "automata-tui")
+target = os.environ.get("REPLEN_TARGET_DIR") or os.path.join(root, "target")
+tui = os.path.join(target, "debug", "replen-tui")
 port = sys.argv[1]
 url = f"http://127.0.0.1:{port}"
 
@@ -94,7 +94,7 @@ def run_once(label, extra_env):
     )
     assert b"\n" not in output, f"{label}: raw-mode output contains a newline"
     assert b"\x1b[1;1H" in output, f"{label}: frame did not position the cursor"
-    assert b"automata /" in strip_ansi(output), f"{label}: title missing"
+    assert b"replen /" in strip_ansi(output), f"{label}: title missing"
     assert b"\x1b[38;2;" in output, f"{label}: colour escapes missing"
     return output
 
@@ -162,9 +162,7 @@ def run_plain():
     assert b"\x1b[38;" not in output and b"\x1b[48;" not in output, (
         "no-colour: colour escapes emitted"
     )
-    assert b"automata" in output and b"Conversation" in output, (
-        "no-colour: title missing"
-    )
+    assert b"replen" in output and b"Conversation" in output, "no-colour: title missing"
 
 
 run_once("colour", {})

@@ -27,7 +27,7 @@ body:
     id: diagnostics
     attributes:
       label: Redacted diagnostics/logs
-      description: Include automata doctor --root <dir> --json and a redacted automata support --root <dir> --out <new-dir> --json summary. Never paste credentials, tokens or raw session data.
+      description: Include replen doctor --root <dir> --json and a redacted replen support --root <dir> --out <new-dir> --json summary. Never paste credentials, tokens or raw session data.
   - type: checkboxes
     id: safety
     attributes:

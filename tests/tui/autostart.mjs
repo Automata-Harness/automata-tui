@@ -6,22 +6,22 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const target = process.env.AUTOMATA_TARGET_DIR || path.join(root, 'target');
-const tui = path.join(target, 'debug/automata-tui');
-const cli = path.join(target, 'debug/automata');
-const daemon = path.join(target, 'debug/automatad');
-const sandbox = path.join(target, 'debug/automata-sandbox-exec');
+const target = process.env.REPLEN_TARGET_DIR || path.join(root, 'target');
+const tui = path.join(target, 'debug/replen-tui');
+const cli = path.join(target, 'debug/replen');
+const daemon = path.join(target, 'debug/replend');
+const sandbox = path.join(target, 'debug/replen-sandbox-exec');
 function resolvePython() {
-  if (process.env.AUTOMATA_PYTHON_PATH) return process.env.AUTOMATA_PYTHON_PATH;
+  if (process.env.REPLEN_PYTHON_PATH) return process.env.REPLEN_PYTHON_PATH;
   for (const candidate of [
     path.join(root, 'python'),
-    path.join(root, '..', 'automata-base', 'python'),
+    path.join(root, '..', 'replen-base', 'python'),
     path.join(root, '..', 'base', 'python'),
     path.join(root, '..', '..', 'components', 'base', 'python'),
   ]) {
-    if (fs.existsSync(path.join(candidate, 'automata_runtime'))) return candidate;
+    if (fs.existsSync(path.join(candidate, 'replen_runtime'))) return candidate;
   }
-  return path.join(root, '..', 'automata-base', 'python');
+  return path.join(root, '..', 'replen-base', 'python');
 }
 
 async function freePort() {
@@ -53,14 +53,14 @@ function assert(cond, msg) {
 }
 function baseEnv(stateDir, port, ws) {
   const env = { ...process.env };
-  delete env.AUTOMATA_BACKEND;
-  delete env.AUTOMATA_NO_START;
-  env.AUTOMATA_STATE_DIR = stateDir;
-  env.AUTOMATA_PORT = String(port);
-  env.AUTOMATA_WORKSPACE = ws;
-  env.AUTOMATA_DAEMON = daemon;
-  env.AUTOMATA_PYTHON_PATH = resolvePython();
-  env.AUTOMATA_SANDBOX_EXEC = sandbox;
+  delete env.REPLEN_BACKEND;
+  delete env.REPLEN_NO_START;
+  env.REPLEN_STATE_DIR = stateDir;
+  env.REPLEN_PORT = String(port);
+  env.REPLEN_WORKSPACE = ws;
+  env.REPLEN_DAEMON = daemon;
+  env.REPLEN_PYTHON_PATH = resolvePython();
+  env.REPLEN_SANDBOX_EXEC = sandbox;
   env.NO_COLOR = '1';
   return env;
 }
@@ -77,18 +77,18 @@ async function test(name, fn) {
   }
 }
 
-const state1 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-tui-auto-state-'));
-const ws1 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-tui-auto-ws-'));
+const state1 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-tui-auto-state-'));
+const ws1 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-tui-auto-ws-'));
 const port1 = await freePort();
 const env1 = baseEnv(state1, port1, ws1);
-const state2 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-daemon-web-state-'));
-const ws2 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-daemon-web-ws-'));
+const state2 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-daemon-web-state-'));
+const ws2 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-daemon-web-ws-'));
 const port2 = await freePort();
-const state3 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-tui-nostart-state-'));
-const ws3 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-tui-nostart-ws-'));
+const state3 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-tui-nostart-state-'));
+const ws3 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-tui-nostart-ws-'));
 const port3 = await freePort();
-const state4 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-tui-stale-state-'));
-const ws4 = fs.mkdtempSync(path.join(os.tmpdir(), 'automata-tui-stale-ws-'));
+const state4 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-tui-stale-state-'));
+const ws4 = fs.mkdtempSync(path.join(os.tmpdir(), 'replen-tui-stale-ws-'));
 const port4 = await freePort();
 const env4 = baseEnv(state4, port4, ws4);
 let daemon1;
@@ -96,7 +96,7 @@ let daemon2;
 let daemon4;
 
 try {
-  await test('automata-tui with no --backend starts daemon and renders a frame', async () => {
+  await test('replen-tui with no --backend starts daemon and renders a frame', async () => {
     const result = spawnSync(tui, ['--once', '--width', '100', '--height', '30'], {
       cwd: ws1,
       env: env1,
@@ -104,7 +104,7 @@ try {
       timeout: 20000,
     });
     assert(result.status === 0, 'tui exit ' + result.status + ': ' + result.stderr);
-    assert(result.stdout.includes('automata /'), 'rendered title');
+    assert(result.stdout.includes('replen /'), 'rendered title');
     assert(result.stdout.includes('System') && result.stdout.includes('Plugins'), 'rendered tabs');
     const discovery = path.join(state1, 'server.json');
     assert(fs.existsSync(discovery), 'daemon published server.json');
@@ -117,19 +117,19 @@ try {
     );
     const health = await (await fetch(info.url + '/api/health')).json();
     assert(
-      health.ok === true && health.service === 'automata-web',
+      health.ok === true && health.service === 'replen-web',
       'health ok: ' + JSON.stringify(health),
     );
     assert(health.url === info.url, 'health reports its own URL');
     assert(health.daemon && health.daemon.workspace, 'health reports daemon workspace');
     assert(
-      health.daemon.socket.endsWith(path.join('run', 'automata.sock')),
+      health.daemon.socket.endsWith(path.join('run', 'replen.sock')),
       'machine socket path ' + health.daemon.socket,
     );
     const page = await fetch(info.url + '/');
     assert(page.status === 200, 'web UI served by daemon');
     const html = await page.text();
-    assert(html.includes('<title>Automata</title>') && html.includes('/boot.js'), 'web UI served');
+    assert(html.includes('<title>Replen</title>') && html.includes('/boot.js'), 'web UI served');
     const boot = await fetch(info.url + '/boot.js');
     assert(boot.status === 200 && (await boot.text()).includes('/app.js'), 'web bootstrap served');
     const app = await fetch(info.url + '/app.js');
@@ -140,7 +140,7 @@ try {
     daemon1 = info.pid;
   });
 
-  await test('automata url reads the daemon-published URL', async () => {
+  await test('replen url reads the daemon-published URL', async () => {
     const result = spawnSync(cli, ['url'], {
       cwd: ws1,
       env: env1,
@@ -167,11 +167,11 @@ try {
     assert(after.pid === before.pid, 'same daemon pid: ' + before.pid + ' -> ' + after.pid);
   });
 
-  await test('automatad serve hosts the web UI itself and publishes its URL', async () => {
+  await test('replend serve hosts the web UI itself and publishes its URL', async () => {
     const env2 = baseEnv(state2, port2, ws2);
     daemon2 = spawn(
       daemon,
-      ['serve', '--root', ws2, '--socket', path.join(state2, 'run', 'automata.sock')],
+      ['serve', '--root', ws2, '--socket', path.join(state2, 'run', 'replen.sock')],
       {
         cwd: ws2,
         env: env2,
@@ -205,7 +205,7 @@ try {
       'daemon web health: ' + JSON.stringify(health),
     );
     const html = await (await fetch(info.url + '/')).text();
-    assert(html.includes('Automata'), 'daemon web serves frontend');
+    assert(html.includes('Replen'), 'daemon web serves frontend');
     daemon2.kill('SIGTERM');
     daemon2 = null;
   });
@@ -213,7 +213,7 @@ try {
   await test('zero-argument TUI recovers a stale shared socket and serves web from the same daemon', async () => {
     const runDir = path.join(state4, 'run');
     fs.mkdirSync(runDir, { recursive: true });
-    const staleSocket = path.join(runDir, 'automata.sock');
+    const staleSocket = path.join(runDir, 'replen.sock');
     const made = spawnSync(
       'python3',
       [
@@ -231,13 +231,13 @@ try {
       timeout: 20000,
     });
     assert(result.status === 0, 'tui exit ' + result.status + ': ' + result.stderr);
-    assert(result.stdout.includes('automata /'), 'rendered frame after stale cleanup');
+    assert(result.stdout.includes('replen /'), 'rendered frame after stale cleanup');
     const info = JSON.parse(fs.readFileSync(path.join(state4, 'server.json'), 'utf8'));
     assert(info.url === 'http://127.0.0.1:' + port4, 'published URL ' + info.url);
     assert(fs.existsSync(staleSocket), 'a fresh socket replaced the stale file');
     const health = await (await fetch(info.url + '/api/health')).json();
     assert(
-      health.ok === true && health.service === 'automata-web',
+      health.ok === true && health.service === 'replen-web',
       'same daemon serves web: ' + JSON.stringify(health),
     );
     assert(health.daemon.socket === staleSocket, 'daemon uses the shared machine socket');
@@ -263,7 +263,7 @@ try {
     });
     assert(result.status !== 0, 'no-start must fail without a server');
     assert(
-      result.stderr.includes('no automata daemon'),
+      result.stderr.includes('no replen daemon'),
       'refusal names missing daemon: ' + result.stderr,
     );
     assert(!fs.existsSync(path.join(state3, 'server.json')), 'no discovery file created');

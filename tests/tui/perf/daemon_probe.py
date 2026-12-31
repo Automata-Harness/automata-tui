@@ -4,7 +4,7 @@
 
 Builds a workspace whose active session has roughly --blocks transcript
 blocks by running the mock provider (no network or provider spend), starts
-automatad against it, selects the session, then reports /api/tui/state bytes,
+replend against it, selects the session, then reports /api/tui/state bytes,
 latency and the largest fields.
 
 Usage:
@@ -27,16 +27,16 @@ from pathlib import Path
 
 
 def run_turns(
-    automata: str, workspace: Path, home: Path, python_path: str, turns: int
+    replen: str, workspace: Path, home: Path, python_path: str, turns: int
 ) -> str:
     session_id = ""
     env = dict(os.environ)
-    env["AUTOMATA_HOME"] = str(home)
-    env["AUTOMATA_PYTHON_PATH"] = python_path
+    env["REPLEN_HOME"] = str(home)
+    env["REPLEN_PYTHON_PATH"] = python_path
     for index in range(turns):
         done = subprocess.run(
             [
-                automata,
+                replen,
                 "run",
                 f"probe pass {index}",
                 "--provider",
@@ -57,22 +57,20 @@ def run_turns(
             check=False,
         )
         if done.returncode not in (0, 1):
-            raise SystemExit(
-                f"automata run failed at pass {index}: {done.stderr[-400:]}"
-            )
+            raise SystemExit(f"replen run failed at pass {index}: {done.stderr[-400:]}")
         if not session_id:
             try:
                 session_id = json.loads(done.stdout)["session_id"]
             except (ValueError, KeyError):
                 pass
-    sessions = workspace / ".automata" / "sessions"
+    sessions = workspace / ".replen" / "sessions"
     if session_id and (sessions / "probe").is_dir():
         os.replace(sessions / "probe", sessions / session_id)
     return session_id
 
 
 def measure(
-    automatad: str,
+    replend: str,
     workspace: Path,
     state_dir: Path,
     home: Path,
@@ -80,15 +78,15 @@ def measure(
     session_id: str,
 ) -> None:
     env = dict(os.environ)
-    env["AUTOMATA_HOME"] = str(home)
-    env["AUTOMATA_PYTHON_PATH"] = python_path
-    env["AUTOMATA_STATE_DIR"] = str(state_dir)
+    env["REPLEN_HOME"] = str(home)
+    env["REPLEN_PYTHON_PATH"] = python_path
+    env["REPLEN_STATE_DIR"] = str(state_dir)
     port = 38451
     log = state_dir / "daemon.log"
     with log.open("w", encoding="utf-8") as handle:
         proc = subprocess.Popen(
             [
-                automatad,
+                replend,
                 "serve",
                 "--root",
                 str(workspace),
@@ -119,7 +117,7 @@ def measure(
                 data=json.dumps(
                     {"type": "select_session", "session": session_id}
                 ).encode(),
-                headers={"Content-Type": "application/json", "X-Automata-UI": "1"},
+                headers={"Content-Type": "application/json", "X-Replen-UI": "1"},
             )
             urllib.request.urlopen(request, timeout=60).read()
             last = -1
@@ -169,18 +167,14 @@ def measure(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--blocks", type=int, default=1000)
-    parser.add_argument(
-        "--automata", default=os.path.expanduser("~/.local/bin/automata")
-    )
-    parser.add_argument(
-        "--automatad", default=os.path.expanduser("~/.local/bin/automatad")
-    )
+    parser.add_argument("--replen", default=os.path.expanduser("~/.local/bin/replen"))
+    parser.add_argument("--replend", default=os.path.expanduser("~/.local/bin/replend"))
     parser.add_argument(
         "--python-path",
-        default=os.path.expanduser("~/.local/state/automata/runtime/python"),
+        default=os.path.expanduser("~/.local/state/replen/runtime/python"),
     )
     args = parser.parse_args()
-    base = Path(tempfile.mkdtemp(prefix="automata-perf-daemon-", dir="/tmp/opencode"))
+    base = Path(tempfile.mkdtemp(prefix="replen-perf-daemon-", dir="/tmp/opencode"))
     workspace = base / "ws"
     workspace.mkdir()
     home = base / "home"
@@ -189,10 +183,8 @@ def main() -> int:
     (state_dir / "run").mkdir(parents=True)
     try:
         turns = max(1, args.blocks // 3)
-        session_id = run_turns(args.automata, workspace, home, args.python_path, turns)
-        measure(
-            args.automatad, workspace, state_dir, home, args.python_path, session_id
-        )
+        session_id = run_turns(args.replen, workspace, home, args.python_path, turns)
+        measure(args.replend, workspace, state_dir, home, args.python_path, session_id)
     finally:
         shutil.rmtree(base, ignore_errors=True)
     return 0

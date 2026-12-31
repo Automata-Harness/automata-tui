@@ -7,15 +7,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const port = process.argv[2];
 if (!port) throw new Error('usage: node interactions.mjs PORT');
 const base = `http://127.0.0.1:${port}`;
-const target = process.env.AUTOMATA_TARGET_DIR || path.join(root, 'target');
-const tui = path.join(target, 'debug/automata-tui');
+const target = process.env.REPLEN_TARGET_DIR || path.join(root, 'target');
+const tui = path.join(target, 'debug/replen-tui');
 const artifacts = path.join(root, 'tests/tui/artifacts');
 fs.mkdirSync(artifacts, { recursive: true });
 
 async function post(body) {
   const res = await fetch(base + '/api/action', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Automata-UI': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Replen-UI': '1' },
     body: JSON.stringify(body),
   });
   return await res.json();
@@ -68,7 +68,7 @@ function assert(condition, message) {
 await post({ type: 'reset', scenario: 'showcase' });
 let text = frame('tui-interaction-showcase.txt');
 assert(
-  text.includes('automata /') &&
+  text.includes('replen /') &&
     text.includes('System') &&
     text.includes('Plugins') &&
     text.includes('MCP') &&
@@ -77,7 +77,7 @@ assert(
 );
 const plugins = frame('tui-interaction-plugins.txt', 120, 36, false, 'pulse', '', 'plugins');
 assert(
-  plugins.includes('automata-tui-panel') || plugins.includes('automata-ui'),
+  plugins.includes('replen-tui-panel') || plugins.includes('replen-ui'),
   'plugin tab renders plugin activity: ' + plugins.slice(-400),
 );
 const pulseColour = frame('tui-color-pulse.ansi', 120, 36, true);
@@ -85,7 +85,7 @@ const draculaColour = frame('tui-color-dracula.ansi', 120, 36, true, 'pulse', 'd
 assert(pulseColour !== draculaColour, 'tinty theme changes ANSI output');
 const draculaPlain = frame('tui-theme-dracula.txt', 120, 36, false, 'pulse', 'dracula');
 assert(
-  draculaPlain.includes('automata /') && !draculaPlain.includes('Subagents ('),
+  draculaPlain.includes('replen /') && !draculaPlain.includes('Subagents ('),
   'Pulse layout stays without sidebar across themes',
 );
 const tokyo = frame('tui-color-tokyo.ansi', 120, 36, true, 'pulse', 'tokyo-night');
@@ -106,7 +106,7 @@ assert(
   'new session must append an active tab on the right',
 );
 text = frame('tui-interaction-new-session.txt');
-assert(text.includes('● Idle') && text.includes('automata'), 'new session frame');
+assert(text.includes('● Idle') && text.includes('replen'), 'new session frame');
 
 await post({ type: 'reset', scenario: 'empty' });
 await post({ type: 'submit', text: 'Compute a cell now' });
@@ -136,7 +136,7 @@ await wait(
   (s) => s.status === 'complete' && s.transcript.filter((b) => b.type === 'cell').length >= 6,
 );
 text = frame('tui-interaction-rerun.txt');
-assert(text.includes('automata /'), 'rerun cell frame');
+assert(text.includes('replen /'), 'rerun cell frame');
 
 text = frame('tui-interaction-too-small.txt', 40, 10);
 assert(text.includes('terminal too small') && text.includes('60x16'), 'too small floor');

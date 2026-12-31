@@ -2,9 +2,9 @@
 
 The owner is the sole member of <code>owners</code> until additional maintainers
 are explicitly added. Current owner: <code>@flouffy0</code> (organization owner;
-release authority team <code>@Automata-Harness/owners</code>). Maintainer team
-<code>@Automata-Harness/maintainers</code> and triage team
-<code>@Automata-Harness/triage</code> exist in the organization membership
+release authority team <code>@replen-harness/owners</code>). Maintainer team
+<code>@replen-harness/maintainers</code> and triage team
+<code>@replen-harness/triage</code> exist in the organization membership
 policy; additions/removals require owner approval and a governance record.
 
 ## Rotation

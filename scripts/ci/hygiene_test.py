@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Table test for the tracked-runtime-state predicate in hygiene.py.
 
-A tracked `.automata` runtime path is state the repository must never carry,
+A tracked `.replen` runtime path is state the repository must never carry,
 and a tracked config or vault note is legitimate. Both directions are asserted
 so the predicate can neither miss a state path nor refuse a config file.
 
@@ -23,28 +23,28 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hygiene as gate
 
 REJECTED = (
-    ".automata/state/todo.json",
-    ".automata/sessions/sess_01/todo.json",
-    ".automata/index/graph.json",
-    ".automata/http/artifact",
-    ".automata/checkpoints/ckpt",
-    ".automata/worktrees/item/.git",
-    ".automata/cache/entry",
-    ".automata/knowledge/index.sqlite",
-    ".automata/vault/.automata-vault.lock",
-    ".automata/.config.lock",
-    ".automata/credentials.toml",
-    ".automata/trust.toml",
+    ".replen/state/todo.json",
+    ".replen/sessions/sess_01/todo.json",
+    ".replen/index/graph.json",
+    ".replen/http/artifact",
+    ".replen/checkpoints/ckpt",
+    ".replen/worktrees/item/.git",
+    ".replen/cache/entry",
+    ".replen/knowledge/index.sqlite",
+    ".replen/vault/.replen-vault.lock",
+    ".replen/.config.lock",
+    ".replen/credentials.toml",
+    ".replen/trust.toml",
 )
 ACCEPTED = (
-    ".automata/config.toml",
-    ".automata/permissions.toml",
-    ".automata/projects.toml",
-    ".automata/projects/automata-tui.toml",
-    ".automata/.gitignore",
-    ".automata/todo/INDEX.md",
-    ".automata/todo/M1-runtime-state-hygiene.md",
-    ".automata/vault/internal/harness-observations.md",
+    ".replen/config.toml",
+    ".replen/permissions.toml",
+    ".replen/projects.toml",
+    ".replen/projects/replen-tui.toml",
+    ".replen/.gitignore",
+    ".replen/todo/INDEX.md",
+    ".replen/todo/M1-runtime-state-hygiene.md",
+    ".replen/vault/internal/harness-observations.md",
     "scripts/ci/hygiene.py",
     ".gitignore",
 )

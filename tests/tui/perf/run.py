@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Deterministic long-session perf probe for automata-tui.
+"""Deterministic long-session perf probe for replen-tui.
 
 Starts a mock loopback backend serving a windowed transcript, drives the
 interactive TUI under a pty while appending blocks, and reports the render
@@ -141,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(
                 {
                     "ok": True,
-                    "service": "automata-web",
+                    "service": "replen-web",
                     "actions": ["close_session_tab"],
                     "epoch": 1,
                     "revision": state.revision,
@@ -241,14 +241,14 @@ def run(
     server.state = state
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile = os.path.join(tempfile.mkdtemp(prefix="automata-tui-perf-"), "profile.log")
+    profile = os.path.join(tempfile.mkdtemp(prefix="replen-tui-perf-"), "profile.log")
     env = dict(os.environ)
     env.update(
         {
-            "AUTOMATA_BACKEND": f"http://127.0.0.1:{port}",
-            "AUTOMATA_TUI_PROFILE_LOG": profile,
-            "AUTOMATA_TUI_PROFILE_ALL": "1",
-            "AUTOMATA_TUI_STALL_MS": "1",
+            "REPLEN_BACKEND": f"http://127.0.0.1:{port}",
+            "REPLEN_TUI_PROFILE_LOG": profile,
+            "REPLEN_TUI_PROFILE_ALL": "1",
+            "REPLEN_TUI_STALL_MS": "1",
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
         }
@@ -341,9 +341,7 @@ def run(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--bin", default=os.path.expanduser("~/.local/bin/automata-tui")
-    )
+    parser.add_argument("--bin", default=os.path.expanduser("~/.local/bin/replen-tui"))
     parser.add_argument("--initial", type=int, default=60)
     parser.add_argument("--append", type=int, default=150)
     parser.add_argument(

@@ -1,9 +1,9 @@
 # Pinned sibling repositories for component CI and fresh-clone bootstrap.
 [repo]
-"automata-base" = { repository = "Automata-Harness/automata-base", commit = "c36b55f9781cde04a3c1897a57e9f50d1c6b1171" }
-"automata-daemon" = { repository = "Automata-Harness/automata-daemon", commit = "470b08dbe5d91c173bfecb7dd4d1fb567412cacb" }
-"automata-plugin-sdk" = { repository = "Automata-Harness/automata-plugin-sdk", commit = "cf52cc9771505a642276ab1c1521c99e472fd028" }
-"automata-plugin-goal" = { repository = "Automata-Harness/automata-plugin-goal", commit = "ded3c0cb09c57ff25b0c700f60443adb1c707e31" }
-"automata-plugin-todo" = { repository = "Automata-Harness/automata-plugin-todo", commit = "6b07d2d8f94d5375ed556e628e6a988712e7f6c1" }
-"automata-plugin-ui-panels" = { repository = "Automata-Harness/automata-plugin-ui-panels", commit = "db1102d76eb9f316c1f20d6122ee96241b9197ce" }
-"automata-repl-tool-todo" = { repository = "Automata-Harness/automata-repl-tool-todo", commit = "b632b9450014d0c01f2372df4dba0de0e3efda85" }
+"replen-base" = { repository = "replen-harness/replen-base", commit = "82dbef0bde16a53d0f91a6a7f5fa8b98605fb4be" }
+"replen-daemon" = { repository = "replen-harness/replen-daemon", commit = "5ef2bb1c99357157f0f9e80b271532051e39128c" }
+"replen-plugin-sdk" = { repository = "replen-harness/replen-plugin-sdk", commit = "4f3051ca92aaf9d49f6c4820124a5b2967cd2b35" }
+"replen-plugin-goal" = { repository = "replen-harness/replen-plugin-goal", commit = "1999ef1c1a3fc6e17f6a9f871b033d190d2ba0ec" }
+"replen-plugin-todo" = { repository = "replen-harness/replen-plugin-todo", commit = "a85963732d38799145451dabe288ab1fab662a87" }
+"replen-plugin-ui-panels" = { repository = "replen-harness/replen-plugin-ui-panels", commit = "b48697de56fe51c9173c74ab2a690898e1e41bdc" }
+"replen-tool-todo" = { repository = "replen-harness/replen-tool-todo", commit = "b827521180ebc5f0fe172a28969b7a842fb0e72b" }

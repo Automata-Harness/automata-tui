@@ -37,12 +37,12 @@ PREFIX = "Run the background fixture job"
 FIRST_TURN = """job = ai.proc.run(argv=["/usr/bin/python3", "-c", "import time; time.sleep(0.6); open('bg.out','w').write('done')"], background=True)
 job.id"""
 
-OTHER_WORK = '''automata.fs.write(path="main.out", content="ready")
+OTHER_WORK = '''replen.fs.write(path="main.out", content="ready")
 "ready"'''
 
 WAIT_TURN = """result = job.wait()
 exit_code = result.get("exit_code")
-automata.fs.write(path="job.status", content=str(exit_code))
+replen.fs.write(path="job.status", content=str(exit_code))
 {"exit": exit_code, "stdout": result.get("stdout", "")}"""
 
 
