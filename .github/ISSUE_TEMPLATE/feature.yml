@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a change for this private repository
+description: Propose a change for this repository
 labels: ['enhancement', 'status/needs-triage']
 body:
   - type: textarea
@@ -24,7 +24,7 @@ body:
   - type: checkboxes
     id: safety
     attributes:
-      label: Private data check
+      label: Sensitive data check
       options:
         - label: I removed credentials, tokens, session data and personal data.
           required: true
