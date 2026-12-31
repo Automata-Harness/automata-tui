@@ -10,4 +10,4 @@ schema_version = 1
 # deny = []
 
 [permissions]
-allow = ["vault.write:internal/harness-observations.md", "fs.edit:*", "fs.edit:scripts/ci/**", "proc.exec:/home/fluffy/.local/share/uv/tools/ruff/bin/ruff **", "fs.write:scripts/ci/**", "fs.edit:scripts/gates/**", "proc.exec:/usr/bin/shfmt **", "fs.edit:.automata/todo/**", "fs.write:.automata/todo/**", "proc.exec:/usr/bin/chmod **"]
+allow = ["vault.write:internal/harness-observations.md", "fs.edit:*", "fs.edit:scripts/ci/**", "proc.exec:/usr/bin/ruff **", "fs.write:scripts/ci/**", "fs.edit:scripts/gates/**", "proc.exec:/usr/bin/shfmt **", "fs.edit:.automata/todo/**", "fs.write:.automata/todo/**", "proc.exec:/usr/bin/chmod **"]
