@@ -3082,7 +3082,12 @@ def _():
                 initial_ids = [item["id"] for item in initial["open_sessions"]]
                 client.keys(sid, keys=["ctrl+n"])
                 first_new = wait_state(
-                    lambda d: len(d.get("sessions", [])) == 2, "Ctrl-N new session"
+                    lambda d: (
+                        len(d.get("open_sessions", [])) == 2
+                        and d.get("session", {}).get("id")
+                        == d["open_sessions"][-1].get("id")
+                    ),
+                    "Ctrl-N new session",
                 )
                 first_ids = [item["id"] for item in first_new["open_sessions"]]
                 assert_true(
@@ -3090,13 +3095,28 @@ def _():
                     and first_ids[-1] == first_new["session"]["id"],
                     f"first new tab must append right: {first_ids}",
                 )
+                # Wait for the TUI itself to render the new tab before renaming;
+                # polling the daemon directly can race the TUI's own snapshot.
+                screen_deadline = time.time() + 8.0
+                while time.time() < screen_deadline:
+                    if client.screen(sid)["text"].count("New session") >= 2:
+                        break
+                    time.sleep(0.06)
+                else:
+                    raise AssertionError(
+                        f"TUI did not render the new tab: {client.screen(sid)['text'][:400]}"
+                    )
                 assert_clean()
                 rename_active("Alpha")
                 client.wait(sid, text="Alpha")
 
                 client.keys(sid, keys=["ctrl+n"])
                 second_new = wait_state(
-                    lambda d: len(d.get("sessions", [])) == 3,
+                    lambda d: (
+                        len(d.get("open_sessions", [])) == 3
+                        and d.get("session", {}).get("id")
+                        == d["open_sessions"][-1].get("id")
+                    ),
                     "second Ctrl-N new session",
                 )
                 second_ids = [item["id"] for item in second_new["open_sessions"]]
