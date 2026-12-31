@@ -42,9 +42,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## What is inside
 
-| Crate | Binary | Purpose | Distribution |
-| --- | --- | --- | --- |
-| `automata-tui` | `automata-tui` | Cell-grid Rust terminal client for Automata | crates.io release set |
+| Crate              | Binary             | Purpose                                           | Distribution          |
+| ------------------ | ------------------ | ------------------------------------------------- | --------------------- |
+| `automata-tui`     | `automata-tui`     | Cell-grid Rust terminal client for Automata       | crates.io release set |
 | `automata-tui-mcp` | `automata-tui-mcp` | Headless MCP server and path explorer for the TUI | crates.io release set |
 
 ## Usage
