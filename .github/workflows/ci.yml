@@ -71,15 +71,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
-        id: app
-        with:
-          app-id: ${{ secrets.AUTOMATA_APP_ID }}
-          private-key: ${{ secrets.AUTOMATA_APP_PRIVATE_KEY }}
-          owner: Automata-Harness
       - name: Checkout pinned sibling dependencies
-        env:
-          AUTOMATA_SUBMODULE_TOKEN: ${{ steps.app.outputs.token }}
         run: bash scripts/ci/checkout-deps.sh
       - name: Free hosted runner disk space
         run: |
@@ -137,9 +129,25 @@ jobs:
       - name: Run repository gates (same script as local)
         run: bash scripts/ci/gates.sh
 
+  linear-history:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the PR branch has no merge commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/check_linear_history.py
+
   ci-required:
     if: always()
-    needs: [metadata, hygiene, config, gates]
+    needs: [metadata, hygiene, config, gates, linear-history]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -155,7 +163,7 @@ jobs:
           bad = []
           for name, job in needs.items():
               result = job.get("result")
-              if name == "metadata" and event != "pull_request":
+              if name in ("metadata", "linear-history") and event != "pull_request":
                   if result not in ("skipped", "success"):
                       bad.append(f"{name}={result}")
                   continue
