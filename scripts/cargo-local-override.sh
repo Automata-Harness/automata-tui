@@ -6,8 +6,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="$ROOT/.cargo/config.toml"
 LOCK_BACKUP="$ROOT/.cargo/Cargo.lock.clean"
-BASE_URL="https://github.com/Automata-Harness/replen-base.git"
-DAEMON_URL="https://github.com/Automata-Harness/replen-daemon.git"
+BASE_URL="https://github.com/replen-harness/replen-base.git"
+DAEMON_URL="https://github.com/replen-harness/replen-daemon.git"
 
 usage() {
     echo "usage: $0 <enable|disable|status> [base-dir] [daemon-dir]" >&2

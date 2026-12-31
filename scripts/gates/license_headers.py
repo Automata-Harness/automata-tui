@@ -124,7 +124,7 @@ def check_go_dependencies(root: pathlib.Path) -> list[str]:
     return [
         f"go.mod dependency needs a license review: {line.strip()}"
         for line in gomod.read_text(encoding="utf-8").splitlines()
-        if GO_MOD_RE.match(line) and "github.com/Automata-Harness/" not in line
+        if GO_MOD_RE.match(line) and "github.com/replen-harness/" not in line
     ]
 
 

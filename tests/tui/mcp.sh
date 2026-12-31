@@ -108,9 +108,9 @@ module agent-fixture-example-command
 
 go 1.22
 
-require github.com/Automata-Harness/replen-plugin-sdk v0.0.0
+require github.com/replen-harness/replen-plugin-sdk v0.0.0
 
-replace github.com/Automata-Harness/replen-plugin-sdk => $SDK
+replace github.com/replen-harness/replen-plugin-sdk => $SDK
 GO_MOD
 (cd "$AGENT_PLUGIN" && go build -o example-command .)
 python3 tests/tui/mcp.py

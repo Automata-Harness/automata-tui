@@ -102,7 +102,7 @@ def fixture(root: pathlib.Path, workflow: str = CLEAN) -> None:
     (root / ".github/workflows/ci.yml").write_text(workflow, encoding="utf-8")
     (root / ".github/labels.yml").write_text(LABELS, encoding="utf-8")
     (root / ".github/CODEOWNERS").write_text(
-        "* @Automata-Harness/owners\n", encoding="utf-8"
+        "* @replen-harness/owners\n", encoding="utf-8"
     )
     (root / "scripts/gates/groups.toml").write_text(GROUPS, encoding="utf-8")
     (root / "scripts/ci/check_commits.py").write_text("", encoding="utf-8")
