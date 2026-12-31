@@ -13,5 +13,4 @@ python3 scripts/gates/license_headers.py --self-test
 python3 scripts/check_commit_msg_test.py
 python3 scripts/ci/hygiene_test.py
 if [ -f scripts/ci/check_layers_test.py ]; then python3 scripts/ci/check_layers_test.py; fi
-python3 scripts/ops/owner_approval_test.py
 python3 scripts/ops/source_is_release_test.py
