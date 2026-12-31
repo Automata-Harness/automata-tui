@@ -3082,7 +3082,12 @@ def _():
                 initial_ids = [item["id"] for item in initial["open_sessions"]]
                 client.keys(sid, keys=["ctrl+n"])
                 first_new = wait_state(
-                    lambda d: len(d.get("sessions", [])) == 2, "Ctrl-N new session"
+                    lambda d: (
+                        len(d.get("open_sessions", [])) == 2
+                        and d.get("session", {}).get("id")
+                        == d["open_sessions"][-1].get("id")
+                    ),
+                    "Ctrl-N new session",
                 )
                 first_ids = [item["id"] for item in first_new["open_sessions"]]
                 assert_true(
@@ -3096,7 +3101,11 @@ def _():
 
                 client.keys(sid, keys=["ctrl+n"])
                 second_new = wait_state(
-                    lambda d: len(d.get("sessions", [])) == 3,
+                    lambda d: (
+                        len(d.get("open_sessions", [])) == 3
+                        and d.get("session", {}).get("id")
+                        == d["open_sessions"][-1].get("id")
+                    ),
                     "second Ctrl-N new session",
                 )
                 second_ids = [item["id"] for item in second_new["open_sessions"]]
