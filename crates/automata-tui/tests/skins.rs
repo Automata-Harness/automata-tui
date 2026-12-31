@@ -5,10 +5,11 @@ use automata_tui::custom::UiCatalogs;
 use automata_tui::style::bundled_skins;
 use automata_tui::{ThemeEditorState, ViewState, render_snapshot_view};
 use automata_ui::ColourProfile;
-use automata_web::test_state;
+
+mod common;
 
 fn showcase() -> serde_json::Value {
-    test_state(0).snapshot()
+    common::showcase_snapshot()
 }
 
 fn palette_of(theme: &automata_ui::Theme) -> BTreeSet<(u8, u8, u8)> {

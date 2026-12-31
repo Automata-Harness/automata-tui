@@ -2,10 +2,10 @@ use automata_tui::{
     CellBuffer, render_snapshot, render_snapshot_coloured, render_snapshot_themed,
     render_snapshot_with_modal,
 };
-use automata_web::test_state;
+mod common;
 
 fn showcase() -> serde_json::Value {
-    let mut snapshot = test_state(0).snapshot();
+    let mut snapshot = common::showcase_snapshot();
     // Pin plugin contributions so golden frames do not depend on whether the
     // sibling Go plugin binary was built in the local checkout.
     if let Some(object) = snapshot.as_object_mut() {

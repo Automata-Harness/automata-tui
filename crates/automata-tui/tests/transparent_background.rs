@@ -4,13 +4,14 @@ use automata_tui::preferences::Preferences;
 use automata_tui::style::StyleSpec;
 use automata_tui::{ViewState, filtered_palette_for_view, palette_items, render_snapshot_view};
 use automata_ui::ColourProfile;
-use automata_web::test_state;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod common;
+
 fn showcase() -> serde_json::Value {
-    test_state(0).snapshot()
+    common::showcase_snapshot()
 }
 
 fn temp_dir(label: &str) -> PathBuf {
