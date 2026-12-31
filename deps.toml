@@ -6,3 +6,4 @@
 "automata-plugin-goal" = { repository = "Automata-Harness/automata-plugin-goal", commit = "ded3c0cb09c57ff25b0c700f60443adb1c707e31" }
 "automata-plugin-todo" = { repository = "Automata-Harness/automata-plugin-todo", commit = "6b07d2d8f94d5375ed556e628e6a988712e7f6c1" }
 "automata-plugin-ui-panels" = { repository = "Automata-Harness/automata-plugin-ui-panels", commit = "db1102d76eb9f316c1f20d6122ee96241b9197ce" }
+"automata-repl-tool-todo" = { repository = "Automata-Harness/automata-repl-tool-todo", commit = "b632b9450014d0c01f2372df4dba0de0e3efda85" }
