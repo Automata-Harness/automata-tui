@@ -148,9 +148,7 @@ fn read_paste_offer() -> Result<ClipboardPaste, String> {
     if !paths.is_empty() {
         return Ok(ClipboardPaste::Files(paths));
     }
-    Ok(paste()?
-        .map(ClipboardPaste::Text)
-        .unwrap_or(ClipboardPaste::Empty))
+    Ok(paste()?.map_or(ClipboardPaste::Empty, ClipboardPaste::Text))
 }
 
 /// A clipboard media payload snapshotted as bytes before the offer changes.
@@ -297,17 +295,18 @@ pub fn read_uri_list() -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let mut text = None;
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() && command_exists("wl-paste") {
-        if let Ok(output) = Command::new("wl-paste").args(["--list-types"]).output() {
-            let offered = String::from_utf8_lossy(&output.stdout);
-            if offered.lines().any(|line| line.trim() == "text/uri-list") {
-                let output = Command::new("wl-paste")
-                    .args(["--type", "text/uri-list", "--no-newline"])
-                    .output()
-                    .map_err(|error| format!("wl-paste: {error}"))?;
-                if output.status.success() {
-                    text = Some(String::from_utf8_lossy(&output.stdout).into_owned());
-                }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && command_exists("wl-paste")
+        && let Ok(output) = Command::new("wl-paste").args(["--list-types"]).output()
+    {
+        let offered = String::from_utf8_lossy(&output.stdout);
+        if offered.lines().any(|line| line.trim() == "text/uri-list") {
+            let output = Command::new("wl-paste")
+                .args(["--type", "text/uri-list", "--no-newline"])
+                .output()
+                .map_err(|error| format!("wl-paste: {error}"))?;
+            if output.status.success() {
+                text = Some(String::from_utf8_lossy(&output.stdout).into_owned());
             }
         }
     }
@@ -449,7 +448,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         .bytes()
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return Err(String::from("base64 length is not a multiple of four"));
     }
     let mut out = Vec::with_capacity(clean.len() / 4 * 3);

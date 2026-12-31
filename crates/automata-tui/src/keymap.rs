@@ -35,7 +35,7 @@ impl From<String> for KeyBinding {
                 }
             }
             if valid {
-                key = parts[parts.len() - 1].to_owned();
+                parts[parts.len() - 1].clone_into(&mut key);
             }
         }
         Self {

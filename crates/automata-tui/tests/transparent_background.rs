@@ -36,7 +36,7 @@ fn view_for(style_name: &str, theme_name: &str, transparent: bool) -> ViewState 
     let mut view = ViewState::default();
     view.style_spec = catalogs.resolve_style(style_name);
     view.theme_override = catalogs.themes.get(theme_name).ok().cloned();
-    view.transparent_background = transparent;
+    view.display.transparent_background = transparent;
     view
 }
 
@@ -69,7 +69,7 @@ fn transparent_background_follows_per_widget_rules_for_every_theme() {
         let mut view = ViewState::default();
         view.style_spec = style;
         view.theme_override = Some(theme.clone());
-        view.transparent_background = true;
+        view.display.transparent_background = true;
         let buffer = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", &theme.name, &view);
         assert!(
             buffer
@@ -183,7 +183,7 @@ fn transparent_background_keeps_modals_opaque_and_drops_canvas_sgr() {
     let mut view = ViewState::with_modal(Some("help"));
     view.style_spec = StyleSpec::builtin("ayu-slate").expect("ayu-slate");
     view.theme_override = Some(theme.clone());
-    view.transparent_background = true;
+    view.display.transparent_background = true;
     let buffer = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", "ayu-slate", &view);
     assert!(
         !buffer
@@ -228,7 +228,7 @@ fn palette_toggle_label_reflects_transparency_state() {
             .any(|item| item.id == "toggle_transparent_background" && item.label.contains("(on)")),
         "default palette must report transparency off"
     );
-    view.transparent_background = true;
+    view.display.transparent_background = true;
     let on = filtered_palette_for_view(&snapshot, "transparent", &view);
     let item = on
         .iter()

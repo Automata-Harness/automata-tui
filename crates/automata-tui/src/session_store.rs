@@ -149,13 +149,12 @@ pub fn instance_key(explicit: Option<&str>) -> String {
     {
         return sanitize(&value);
     }
-    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        if let Ok(link) = std::fs::read_link("/proc/self/fd/0")
-            && let Some(name) = link.file_name().and_then(|name| name.to_str())
-            && !name.is_empty()
-        {
-            return sanitize(&format!("tty-{name}"));
-        }
+    if std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && let Ok(link) = std::fs::read_link("/proc/self/fd/0")
+        && let Some(name) = link.file_name().and_then(|name| name.to_str())
+        && !name.is_empty()
+    {
+        return sanitize(&format!("tty-{name}"));
     }
     for (name, prefix) in [
         ("TMUX_PANE", "tmux"),
@@ -197,8 +196,9 @@ fn sanitize(value: &str) -> String {
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 #[cfg(test)]

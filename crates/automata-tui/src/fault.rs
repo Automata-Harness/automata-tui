@@ -12,6 +12,5 @@ pub fn active(name: &str) -> bool {
         return false;
     }
     std::env::var("AUTOMATA_TUI_FAULT")
-        .ok()
-        .is_some_and(|value| value.split(',').any(|item| item.trim() == name))
+        .is_ok_and(|value| value.split(',').any(|item| item.trim() == name))
 }

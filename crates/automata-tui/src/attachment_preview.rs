@@ -99,6 +99,11 @@ pub fn preview_lines(meta: &serde_json::Value, bytes: &[u8]) -> Vec<String> {
     lines
 }
 
+fn rgb_luminance(r: u8, g: u8, b: u8) -> u8 {
+    let weighted = u16::from(r) * 30 + u16::from(g) * 59 + u16::from(b) * 11;
+    u8::try_from(weighted / 100).unwrap_or(u8::MAX)
+}
+
 /// Decode a PNG into a bounded grayscale block-character thumbnail.
 ///
 /// # Errors
@@ -133,17 +138,11 @@ pub fn png_thumbnail(bytes: &[u8]) -> Result<(u32, u32, Vec<String>), String> {
         match frame.color_type {
             png::ColorType::Rgb => {
                 let offset = index * 3;
-                ((u16::from(pixels[offset]) * 30
-                    + u16::from(pixels[offset + 1]) * 59
-                    + u16::from(pixels[offset + 2]) * 11)
-                    / 100) as u8
+                rgb_luminance(pixels[offset], pixels[offset + 1], pixels[offset + 2])
             }
             png::ColorType::Rgba => {
                 let offset = index * 4;
-                ((u16::from(pixels[offset]) * 30
-                    + u16::from(pixels[offset + 1]) * 59
-                    + u16::from(pixels[offset + 2]) * 11)
-                    / 100) as u8
+                rgb_luminance(pixels[offset], pixels[offset + 1], pixels[offset + 2])
             }
             png::ColorType::Grayscale => pixels[index],
             png::ColorType::GrayscaleAlpha => pixels[index * 2],
@@ -223,10 +222,7 @@ fn raster_thumbnail(
     let pixels = rgba.as_raw();
     let luminance = |index: usize| -> u8 {
         let offset = index * 4;
-        ((u16::from(pixels[offset]) * 30
-            + u16::from(pixels[offset + 1]) * 59
-            + u16::from(pixels[offset + 2]) * 11)
-            / 100) as u8
+        rgb_luminance(pixels[offset], pixels[offset + 1], pixels[offset + 2])
     };
     let rows = preview_rows(width, height, luminance);
     Ok((width, height, rows))
@@ -300,12 +296,14 @@ fn preview_rows(width: u32, height: u32, luminance: impl Fn(usize) -> u8) -> Vec
             let mut samples = 0u64;
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let index = (y * u64::from(width) + x) as usize;
+                    let Some(index) = usize::try_from(y * u64::from(width) + x).ok() else {
+                        continue;
+                    };
                     total += u64::from(luminance(index));
                     samples += 1;
                 }
             }
-            let average = if samples == 0 { 0 } else { total / samples };
+            let average = total.checked_div(samples).unwrap_or(0);
             let level = ((average * 4 + 127) / 255).min(4) as usize;
             line.push(ramp(level));
         }

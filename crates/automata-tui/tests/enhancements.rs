@@ -228,11 +228,11 @@ fn sessions_modal_has_filter_mode_wrapped_title_and_delete_warning() {
     snapshot["sessions"][0]["title"] = json!(long);
     let mut view = view(Tab::Conversation);
     view.modal = Some(String::from("sessions"));
-    view.sessions_filter_mode = true;
+    view.flow.sessions_filter_mode = true;
     view.sessions_query = String::from("session");
     let filtered = render(&snapshot, &view);
     assert!(filtered.contains("Filter: session"), "{filtered}");
-    view.sessions_filter_mode = false;
+    view.flow.sessions_filter_mode = false;
     view.sessions_selected_id = Some(String::from("s1"));
     view.sessions_delete_armed = Some(String::from("s1"));
     view.sessions_delete_armed_at = Some(std::time::Instant::now());

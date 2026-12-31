@@ -3,19 +3,14 @@
 use serde_json::Value;
 
 /// One core view in the TUI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Tab {
+    #[default]
     Conversation,
     Repl,
     System,
     Symbols,
     Subagents,
-}
-
-impl Default for Tab {
-    fn default() -> Self {
-        Self::Conversation
-    }
 }
 
 /// A resolved tab target: either a core view or a plugin-contributed tab id.
@@ -134,7 +129,7 @@ fn terminal_count(snapshot: &Value) -> usize {
         .get("repl")
         .and_then(|repl| repl.get("count"))
         .and_then(Value::as_u64)
-        .map(|value| value as usize)
+        .and_then(|value| usize::try_from(value).ok())
         .or_else(|| {
             snapshot
                 .get("transcript")
@@ -167,7 +162,7 @@ pub enum PluginTabKind {
     ReplTools,
     /// Addons from integrations.
     Addons,
-    /// A plugin sidebar panel or explicit plugin_control.tabs entry.
+    /// A plugin sidebar panel or explicit `plugin_control.tabs` entry.
     Panel(Value),
 }
 
@@ -282,6 +277,13 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
     });
 
     let mut seen: Vec<String> = tabs.iter().map(|tab| tab.id.clone()).collect();
+    push_sidebar_panel_tabs(&mut tabs, &mut seen, snapshot);
+    push_integration_tabs(&mut tabs, &mut seen, snapshot);
+    push_custom_plugin_tabs(&mut tabs, &mut seen, snapshot);
+    tabs
+}
+
+fn push_sidebar_panel_tabs(tabs: &mut Vec<PluginTab>, seen: &mut Vec<String>, snapshot: &Value) {
     if let Some(panels) = snapshot
         .get("plugin_control")
         .and_then(|control| control.get("sidebar"))
@@ -308,12 +310,12 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             if items == 0 && !always {
                 continue;
             }
-            let id = plugin_tab_id(&raw_id);
+            let id = plugin_tab_id(raw_id);
             if seen.iter().any(|existing| existing == &id) {
                 continue;
             }
             seen.push(id.clone());
-            let label = normalize_panel_label(&raw_id, text(panel, "title"));
+            let label = normalize_panel_label(raw_id, text(panel, "title"));
             tabs.push(PluginTab {
                 id,
                 label,
@@ -322,7 +324,9 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             });
         }
     }
+}
 
+fn push_integration_tabs(tabs: &mut Vec<PluginTab>, seen: &mut Vec<String>, snapshot: &Value) {
     for (section, id, label, kind) in [
         (
             "repl_tools",
@@ -344,7 +348,9 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             kind,
         });
     }
+}
 
+fn push_custom_plugin_tabs(tabs: &mut Vec<PluginTab>, seen: &mut Vec<String>, snapshot: &Value) {
     if let Some(custom) = snapshot
         .get("plugin_control")
         .and_then(|control| control.get("tabs"))
@@ -377,7 +383,7 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             if items == 0 && body.trim().is_empty() && !always {
                 continue;
             }
-            let id = plugin_tab_id(&raw_id);
+            let id = plugin_tab_id(raw_id);
             if seen.iter().any(|existing| existing == &id) {
                 continue;
             }
@@ -390,7 +396,7 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
                     value
                 }
             };
-            let label = normalize_panel_label(&raw_id, title);
+            let label = normalize_panel_label(raw_id, title);
             tabs.push(PluginTab {
                 id,
                 label,
@@ -399,7 +405,6 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             });
         }
     }
-    tabs
 }
 
 /// One rendered tab in the dynamic strip: five core views plus plugin tabs.

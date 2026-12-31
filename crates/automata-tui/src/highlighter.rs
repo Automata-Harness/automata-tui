@@ -177,6 +177,143 @@ pub fn highlight_python(source: &str) -> Vec<HighlightedLine> {
     highlight(source, Language::Python)
 }
 
+fn fallback_is_operator(ch: char) -> bool {
+    "+-*/%=<>!&|^~?".contains(ch)
+}
+
+fn fallback_is_punctuation(ch: char) -> bool {
+    "()[]{}.,;:@".contains(ch)
+}
+
+fn fallback_byte_at(chars: &[(usize, char)], source_len: usize, index: usize) -> usize {
+    chars.get(index).map_or(source_len, |(byte, _)| *byte)
+}
+
+fn fallback_push(
+    spans: &mut Vec<(String, Option<SyntaxRole>)>,
+    source: &str,
+    chars: &[(usize, char)],
+    start: usize,
+    end_index: usize,
+    role: Option<SyntaxRole>,
+) {
+    let end = fallback_byte_at(chars, source.len(), end_index);
+    push_merged(spans, &source[start..end], role);
+}
+
+fn fallback_line_comment_end(chars: &[(usize, char)], index: usize) -> usize {
+    let mut end_index = index;
+    while end_index < chars.len() && chars[end_index].1 != '\n' {
+        end_index += 1;
+    }
+    end_index
+}
+
+fn fallback_block_comment_end(chars: &[(usize, char)], index: usize) -> usize {
+    let mut end_index = index + 2;
+    while end_index + 1 < chars.len()
+        && !(chars[end_index].1 == '*' && chars[end_index + 1].1 == '/')
+    {
+        end_index += 1;
+    }
+    if end_index + 1 < chars.len() {
+        end_index + 2
+    } else {
+        chars.len()
+    }
+}
+
+fn fallback_string_end(chars: &[(usize, char)], index: usize, quote: char) -> usize {
+    let mut end_index = index + 1;
+    let mut escaped = false;
+    while end_index < chars.len() {
+        let current = chars[end_index].1;
+        if escaped {
+            escaped = false;
+        } else if current == '\\' {
+            escaped = true;
+        } else if current == quote {
+            end_index += 1;
+            break;
+        }
+        end_index += 1;
+    }
+    end_index
+}
+
+fn fallback_number_end(chars: &[(usize, char)], index: usize) -> usize {
+    let mut end_index = index + 1;
+    while end_index < chars.len()
+        && (chars[end_index].1.is_ascii_alphanumeric() || matches!(chars[end_index].1, '.' | '_'))
+    {
+        end_index += 1;
+    }
+    end_index
+}
+
+fn fallback_word_end(chars: &[(usize, char)], index: usize) -> usize {
+    let mut end_index = index + 1;
+    while end_index < chars.len()
+        && (chars[end_index].1.is_ascii_alphanumeric() || chars[end_index].1 == '_')
+    {
+        end_index += 1;
+    }
+    end_index
+}
+
+fn fallback_operator_end(chars: &[(usize, char)], index: usize) -> usize {
+    let mut end_index = index + 1;
+    while end_index < chars.len() && fallback_is_operator(chars[end_index].1) {
+        end_index += 1;
+    }
+    end_index
+}
+
+fn fallback_other_end(chars: &[(usize, char)], index: usize) -> usize {
+    let mut end_index = index + 1;
+    while end_index < chars.len() {
+        let current = chars[end_index].1;
+        let token_start = current.is_ascii_alphanumeric()
+            || current == '_'
+            || matches!(
+                current,
+                '"' | '\''
+                    | '`'
+                    | '/'
+                    | '#'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '.'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '@'
+            )
+            || fallback_is_operator(current);
+        if token_start {
+            break;
+        }
+        end_index += 1;
+    }
+    end_index
+}
+
+fn fallback_word_role(word: &str) -> SyntaxRole {
+    if fallback_control_keyword(word) {
+        SyntaxRole::KeywordControl
+    } else if is_constant(word) {
+        SyntaxRole::Constant
+    } else if fallback_keyword(word) {
+        SyntaxRole::Keyword
+    } else {
+        SyntaxRole::Variable
+    }
+}
+
 /// Lexical fallback for languages without a bundled tree-sitter grammar.
 ///
 /// Emits the same `SyntaxRole` spans as the AST path so unknown fenced or
@@ -185,158 +322,97 @@ pub fn highlight_python(source: &str) -> Vec<HighlightedLine> {
 pub fn highlight_fallback(source: &str) -> Vec<HighlightedLine> {
     let mut spans: Vec<(String, Option<SyntaxRole>)> = Vec::new();
     let chars: Vec<(usize, char)> = source.char_indices().collect();
-    let byte_at = |index: usize| chars.get(index).map_or(source.len(), |(byte, _)| *byte);
-    let is_op = |ch: char| "+-*/%=<>!&|^~?".contains(ch);
-    let is_punct = |ch: char| "()[]{}.,;:@".contains(ch);
     let mut index = 0usize;
     while index < chars.len() {
         let (start, ch) = chars[index];
         let next = chars.get(index + 1).map(|(_, c)| *c);
         if (ch == '/' && next == Some('/')) || ch == '#' {
-            let mut end_index = index;
-            while end_index < chars.len() && chars[end_index].1 != '\n' {
-                end_index += 1;
-            }
-            push_merged(
+            let end_index = fallback_line_comment_end(&chars, index);
+            fallback_push(
                 &mut spans,
-                &source[start..byte_at(end_index)],
+                source,
+                &chars,
+                start,
+                end_index,
                 Some(SyntaxRole::Comment),
             );
             index = end_index;
             continue;
         }
         if ch == '/' && next == Some('*') {
-            let mut end_index = index + 2;
-            while end_index + 1 < chars.len()
-                && !(chars[end_index].1 == '*' && chars[end_index + 1].1 == '/')
-            {
-                end_index += 1;
-            }
-            end_index = if end_index + 1 < chars.len() {
-                end_index + 2
-            } else {
-                chars.len()
-            };
-            push_merged(
+            let end_index = fallback_block_comment_end(&chars, index);
+            fallback_push(
                 &mut spans,
-                &source[start..byte_at(end_index)],
+                source,
+                &chars,
+                start,
+                end_index,
                 Some(SyntaxRole::Comment),
             );
             index = end_index;
             continue;
         }
         if matches!(ch, '"' | '\'' | '`') {
-            let mut end_index = index + 1;
-            let mut escaped = false;
-            while end_index < chars.len() {
-                let current = chars[end_index].1;
-                if escaped {
-                    escaped = false;
-                } else if current == '\\' {
-                    escaped = true;
-                } else if current == ch {
-                    end_index += 1;
-                    break;
-                }
-                end_index += 1;
-            }
-            push_merged(
+            let end_index = fallback_string_end(&chars, index, ch);
+            fallback_push(
                 &mut spans,
-                &source[start..byte_at(end_index)],
+                source,
+                &chars,
+                start,
+                end_index,
                 Some(SyntaxRole::String),
             );
             index = end_index;
             continue;
         }
         if ch.is_ascii_digit() {
-            let mut end_index = index + 1;
-            while end_index < chars.len()
-                && (chars[end_index].1.is_ascii_alphanumeric()
-                    || matches!(chars[end_index].1, '.' | '_'))
-            {
-                end_index += 1;
-            }
-            push_merged(
+            let end_index = fallback_number_end(&chars, index);
+            fallback_push(
                 &mut spans,
-                &source[start..byte_at(end_index)],
+                source,
+                &chars,
+                start,
+                end_index,
                 Some(SyntaxRole::Number),
             );
             index = end_index;
             continue;
         }
         if ch.is_ascii_alphabetic() || ch == '_' {
-            let mut end_index = index + 1;
-            while end_index < chars.len()
-                && (chars[end_index].1.is_ascii_alphanumeric() || chars[end_index].1 == '_')
-            {
-                end_index += 1;
-            }
-            let word = &source[start..byte_at(end_index)];
-            let role = if fallback_control_keyword(word) {
-                SyntaxRole::KeywordControl
-            } else if is_constant(word) {
-                SyntaxRole::Constant
-            } else if fallback_keyword(word) {
-                SyntaxRole::Keyword
-            } else {
-                SyntaxRole::Variable
-            };
-            push_merged(&mut spans, word, Some(role));
+            let end_index = fallback_word_end(&chars, index);
+            let end = fallback_byte_at(&chars, source.len(), end_index);
+            let word = &source[start..end];
+            push_merged(&mut spans, word, Some(fallback_word_role(word)));
             index = end_index;
             continue;
         }
-        if is_punct(ch) {
-            push_merged(
+        if fallback_is_punctuation(ch) {
+            fallback_push(
                 &mut spans,
-                &source[start..byte_at(index + 1)],
+                source,
+                &chars,
+                start,
+                index + 1,
                 Some(SyntaxRole::Punctuation),
             );
             index += 1;
             continue;
         }
-        if is_op(ch) {
-            let mut end_index = index + 1;
-            while end_index < chars.len() && is_op(chars[end_index].1) {
-                end_index += 1;
-            }
-            push_merged(
+        if fallback_is_operator(ch) {
+            let end_index = fallback_operator_end(&chars, index);
+            fallback_push(
                 &mut spans,
-                &source[start..byte_at(end_index)],
+                source,
+                &chars,
+                start,
+                end_index,
                 Some(SyntaxRole::Operator),
             );
             index = end_index;
             continue;
         }
-        let mut end_index = index + 1;
-        while end_index < chars.len() {
-            let current = chars[end_index].1;
-            let token_start = current.is_ascii_alphanumeric()
-                || current == '_'
-                || matches!(
-                    current,
-                    '"' | '\''
-                        | '`'
-                        | '/'
-                        | '#'
-                        | '('
-                        | ')'
-                        | '['
-                        | ']'
-                        | '{'
-                        | '}'
-                        | '.'
-                        | ','
-                        | ';'
-                        | ':'
-                        | '@'
-                )
-                || is_op(current);
-            if token_start {
-                break;
-            }
-            end_index += 1;
-        }
-        push_merged(&mut spans, &source[start..byte_at(end_index)], None);
+        let end_index = fallback_other_end(&chars, index);
+        fallback_push(&mut spans, source, &chars, start, end_index, None);
         index = end_index;
     }
     split_lines(&spans)
@@ -494,263 +570,183 @@ fn collect_leaves<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
     }
 }
 
+const PYTHON_CONTROL_KEYWORDS: &[&str] = &[
+    "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "match", "case",
+    "return", "yield", "break", "continue", "raise", "pass", "assert", "and", "or", "not", "in",
+    "is", "await", "async", "lambda",
+];
+
+const RUST_CONTROL_KEYWORDS: &[&str] = &[
+    "if", "else", "match", "loop", "while", "for", "in", "return", "break", "continue", "await",
+    "async", "move", "where", "unsafe",
+];
+
+const JS_CONTROL_KEYWORDS: &[&str] = &[
+    "if",
+    "else",
+    "for",
+    "while",
+    "do",
+    "switch",
+    "case",
+    "default",
+    "try",
+    "catch",
+    "finally",
+    "return",
+    "throw",
+    "break",
+    "continue",
+    "yield",
+    "await",
+    "in",
+    "of",
+    "typeof",
+    "instanceof",
+    "new",
+    "delete",
+    "void",
+    "with",
+];
+
+const BASH_CONTROL_KEYWORDS: &[&str] = &[
+    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac",
+    "in", "return", "exit", "break", "continue",
+];
+
+const CPP_CONTROL_KEYWORDS: &[&str] = &[
+    "if", "else", "for", "while", "do", "switch", "case", "default", "try", "catch", "throw",
+    "return", "break", "continue", "goto", "sizeof",
+];
+
+const LUAU_CONTROL_KEYWORDS: &[&str] = &[
+    "if", "then", "elseif", "else", "for", "while", "do", "repeat", "until", "return", "break",
+    "continue", "and", "or", "not", "in", "end",
+];
+
+const GLSL_CONTROL_KEYWORDS: &[&str] = &[
+    "if", "else", "for", "while", "do", "switch", "case", "default", "return", "break", "continue",
+    "discard",
+];
+
+const PYTHON_DECLARATION_KEYWORDS: &[&str] = &[
+    "def", "class", "import", "from", "as", "global", "nonlocal", "del",
+];
+
+const RUST_DECLARATION_KEYWORDS: &[&str] = &[
+    "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl", "mod", "use", "pub",
+    "crate", "super", "type", "dyn", "ref",
+];
+
+const JS_DECLARATION_KEYWORDS: &[&str] = &[
+    "function",
+    "class",
+    "interface",
+    "type",
+    "enum",
+    "import",
+    "export",
+    "from",
+    "as",
+    "const",
+    "let",
+    "var",
+    "extends",
+    "implements",
+    "public",
+    "private",
+    "protected",
+    "readonly",
+    "static",
+    "abstract",
+];
+
+const BASH_DECLARATION_KEYWORDS: &[&str] = &[
+    "function", "export", "local", "readonly", "declare", "source", "alias",
+];
+
+const CPP_DECLARATION_KEYWORDS: &[&str] = &[
+    "int",
+    "float",
+    "double",
+    "char",
+    "void",
+    "bool",
+    "auto",
+    "const",
+    "static",
+    "struct",
+    "class",
+    "enum",
+    "union",
+    "namespace",
+    "using",
+    "typedef",
+    "template",
+    "typename",
+    "public",
+    "private",
+    "protected",
+    "virtual",
+    "override",
+    "new",
+    "delete",
+    "include",
+];
+
+const LUAU_DECLARATION_KEYWORDS: &[&str] = &["local", "function", "type", "export"];
+
+const GLSL_DECLARATION_KEYWORDS: &[&str] = &[
+    "uniform",
+    "in",
+    "out",
+    "inout",
+    "const",
+    "struct",
+    "layout",
+    "precision",
+    "highp",
+    "mediump",
+    "lowp",
+    "void",
+    "float",
+    "int",
+    "bool",
+    "vec2",
+    "vec3",
+    "vec4",
+    "mat2",
+    "mat3",
+    "mat4",
+    "sampler2D",
+];
+
 fn is_control_keyword(language: Language, text: &str) -> bool {
-    match language {
-        Language::Python => matches!(
-            text,
-            "if" | "elif"
-                | "else"
-                | "for"
-                | "while"
-                | "try"
-                | "except"
-                | "finally"
-                | "with"
-                | "match"
-                | "case"
-                | "return"
-                | "yield"
-                | "break"
-                | "continue"
-                | "raise"
-                | "pass"
-                | "assert"
-                | "and"
-                | "or"
-                | "not"
-                | "in"
-                | "is"
-                | "await"
-                | "async"
-                | "lambda"
-        ),
-        Language::Rust => matches!(
-            text,
-            "if" | "else"
-                | "match"
-                | "loop"
-                | "while"
-                | "for"
-                | "in"
-                | "return"
-                | "break"
-                | "continue"
-                | "await"
-                | "async"
-                | "move"
-                | "where"
-                | "unsafe"
-        ),
-        Language::TypeScript | Language::JavaScript => matches!(
-            text,
-            "if" | "else"
-                | "for"
-                | "while"
-                | "do"
-                | "switch"
-                | "case"
-                | "default"
-                | "try"
-                | "catch"
-                | "finally"
-                | "return"
-                | "throw"
-                | "break"
-                | "continue"
-                | "yield"
-                | "await"
-                | "in"
-                | "of"
-                | "typeof"
-                | "instanceof"
-                | "new"
-                | "delete"
-                | "void"
-                | "with"
-        ),
-        Language::Json => false,
-        Language::Bash => matches!(
-            text,
-            "if" | "then"
-                | "elif"
-                | "else"
-                | "fi"
-                | "for"
-                | "while"
-                | "until"
-                | "do"
-                | "done"
-                | "case"
-                | "esac"
-                | "in"
-                | "return"
-                | "exit"
-                | "break"
-                | "continue"
-        ),
-        Language::Cpp => matches!(
-            text,
-            "if" | "else"
-                | "for"
-                | "while"
-                | "do"
-                | "switch"
-                | "case"
-                | "default"
-                | "try"
-                | "catch"
-                | "throw"
-                | "return"
-                | "break"
-                | "continue"
-                | "goto"
-                | "sizeof"
-        ),
-        Language::Luau => matches!(
-            text,
-            "if" | "then"
-                | "elseif"
-                | "else"
-                | "for"
-                | "while"
-                | "do"
-                | "repeat"
-                | "until"
-                | "return"
-                | "break"
-                | "continue"
-                | "and"
-                | "or"
-                | "not"
-                | "in"
-                | "end"
-        ),
-        Language::Glsl => matches!(
-            text,
-            "if" | "else"
-                | "for"
-                | "while"
-                | "do"
-                | "switch"
-                | "case"
-                | "default"
-                | "return"
-                | "break"
-                | "continue"
-                | "discard"
-        ),
-    }
+    let keywords: &[&str] = match language {
+        Language::Python => PYTHON_CONTROL_KEYWORDS,
+        Language::Rust => RUST_CONTROL_KEYWORDS,
+        Language::TypeScript | Language::JavaScript => JS_CONTROL_KEYWORDS,
+        Language::Json => &[],
+        Language::Bash => BASH_CONTROL_KEYWORDS,
+        Language::Cpp => CPP_CONTROL_KEYWORDS,
+        Language::Luau => LUAU_CONTROL_KEYWORDS,
+        Language::Glsl => GLSL_CONTROL_KEYWORDS,
+    };
+    keywords.contains(&text)
 }
 
 fn is_declaration_keyword(language: Language, text: &str) -> bool {
-    match language {
-        Language::Python => matches!(
-            text,
-            "def" | "class" | "import" | "from" | "as" | "global" | "nonlocal" | "del"
-        ),
-        Language::Rust => matches!(
-            text,
-            "fn" | "let"
-                | "mut"
-                | "const"
-                | "static"
-                | "struct"
-                | "enum"
-                | "trait"
-                | "impl"
-                | "mod"
-                | "use"
-                | "pub"
-                | "crate"
-                | "super"
-                | "type"
-                | "dyn"
-                | "ref"
-        ),
-        Language::TypeScript | Language::JavaScript => matches!(
-            text,
-            "function"
-                | "class"
-                | "interface"
-                | "type"
-                | "enum"
-                | "import"
-                | "export"
-                | "from"
-                | "as"
-                | "const"
-                | "let"
-                | "var"
-                | "extends"
-                | "implements"
-                | "public"
-                | "private"
-                | "protected"
-                | "readonly"
-                | "static"
-                | "abstract"
-        ),
-        Language::Json => false,
-        Language::Bash => matches!(
-            text,
-            "function" | "export" | "local" | "readonly" | "declare" | "source" | "alias"
-        ),
-        Language::Cpp => matches!(
-            text,
-            "int"
-                | "float"
-                | "double"
-                | "char"
-                | "void"
-                | "bool"
-                | "auto"
-                | "const"
-                | "static"
-                | "struct"
-                | "class"
-                | "enum"
-                | "union"
-                | "namespace"
-                | "using"
-                | "typedef"
-                | "template"
-                | "typename"
-                | "public"
-                | "private"
-                | "protected"
-                | "virtual"
-                | "override"
-                | "new"
-                | "delete"
-                | "include"
-        ),
-        Language::Luau => matches!(text, "local" | "function" | "type" | "export"),
-        Language::Glsl => matches!(
-            text,
-            "uniform"
-                | "in"
-                | "out"
-                | "inout"
-                | "const"
-                | "struct"
-                | "layout"
-                | "precision"
-                | "highp"
-                | "mediump"
-                | "lowp"
-                | "void"
-                | "float"
-                | "int"
-                | "bool"
-                | "vec2"
-                | "vec3"
-                | "vec4"
-                | "mat2"
-                | "mat3"
-                | "mat4"
-                | "sampler2D"
-        ),
-    }
+    let keywords: &[&str] = match language {
+        Language::Python => PYTHON_DECLARATION_KEYWORDS,
+        Language::Rust => RUST_DECLARATION_KEYWORDS,
+        Language::TypeScript | Language::JavaScript => JS_DECLARATION_KEYWORDS,
+        Language::Json => &[],
+        Language::Bash => BASH_DECLARATION_KEYWORDS,
+        Language::Cpp => CPP_DECLARATION_KEYWORDS,
+        Language::Luau => LUAU_DECLARATION_KEYWORDS,
+        Language::Glsl => GLSL_DECLARATION_KEYWORDS,
+    };
+    keywords.contains(&text)
 }
 
 fn is_builtin_type(language: Language, text: &str) -> bool {
@@ -910,21 +906,6 @@ fn is_punctuation_text(text: &str) -> bool {
     )
 }
 
-fn ancestor_has_kind(mut node: Node<'_>, needle: &str) -> bool {
-    let mut depth = 0;
-    while let Some(parent) = node.parent() {
-        if parent.kind().contains(needle) {
-            return true;
-        }
-        node = parent;
-        depth += 1;
-        if depth > 4 {
-            break;
-        }
-    }
-    false
-}
-
 fn classify(language: Language, node: Node<'_>, text: &str) -> SyntaxRole {
     let kind = node.kind();
     if kind == "ERROR" {
@@ -1044,15 +1025,13 @@ fn classify(language: Language, node: Node<'_>, text: &str) -> SyntaxRole {
             if parent_kind.contains("type_parameter") {
                 return SyntaxRole::TypeParameter;
             }
-            if parent_kind == "call"
+            if (parent_kind == "call"
                 || parent_kind == "call_expression"
-                || parent_kind == "method_invocation"
+                || parent_kind == "method_invocation")
+                && (parent.child_by_field_name("function") == Some(node)
+                    || parent.child_by_field_name("name") == Some(node))
             {
-                if parent.child_by_field_name("function") == Some(node)
-                    || parent.child_by_field_name("name") == Some(node)
-                {
-                    return SyntaxRole::FunctionCall;
-                }
+                return SyntaxRole::FunctionCall;
             }
             if parent.child_by_field_name("property") == Some(node)
                 || parent.child_by_field_name("field") == Some(node)
@@ -1140,21 +1119,19 @@ fn split_lines(spans: &[(String, Option<SyntaxRole>)]) -> Vec<HighlightedLine> {
         let mut start = 0;
         for (index, ch) in text.char_indices() {
             if ch == '\n' {
-                if index > start {
-                    lines
-                        .last_mut()
-                        .expect("line")
-                        .push((text[start..index].to_owned(), *role));
+                if index > start
+                    && let Some(line) = lines.last_mut()
+                {
+                    line.push((text[start..index].to_owned(), *role));
                 }
                 lines.push(Vec::new());
                 start = index + 1;
             }
         }
-        if start < text.len() {
-            lines
-                .last_mut()
-                .expect("line")
-                .push((text[start..].to_owned(), *role));
+        if start < text.len()
+            && let Some(line) = lines.last_mut()
+        {
+            line.push((text[start..].to_owned(), *role));
         }
     }
     lines

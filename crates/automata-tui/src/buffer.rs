@@ -40,76 +40,139 @@ impl Colour {
 }
 
 fn push_style_attrs(out: &mut String, style: Style) {
-    if style.bold {
+    if style.is_bold() {
         out.push_str("\x1b[1m");
     }
-    if style.dim {
+    if style.is_dim() {
         out.push_str("\x1b[2m");
     }
-    if style.italic {
+    if style.is_italic() {
         out.push_str("\x1b[3m");
     }
-    if style.underline {
+    if style.is_underline() {
         out.push_str("\x1b[4m");
     }
-    if style.reverse {
+    if style.is_reverse() {
         out.push_str("\x1b[7m");
+    }
+}
+
+/// One style attribute bit set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Attrs(u8);
+
+impl Attrs {
+    /// Bold text.
+    pub const BOLD: Self = Self(1);
+    /// Dim text.
+    pub const DIM: Self = Self(1 << 1);
+    /// Italic text.
+    pub const ITALIC: Self = Self(1 << 2);
+    /// Underlined text.
+    pub const UNDERLINE: Self = Self(1 << 3);
+    /// Reverse video.
+    pub const REVERSE: Self = Self(1 << 4);
+
+    /// Whether every attribute in `other` is set in this set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    const fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
     }
 }
 
 /// Cell attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Style {
+    /// Foreground colour.
     pub fg: Option<Colour>,
+    /// Background colour.
     pub bg: Option<Colour>,
-    pub bold: bool,
-    pub dim: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub reverse: bool,
+    /// Attribute flags.
+    pub attrs: Attrs,
 }
 
 impl Style {
+    /// Set the foreground colour.
     #[must_use]
     pub fn fg(mut self, colour: Colour) -> Self {
         self.fg = Some(colour);
         self
     }
 
+    /// Set the background colour.
     #[must_use]
     pub fn bg(mut self, colour: Colour) -> Self {
         self.bg = Some(colour);
         self
     }
 
+    /// Enable bold.
     #[must_use]
     pub fn bold(mut self) -> Self {
-        self.bold = true;
+        self.attrs.insert(Attrs::BOLD);
         self
     }
 
+    /// Enable dim.
     #[must_use]
     pub fn dim(mut self) -> Self {
-        self.dim = true;
+        self.attrs.insert(Attrs::DIM);
         self
     }
 
+    /// Enable italic.
     #[must_use]
     pub fn italic(mut self) -> Self {
-        self.italic = true;
+        self.attrs.insert(Attrs::ITALIC);
         self
     }
 
+    /// Enable underline.
     #[must_use]
     pub fn underline(mut self) -> Self {
-        self.underline = true;
+        self.attrs.insert(Attrs::UNDERLINE);
         self
     }
 
+    /// Enable reverse video.
     #[must_use]
     pub fn reverse(mut self) -> Self {
-        self.reverse = true;
+        self.attrs.insert(Attrs::REVERSE);
         self
+    }
+
+    /// Whether bold is set.
+    #[must_use]
+    pub const fn is_bold(self) -> bool {
+        self.attrs.contains(Attrs::BOLD)
+    }
+
+    /// Whether dim is set.
+    #[must_use]
+    pub const fn is_dim(self) -> bool {
+        self.attrs.contains(Attrs::DIM)
+    }
+
+    /// Whether italic is set.
+    #[must_use]
+    pub const fn is_italic(self) -> bool {
+        self.attrs.contains(Attrs::ITALIC)
+    }
+
+    /// Whether underline is set.
+    #[must_use]
+    pub const fn is_underline(self) -> bool {
+        self.attrs.contains(Attrs::UNDERLINE)
+    }
+
+    /// Whether reverse video is set.
+    #[must_use]
+    pub const fn is_reverse(self) -> bool {
+        self.attrs.contains(Attrs::REVERSE)
     }
 }
 
@@ -320,10 +383,7 @@ impl CellBuffer {
                         continue;
                     }
                 }
-                let move_cursor = match last_pos {
-                    Some((lx, ly)) if ly == y && lx + 1 == x => false,
-                    _ => true,
-                };
+                let move_cursor = !matches!(last_pos, Some((lx, ly)) if ly == y && lx + 1 == x);
                 if move_cursor {
                     let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
                 }
@@ -428,10 +488,7 @@ impl CellBuffer {
                 {
                     continue;
                 }
-                let move_cursor = match last_pos {
-                    Some((lx, ly)) if ly == y && lx + 1 == x => false,
-                    _ => true,
-                };
+                let move_cursor = !matches!(last_pos, Some((lx, ly)) if ly == y && lx + 1 == x);
                 if move_cursor {
                     let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
                 }
@@ -470,23 +527,23 @@ impl CellBuffer {
             for x in 0..self.width {
                 let index = y * self.width + x;
                 let cell = &self.cells[index];
-                let reverse =
-                    cell.style.reverse || (cell.style.bg.is_some() && cell.style.bg != base_bg);
+                let reverse = cell.style.is_reverse()
+                    || (cell.style.bg.is_some() && cell.style.bg != base_bg);
                 let attrs = (
-                    cell.style.bold,
-                    cell.style.dim,
-                    cell.style.italic,
-                    cell.style.underline,
+                    cell.style.is_bold(),
+                    cell.style.is_dim(),
+                    cell.style.is_italic(),
+                    cell.style.is_underline(),
                     reverse,
                 );
                 let prev = &previous.cells[index];
-                let prev_reverse =
-                    prev.style.reverse || (prev.style.bg.is_some() && prev.style.bg != base_bg);
+                let prev_reverse = prev.style.is_reverse()
+                    || (prev.style.bg.is_some() && prev.style.bg != base_bg);
                 let prev_attrs = (
-                    prev.style.bold,
-                    prev.style.dim,
-                    prev.style.italic,
-                    prev.style.underline,
+                    prev.style.is_bold(),
+                    prev.style.is_dim(),
+                    prev.style.is_italic(),
+                    prev.style.is_underline(),
                     prev_reverse,
                 );
                 if cell.ch == prev.ch && attrs == prev_attrs {
@@ -499,10 +556,7 @@ impl CellBuffer {
                 {
                     continue;
                 }
-                let move_cursor = match last_pos {
-                    Some((lx, ly)) if ly == y && lx + 1 == x => false,
-                    _ => true,
-                };
+                let move_cursor = !matches!(last_pos, Some((lx, ly)) if ly == y && lx + 1 == x);
                 if move_cursor {
                     let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
                 }

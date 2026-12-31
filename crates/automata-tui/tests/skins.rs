@@ -403,7 +403,10 @@ fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
         .expect("keyword token span");
     let keyword_style = theme.syntax_style("keyword.control");
     assert_eq!(added_keyword.1.fg, Some(Colour::hex(&keyword_style.fg)));
-    assert!(added_keyword.1.bold, "keyword keeps its bold attribute");
+    assert!(
+        added_keyword.1.is_bold(),
+        "keyword keeps its bold attribute"
+    );
     assert!(
         added_keyword.1.bg.is_some(),
         "token keeps the diff background"
@@ -524,7 +527,7 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
     let theme = catalogs.themes.get("rose-pine").expect("theme").clone();
     let mut view = ViewState::default();
     view.tab = automata_tui::tabs::Tab::Repl;
-    view.repl_raw = true;
+    view.detail.repl_raw = true;
     view.toggle_cell("cell:0", false);
     view.style_spec = catalogs.styles.get("pulse").cloned().expect("style");
     view.theme_override = Some(theme.clone());
@@ -541,7 +544,7 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
     );
 
     view.tab = automata_tui::tabs::Tab::Symbols;
-    view.repl_raw = false;
+    view.detail.repl_raw = false;
     view.expanded_symbols.insert(String::from("main:demo"));
     let buffer = render_snapshot_view(&snapshot, 120, 40, "pulse", "rose-pine", &view);
     let keyword = cell_at(&buffer, "def demo", "def");
@@ -549,7 +552,7 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
         keyword.style.fg,
         Some(Colour::hex(&theme.syntax_style("keyword.function").fg))
     );
-    assert!(keyword.style.bold);
+    assert!(keyword.style.is_bold());
 }
 
 #[test]
@@ -599,7 +602,7 @@ fn user_prompt_and_context_fences_use_ast_syntax() {
         context_keyword.style.fg,
         Some(Colour::hex(&theme.syntax_style("keyword.function").fg))
     );
-    assert!(context_keyword.style.bold);
+    assert!(context_keyword.style.is_bold());
 }
 
 #[test]
@@ -640,7 +643,7 @@ fn markdown_code_fences_render_with_ast_styles() {
         .syntax_style("keyword.function");
     assert_eq!(cell.style.fg, Some(Colour::hex(&keyword.fg)));
     assert!(
-        cell.style.bold,
+        cell.style.is_bold(),
         "AST keyword keeps bold style inside a fence"
     );
 }

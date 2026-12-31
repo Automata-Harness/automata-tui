@@ -34,7 +34,7 @@ fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
                 "{name} status {}",
                 tone.as_str()
             );
-            assert!(style.bold);
+            assert!(style.is_bold());
             let badge = badge_style(theme, tone);
             assert_eq!(badge.fg, Some(Colour::hex(&expected.colour)));
             assert_eq!(
@@ -48,7 +48,7 @@ fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
             let style = ansi_style(theme, ansi);
             let expected = &snap.ansi[ansi.as_str()];
             assert_eq!(style.fg, Some(Colour::hex(&expected.colour)));
-            assert_eq!(style.bold, expected.bold);
+            assert_eq!(style.is_bold(), expected.bold);
         }
         for kind in SemanticCellKind::ALL {
             let style = semantic_cell_style(theme, kind);
@@ -64,7 +64,7 @@ fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
         }
         let focus = focus_style(theme);
         assert_eq!(focus.fg, Some(Colour::hex(&snap.focus.colour)));
-        assert!(focus.bold);
+        assert!(focus.is_bold());
         assert_eq!(snap.focus.width_px, 2);
     }
 }

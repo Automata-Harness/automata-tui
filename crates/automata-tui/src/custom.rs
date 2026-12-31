@@ -143,12 +143,11 @@ fn session_tabs_bool(
     key: &str,
     current: bool,
 ) -> Result<bool, String> {
-    match object.get(key) {
-        None => Ok(current),
-        Some(value) => value
+    object.get(key).map_or(Ok(current), |value| {
+        value
             .as_bool()
-            .ok_or_else(|| format!("session_tabs '{key}' must be a boolean")),
-    }
+            .ok_or_else(|| format!("session_tabs '{key}' must be a boolean"))
+    })
 }
 
 fn session_tabs_usize(
@@ -164,7 +163,8 @@ fn session_tabs_usize(
             let number = value
                 .as_u64()
                 .ok_or_else(|| format!("session_tabs '{key}' must be a non-negative integer"))?;
-            Ok((number as usize).clamp(min, max))
+            // Values wider than usize clamp to the configured maximum.
+            Ok(usize::try_from(number).unwrap_or(max).clamp(min, max))
         }
     }
 }
@@ -258,7 +258,7 @@ fn parse_hover_card(value: &Value, current: &HoverCardSpec) -> Result<HoverCardS
     })
 }
 
-/// Validate and clamp a plugin session_tabs policy document.
+/// Validate and clamp a plugin `session_tabs` policy document.
 fn parse_session_tabs(value: &Value) -> Result<SessionTabsSpec, String> {
     let object = value
         .as_object()
@@ -394,6 +394,40 @@ pub fn preset_theme_names() -> Vec<String> {
         .collect()
 }
 
+fn validate_control_defaults(
+    object: &serde_json::Map<String, Value>,
+    offered_style_names: &[String],
+    themes: &ThemeCatalog,
+) -> Result<(), String> {
+    match object.get("default_style") {
+        Some(Value::String(name)) => {
+            if !offered_style_names.iter().any(|item| item == name) {
+                return Err(format!("plugin default style '{name}' is not defined"));
+            }
+        }
+        Some(Value::Null) | None => {}
+        Some(_) => {
+            return Err(String::from(
+                "plugin control 'default_style' must be a string",
+            ));
+        }
+    }
+    match object.get("default_theme") {
+        Some(Value::String(name)) => {
+            if themes.get(name).is_err() {
+                return Err(format!("plugin default theme '{name}' is not defined"));
+            }
+        }
+        Some(Value::Null) | None => {}
+        Some(_) => {
+            return Err(String::from(
+                "plugin control 'default_theme' must be a string",
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl UiCatalogs {
     /// Built-in catalogs.
     #[must_use]
@@ -488,8 +522,8 @@ impl UiCatalogs {
 
     /// Apply a plugin control document, validating every entry before commit.
     ///
-    /// Accepted shape: {"version":1,"label":"...","styles":[...],
-    /// "themes":[...],"key_hints":["..."]}. Invalid entries reject the whole
+    /// Accepted shape: a JSON object with `version`, `label`, `styles`,
+    /// `themes` and `key_hints` fields. Invalid entries reject the whole
     /// document and leave the previous catalogs active.
     ///
     /// # Errors
@@ -532,8 +566,40 @@ impl UiCatalogs {
                 Some(overlay)
             }
         };
-        let mut styles = self.styles.clone();
-        let mut control_styles = self.control_styles.clone();
+        let (styles, control_styles, offered_style_names) =
+            self.control_styles(object, self.styles.clone(), self.control_styles.clone())?;
+        let (themes, control_themes) =
+            self.control_themes(object, self.themes.clone(), self.control_themes.clone())?;
+        let hints = Self::control_hints(object, self.plugin_hints.clone())?;
+        let label = object
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        validate_control_defaults(object, &offered_style_names, &themes)?;
+        // Pulse is the product default; plugin defaults may be listed for
+        // validation but never replace the sidebar-free Pulse layout.
+        self.styles = styles;
+        self.themes = themes;
+        self.plugin_hints = hints;
+        self.default_style = Some(String::from("pulse"));
+        self.default_theme = Some(String::from("signal"));
+        self.control_styles = control_styles;
+        self.control_themes = control_themes;
+        self.session_tabs = session_tabs;
+        self.region_overlay = region_overlay;
+        if label.is_some() {
+            self.plugin_label = label;
+        }
+        self.applied_control = Some(control.clone());
+        Ok(())
+    }
+
+    fn control_styles(
+        &self,
+        object: &serde_json::Map<String, Value>,
+        mut styles: StyleCatalog,
+        mut control_styles: Vec<String>,
+    ) -> Result<(StyleCatalog, Vec<String>, Vec<String>), String> {
         let mut offered_style_names: Vec<String> =
             styles.names().into_iter().map(str::to_owned).collect();
         if let Some(items) = object.get("styles") {
@@ -556,7 +622,7 @@ impl UiCatalogs {
                 // Sidebar layouts and retired built-in names are filtered
                 // silently so old daemon/plugin versions keep working while
                 // genuinely custom styles remain available.
-                if spec.sidebar || automata_ui::is_retired_style_name(&spec.name) {
+                if spec.sidebar.is_on() || automata_ui::is_retired_style_name(&spec.name) {
                     continue;
                 }
                 names.push(spec.name.clone());
@@ -566,8 +632,15 @@ impl UiCatalogs {
             }
             control_styles = names;
         }
-        let mut themes = self.themes.clone();
-        let mut control_themes = self.control_themes.clone();
+        Ok((styles, control_styles, offered_style_names))
+    }
+
+    fn control_themes(
+        &self,
+        object: &serde_json::Map<String, Value>,
+        mut themes: ThemeCatalog,
+        mut control_themes: Vec<String>,
+    ) -> Result<(ThemeCatalog, Vec<String>), String> {
         if let Some(items) = object.get("themes") {
             let items = items
                 .as_array()
@@ -593,7 +666,13 @@ impl UiCatalogs {
                 control_themes = names;
             }
         }
-        let mut hints = self.plugin_hints.clone();
+        Ok((themes, control_themes))
+    }
+
+    fn control_hints(
+        object: &serde_json::Map<String, Value>,
+        mut hints: Vec<String>,
+    ) -> Result<Vec<String>, String> {
         if let Some(items) = object.get("key_hints") {
             let items = items
                 .as_array()
@@ -608,56 +687,7 @@ impl UiCatalogs {
                 }
             }
         }
-        let label = object
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let _ = match object.get("default_style") {
-            Some(Value::String(name)) => {
-                if !offered_style_names.iter().any(|item| item == name) {
-                    return Err(format!("plugin default style '{name}' is not defined"));
-                }
-                Some(name.clone())
-            }
-            Some(Value::Null) | None => self.default_style.clone(),
-            Some(_) => {
-                return Err(String::from(
-                    "plugin control 'default_style' must be a string",
-                ));
-            }
-        };
-        let _ = match object.get("default_theme") {
-            Some(Value::String(name)) => {
-                if themes.get(name).is_err() {
-                    return Err(format!("plugin default theme '{name}' is not defined"));
-                }
-                Some(name.clone())
-            }
-            Some(Value::Null) | None => self.default_theme.clone(),
-            Some(_) => {
-                return Err(String::from(
-                    "plugin control 'default_theme' must be a string",
-                ));
-            }
-        };
-        // Pulse is the product default; plugin defaults may be listed for
-        // validation but never replace the sidebar-free Pulse layout.
-        let default_style = Some(String::from("pulse"));
-        let default_theme = Some(String::from("signal"));
-        self.styles = styles;
-        self.themes = themes;
-        self.plugin_hints = hints;
-        self.default_style = default_style;
-        self.default_theme = default_theme;
-        self.control_styles = control_styles;
-        self.control_themes = control_themes;
-        self.session_tabs = session_tabs;
-        self.region_overlay = region_overlay;
-        if label.is_some() {
-            self.plugin_label = label;
-        }
-        self.applied_control = Some(control.clone());
-        Ok(())
+        Ok(hints)
     }
 
     /// Record the sources used for skin discovery and reloads.
@@ -713,10 +743,10 @@ impl UiCatalogs {
     /// stay active.
     pub fn reload(&mut self) -> Result<(), String> {
         let mut fresh = Self::bundled();
-        fresh.style_file = self.style_file.clone();
-        fresh.theme_file = self.theme_file.clone();
-        fresh.skin_dirs = self.skin_dirs.clone();
-        fresh.preferences_path = self.preferences_path.clone();
+        fresh.style_file.clone_from(&self.style_file);
+        fresh.theme_file.clone_from(&self.theme_file);
+        fresh.skin_dirs.clone_from(&self.skin_dirs);
+        fresh.preferences_path.clone_from(&self.preferences_path);
         if let Some(path) = self.style_file.clone() {
             let (styles, defined) = StyleCatalog::load_file_with_defined(&path)?;
             fresh.styles = styles;
@@ -761,8 +791,8 @@ impl UiCatalogs {
                 .unwrap_or("skin");
             let name = format!("base16-{}", slugify(stem));
             let mut style = StyleSpec::builtin("pulse").unwrap_or_default();
-            style.name = name.clone();
-            style.label = label.clone();
+            style.name.clone_from(&name);
+            style.label.clone_from(&label);
             style.description = format!("Base16 pass-through ({stem})");
             self.styles
                 .insert(style)
@@ -1059,7 +1089,10 @@ fn parse_base16_yaml(text: &str) -> Option<(String, bool, BTreeMap<String, Strin
     for line in text.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("name:") {
-            label = rest.trim().trim_matches('"').trim_matches('\'').to_owned();
+            rest.trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .clone_into(&mut label);
         } else if let Some(rest) = line.strip_prefix("variant:") {
             dark = !rest.contains("light");
         } else if let Some((key, rest)) = line.split_once(':') {
@@ -1151,16 +1184,7 @@ pub fn build_theme(base: &ThemeCatalog, value: &Value) -> Result<Theme, String> 
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| name.to_owned());
     let existing_same_name = base.get(name).ok().cloned();
-    let mut theme = if !spec.base16.is_empty() {
-        automata_ui::colour::theme_from_base16(
-            name,
-            &label,
-            spec.description.as_deref().unwrap_or(""),
-            spec.dark.unwrap_or(true),
-            &spec.base16,
-        )
-        .map_err(|error| format!("theme '{name}': {error}"))?
-    } else {
+    let mut theme = if spec.base16.is_empty() {
         let base_name = spec.base.as_deref().unwrap_or_else(|| {
             if existing_same_name.is_some() {
                 name
@@ -1172,7 +1196,7 @@ pub fn build_theme(base: &ThemeCatalog, value: &Value) -> Result<Theme, String> 
             .get(base_name)
             .map_err(|_| format!("unknown base theme '{base_name}'"))?;
         let mut theme = base_theme.clone();
-        theme.name = name.to_owned();
+        name.clone_into(&mut theme.name);
         theme.label = label;
         if let Some(description) = spec.description.clone() {
             theme.description = description;
@@ -1181,6 +1205,15 @@ pub fn build_theme(base: &ThemeCatalog, value: &Value) -> Result<Theme, String> 
             theme.dark = dark;
         }
         theme
+    } else {
+        automata_ui::colour::theme_from_base16(
+            name,
+            &label,
+            spec.description.as_deref().unwrap_or(""),
+            spec.dark.unwrap_or(true),
+            &spec.base16,
+        )
+        .map_err(|error| format!("theme '{name}': {error}"))?
     };
     for (role, value) in &spec.tokens {
         set_token(&mut theme.tokens, role, value)
@@ -1224,22 +1257,22 @@ pub fn build_theme(base: &ThemeCatalog, value: &Value) -> Result<Theme, String> 
 fn set_token(tokens: &mut Tokens, role: &str, value: &str) -> Result<(), String> {
     let normal = role.replace('_', "-");
     match normal.as_str() {
-        "bg" => tokens.bg = value.to_owned(),
-        "surface" => tokens.surface = value.to_owned(),
-        "text" => tokens.text = value.to_owned(),
-        "muted" => tokens.muted = value.to_owned(),
-        "faint" => tokens.faint = value.to_owned(),
-        "accent" => tokens.accent = value.to_owned(),
-        "success" => tokens.success = value.to_owned(),
-        "warning" => tokens.warning = value.to_owned(),
-        "danger" => tokens.danger = value.to_owned(),
-        "border" => tokens.border = value.to_owned(),
-        "diff-add" => tokens.diff_add = value.to_owned(),
-        "diff-remove" => tokens.diff_remove = value.to_owned(),
-        "selection" => tokens.selection = value.to_owned(),
-        "surface-raised" => tokens.surface_raised = value.to_owned(),
-        "focus" => tokens.focus = value.to_owned(),
-        "link" => tokens.link = value.to_owned(),
+        "bg" => value.clone_into(&mut tokens.bg),
+        "surface" => value.clone_into(&mut tokens.surface),
+        "text" => value.clone_into(&mut tokens.text),
+        "muted" => value.clone_into(&mut tokens.muted),
+        "faint" => value.clone_into(&mut tokens.faint),
+        "accent" => value.clone_into(&mut tokens.accent),
+        "success" => value.clone_into(&mut tokens.success),
+        "warning" => value.clone_into(&mut tokens.warning),
+        "danger" => value.clone_into(&mut tokens.danger),
+        "border" => value.clone_into(&mut tokens.border),
+        "diff-add" => value.clone_into(&mut tokens.diff_add),
+        "diff-remove" => value.clone_into(&mut tokens.diff_remove),
+        "selection" => value.clone_into(&mut tokens.selection),
+        "surface-raised" => value.clone_into(&mut tokens.surface_raised),
+        "focus" => value.clone_into(&mut tokens.focus),
+        "link" => value.clone_into(&mut tokens.link),
         other => return Err(format!("unknown theme role '{other}'")),
     }
     Ok(())
@@ -1248,16 +1281,16 @@ fn set_token(tokens: &mut Tokens, role: &str, value: &str) -> Result<(), String>
 fn set_syntax(syntax: &mut SyntaxTokens, role: &str, value: &str) -> Result<(), String> {
     let normal = role.replace('_', "-");
     match normal.as_str() {
-        "keyword" => syntax.keyword = value.to_owned(),
-        "string" => syntax.string = value.to_owned(),
-        "comment" => syntax.comment = value.to_owned(),
-        "number" => syntax.number = value.to_owned(),
-        "function" => syntax.function = value.to_owned(),
-        "type-name" => syntax.type_name = value.to_owned(),
-        "operator" => syntax.operator = value.to_owned(),
-        "constant" => syntax.constant = value.to_owned(),
-        "variable" => syntax.variable = value.to_owned(),
-        "punctuation" => syntax.punctuation = value.to_owned(),
+        "keyword" => value.clone_into(&mut syntax.keyword),
+        "string" => value.clone_into(&mut syntax.string),
+        "comment" => value.clone_into(&mut syntax.comment),
+        "number" => value.clone_into(&mut syntax.number),
+        "function" => value.clone_into(&mut syntax.function),
+        "type-name" => value.clone_into(&mut syntax.type_name),
+        "operator" => value.clone_into(&mut syntax.operator),
+        "constant" => value.clone_into(&mut syntax.constant),
+        "variable" => value.clone_into(&mut syntax.variable),
+        "punctuation" => value.clone_into(&mut syntax.punctuation),
         other => return Err(format!("unknown syntax role '{other}'")),
     }
     Ok(())
@@ -1351,7 +1384,7 @@ keyword = "#ff00aa"
         .expect("write theme");
         let mut catalogs =
             UiCatalogs::load_files(Some(&style_path), Some(&theme_path)).expect("load files");
-        assert_eq!(catalogs.resolve_style("file-compact").sidebar, false);
+        assert!(!catalogs.resolve_style("file-compact").sidebar.is_on());
         assert_eq!(catalogs.resolve_style("missing-style").name, "pulse");
         assert_eq!(
             catalogs.resolve_theme("file-night").tokens.accent,
@@ -1534,7 +1567,7 @@ keyword = "#ff00aa"
         assert_eq!(style.bg.as_deref(), Some("#221133"));
         assert_eq!(style.fg, "#ff00aa");
         assert!(style.bold && style.italic);
-        assert!(loaded.syntax_style("function.method").fg != style.fg);
+        assert_ne!(loaded.syntax_style("function.method").fg, style.fg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -220,7 +220,11 @@ fn pulse_is_default_and_sidebar_styles_are_retired() {
     assert_eq!(catalogs.default_theme.as_deref(), Some("signal"));
     assert_eq!(catalogs.styles.names().first().copied(), Some("pulse"));
     for style in catalogs.styles.styles() {
-        assert!(!style.sidebar, "sidebar style available: {}", style.name);
+        assert!(
+            !style.sidebar.is_on(),
+            "sidebar style available: {}",
+            style.name
+        );
     }
     for retired in [
         "ayu-slate",
@@ -258,7 +262,11 @@ fn plugin_control_cannot_restore_sidebar_styles_or_replace_pulse_default() {
     assert!(catalogs.styles.get("compact").is_some());
     assert_eq!(catalogs.control_styles, vec![String::from("compact")]);
     for style in catalogs.styles.styles() {
-        assert!(!style.sidebar, "sidebar style leaked: {}", style.name);
+        assert!(
+            !style.sidebar.is_on(),
+            "sidebar style leaked: {}",
+            style.name
+        );
     }
 }
 

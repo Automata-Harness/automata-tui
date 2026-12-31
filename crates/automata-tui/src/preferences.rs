@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 /// The preferences schema version this build reads and writes.
 pub const SCHEMA_VERSION: u32 = 1;
 
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// User appearance preferences persisted between TUI runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,7 +156,6 @@ impl Preferences {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("preferences.toml");
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let temporary = parent.join(format!(
             ".{file_name}.tmp-{}-{}",
             std::process::id(),
