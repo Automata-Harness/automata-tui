@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! T-13 TUI terminal view state/golden tests.
 
-#![allow(clippy::expect_used, clippy::field_reassign_with_default)]
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -79,7 +77,8 @@ fn snapshot(observer: bool) -> Value {
 fn view(tab: Tab) -> ViewState {
     let mut view = ViewState::default();
     view.tab = tab;
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate")
+        .unwrap_or_else(|| panic!("bundled ayu-slate style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")

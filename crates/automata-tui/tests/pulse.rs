@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-#![allow(clippy::expect_used, clippy::field_reassign_with_default)]
-
 use automata_tui::style::StyleCatalog;
 use automata_tui::{ViewState, render_snapshot_view};
 use serde_json::json;
@@ -10,7 +8,7 @@ fn pulse_view() -> ViewState {
     view.style_spec = StyleCatalog::bundled()
         .get("pulse")
         .cloned()
-        .expect("pulse style");
+        .unwrap_or_else(|| panic!("bundled pulse style"));
     view
 }
 

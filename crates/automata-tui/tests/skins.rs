@@ -1,66 +1,3 @@
-// Recovered TUI client code predates strict clippy adoption; covered by TUI gate tests.
-#![allow(
-    clippy::assert_is_empty,
-    clippy::assigning_clones,
-    clippy::bool_assert_comparison,
-    clippy::bool_to_int_with_if,
-    clippy::branches_sharing_code,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::collapsible_if,
-    clippy::collapsible_match,
-    dead_code,
-    clippy::derivable_impls,
-    clippy::doc_link_with_quotes,
-    clippy::doc_markdown,
-    clippy::double_must_use,
-    clippy::empty_line_after_doc_comments,
-    clippy::expect_used,
-    clippy::field_reassign_with_default,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::future_not_send,
-    clippy::if_not_else,
-    clippy::if_same_then_else,
-    clippy::items_after_statements,
-    clippy::manual_assert_eq,
-    clippy::manual_checked_ops,
-    clippy::manual_clamp,
-    clippy::manual_div_ceil,
-    clippy::manual_is_multiple_of,
-    clippy::manual_is_variant_and,
-    clippy::map_unwrap_or,
-    clippy::match_like_matches_macro,
-    clippy::match_same_arms,
-    clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
-    clippy::needless_borrow,
-    clippy::needless_continue,
-    clippy::needless_pass_by_ref_mut,
-    clippy::needless_pass_by_value,
-    clippy::nonminimal_bool,
-    clippy::option_if_let_else,
-    clippy::or_fun_call,
-    clippy::semicolon_if_nothing_returned,
-    clippy::significant_drop_in_scrutinee,
-    clippy::significant_drop_tightening,
-    clippy::single_char_pattern,
-    clippy::single_match_else,
-    clippy::struct_excessive_bools,
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::uninlined_format_args,
-    clippy::unnested_or_patterns,
-    clippy::unnecessary_join,
-    clippy::unreadable_literal,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    clippy::unwrap_used,
-    clippy::useless_format,
-    clippy::useless_let_if_seq
-)]
-
 use std::collections::BTreeSet;
 
 use automata_tui::buffer::Colour;
@@ -166,7 +103,7 @@ fn every_skin_renders_with_only_its_palette_colours() {
             .themes
             .get(theme_name)
             .unwrap_or_else(|_| panic!("skin {} has no bundled theme {theme_name}", style.name));
-        let rendered_theme = automata_tui::render::resolved_style_theme(&style.name, &theme);
+        let rendered_theme = automata_tui::render::resolved_style_theme(&style.name, theme);
         let allowed = palette_of(&rendered_theme);
         for (width, height) in [(160, 44), (80, 24)] {
             let mut view = ViewState::default();
@@ -374,7 +311,7 @@ fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
     let catalogs = UiCatalogs::bundled();
     let theme = catalogs.themes.get("ayu-slate").expect("ayu-slate theme");
     let diff = "diff --git a/src/stream/parser.py b/src/stream/parser.py\n--- a/src/stream/parser.py\n+++ b/src/stream/parser.py\n@@ -186,7 +186,8 @@ def feed(chunk):\n-    if guess_kind(entry):\n-        commit(entry)\n+    if block.closed and block.valid:\n+        dispatch(entry)\n+    else:\n+        assembler.queue(entry)\n";
-    let lines = automata_tui::paint::highlighted_diff_lines(diff, &theme, None, 80);
+    let lines = automata_tui::paint::highlighted_diff_lines(diff, theme, None, 80);
     assert!(
         lines.iter().any(|line| line.gutter == '@'),
         "hunk header present"
@@ -471,9 +408,14 @@ fn cell_at(buffer: &automata_tui::CellBuffer, needle: &str, sub: &str) -> automa
         .find(|y| buffer.row_text(*y).contains(needle))
         .unwrap_or_else(|| panic!("missing row containing {needle:?}:\n{}", buffer.as_text()));
     let row_text = buffer.row_text(row);
-    let byte = row_text.find(sub).expect("substring column");
+    let byte = row_text
+        .find(sub)
+        .unwrap_or_else(|| panic!("missing substring {sub:?} in {row_text:?}"));
     let col = row_text[..byte].chars().count();
-    buffer.cell(col, row).expect("cell").clone()
+    buffer
+        .cell(col, row)
+        .unwrap_or_else(|| panic!("missing cell at {col},{row}"))
+        .clone()
 }
 
 #[test]

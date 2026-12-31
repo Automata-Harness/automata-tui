@@ -1,9 +1,3 @@
-#![allow(
-    clippy::expect_used,
-    clippy::field_reassign_with_default,
-    clippy::needless_pass_by_value
-)]
-
 //! The goal plugin owns both the /goal command and its sidebar rendering.
 
 use automata_tui::{ViewState, render_snapshot_view};

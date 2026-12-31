@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::field_reassign_with_default)]
-
 use automata_tui::tabs::Tab;
 use automata_tui::{ViewState, render_snapshot_view};
 use serde_json::json;
@@ -37,7 +35,8 @@ fn base_snapshot() -> serde_json::Value {
 fn view(tab: Tab) -> ViewState {
     let mut view = ViewState::default();
     view.tab = tab;
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate")
+        .unwrap_or_else(|| panic!("bundled ayu-slate style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")

@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::field_reassign_with_default)]
-
 use automata_tui::buffer::Colour;
 use automata_tui::custom::UiCatalogs;
 use automata_tui::preferences::Preferences;
@@ -23,12 +21,12 @@ fn temp_dir(label: &str) -> PathBuf {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos())
     ));
-    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("create temp dir: {error}"));
     dir
 }
 
 fn cleanup(dir: &Path) {
-    fs::remove_dir_all(dir).expect("remove temp dir");
+    fs::remove_dir_all(dir).unwrap_or_else(|error| panic!("remove temp dir: {error}"));
 }
 
 fn view_for(style_name: &str, theme_name: &str, transparent: bool) -> ViewState {
