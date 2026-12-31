@@ -16,6 +16,7 @@ pub mod image_protocol;
 pub mod input;
 pub mod interactive;
 pub mod keymap;
+pub mod options;
 pub mod paint;
 pub mod preferences;
 pub mod render;

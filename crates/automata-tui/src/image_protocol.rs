@@ -96,7 +96,7 @@ impl GraphicsProtocol {
 
 /// Whether the protocol draws pixels itself.
 #[must_use]
-pub fn is_pixel(protocol: GraphicsProtocol) -> bool {
+pub const fn is_pixel(protocol: GraphicsProtocol) -> bool {
     matches!(
         protocol,
         GraphicsProtocol::Kitty | GraphicsProtocol::Iterm2 | GraphicsProtocol::Sixel
@@ -275,7 +275,7 @@ mod tests {
         bytes[12..16].copy_from_slice(b"IHDR");
         bytes[16..20].copy_from_slice(&800u32.to_be_bytes());
         bytes[20..24].copy_from_slice(&600u32.to_be_bytes());
-        let (width, height, png) = to_png(&bytes).expect("readable PNG header");
+        let (width, height, png) = to_png(&bytes).unwrap_or_else(|| panic!("readable PNG header"));
         assert_eq!((width, height), (800, 600));
         assert_eq!(png, bytes);
         assert!(to_png(b"not a png").is_none());

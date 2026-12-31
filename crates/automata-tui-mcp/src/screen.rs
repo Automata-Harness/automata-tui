@@ -9,6 +9,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use vt100::{Color, Screen};
 
+/// Whether a structured JSON snapshot includes the cell array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncludeCells {
+    Included,
+    Omitted,
+}
+
+impl IncludeCells {
+    const fn includes_cells(self) -> bool {
+        matches!(self, Self::Included)
+    }
+}
+
+impl From<bool> for IncludeCells {
+    fn from(include_cells: bool) -> Self {
+        if include_cells {
+            Self::Included
+        } else {
+            Self::Omitted
+        }
+    }
+}
+
 /// Emphasis flags for a terminal cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellEmphasis {
@@ -192,7 +215,7 @@ impl ScreenSnapshot {
 
     /// Structured JSON representation (without the huge cells array by default).
     #[must_use]
-    pub fn to_json(&self, include_cells: bool) -> Value {
+    pub fn to_json(&self, include_cells: IncludeCells) -> Value {
         let mut value = json!({
             "cols": self.cols,
             "rows": self.rows,
@@ -213,7 +236,7 @@ impl ScreenSnapshot {
             "frame_seq": self.frame_seq,
             "frame_hash": self.frame_hash,
         });
-        if include_cells {
+        if include_cells.includes_cells() {
             value["cells"] = serde_json::to_value(&self.cells).unwrap_or(Value::Null);
         }
         value
@@ -414,7 +437,7 @@ impl ScreenSnapshot {
             .map_err(|error| format!("{}: {error}", ansi_path.display()))?;
         fs::write(
             &json_path,
-            serde_json::to_string_pretty(&self.to_json(true)).unwrap_or_default(),
+            serde_json::to_string_pretty(&self.to_json(IncludeCells::Included)).unwrap_or_default(),
         )
         .map_err(|error| format!("{}: {error}", json_path.display()))?;
         self.save_svg(&svg_path)?;
@@ -519,7 +542,7 @@ pub fn diff_snapshots(before: &ScreenSnapshot, after: &ScreenSnapshot) -> Value 
 }
 
 /// Common symbols that the bundled 8x8 font does not carry.
-fn symbol_glyph(ch: char) -> Option<[u8; 8]> {
+const fn symbol_glyph(ch: char) -> Option<[u8; 8]> {
     Some(match ch {
         '●' => [0x3c, 0x7e, 0xff, 0xff, 0xff, 0xff, 0x7e, 0x3c],
         '○' => [0x3c, 0x42, 0x81, 0x81, 0x81, 0x81, 0x42, 0x3c],

@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use vt100::{Callbacks, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
 
-use crate::screen::ScreenSnapshot;
+use crate::screen::{IncludeCells, ScreenSnapshot};
 
 const START_SYNC: &[u8] = b"\x1b[?2026h";
 const END_SYNC: &[u8] = b"\x1b[?2026l";
@@ -108,7 +108,7 @@ pub struct TerminalModes {
     pub display: TerminalDisplayModes,
 }
 
-fn mouse_mode_name(mode: MouseProtocolMode) -> &'static str {
+const fn mouse_mode_name(mode: MouseProtocolMode) -> &'static str {
     match mode {
         MouseProtocolMode::None => "none",
         MouseProtocolMode::Press => "press",
@@ -118,7 +118,7 @@ fn mouse_mode_name(mode: MouseProtocolMode) -> &'static str {
     }
 }
 
-fn mouse_encoding_name(encoding: MouseProtocolEncoding) -> &'static str {
+const fn mouse_encoding_name(encoding: MouseProtocolEncoding) -> &'static str {
     match encoding {
         MouseProtocolEncoding::Default => "default",
         MouseProtocolEncoding::Utf8 => "utf8",
@@ -126,7 +126,7 @@ fn mouse_encoding_name(encoding: MouseProtocolEncoding) -> &'static str {
     }
 }
 
-fn cursor_style_name(style: CursorStyle) -> (&'static str, bool) {
+const fn cursor_style_name(style: CursorStyle) -> (&'static str, bool) {
     match style {
         CursorStyle::Default => ("default", false),
         CursorStyle::BlinkBlock => ("block", true),
@@ -544,7 +544,7 @@ pub struct Timeline {
 
 impl Timeline {
     #[must_use]
-    pub fn new(started: Instant) -> Self {
+    pub const fn new(started: Instant) -> Self {
         Self {
             frames: VecDeque::new(),
             started,
@@ -616,7 +616,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 /// Minimal standard base64 decoder for OSC 52 writes.
 #[must_use]
 pub fn base64_decode(bytes: &[u8]) -> Option<Vec<u8>> {
-    fn value(byte: u8) -> Option<u8> {
+    const fn value(byte: u8) -> Option<u8> {
         match byte {
             b'A'..=b'Z' => Some(byte - b'A'),
             b'a'..=b'z' => Some(byte - b'a' + 26),
@@ -888,7 +888,7 @@ impl TerminalCore {
 
     /// Whether a synchronized update is currently buffered.
     #[must_use]
-    pub fn sync_active(&self) -> bool {
+    pub const fn sync_active(&self) -> bool {
         self.sync_active
     }
 }
@@ -953,9 +953,28 @@ pub fn color_hex(rgb: (u8, u8, u8)) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
 }
 
+/// Whether a frame summary includes the full screen snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameDetail {
+    Full,
+    Summary,
+}
+
+impl FrameDetail {
+    const fn is_full(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
+impl From<bool> for FrameDetail {
+    fn from(full: bool) -> Self {
+        if full { Self::Full } else { Self::Summary }
+    }
+}
+
 /// Summary value for a frame record.
 #[must_use]
-pub fn frame_summary(record: &FrameRecord, full: bool) -> Value {
+pub fn frame_summary(record: &FrameRecord, full: FrameDetail) -> Value {
     let screen = &record.screen;
     let mut value = json!({
         "seq": record.seq,
@@ -970,15 +989,15 @@ pub fn frame_summary(record: &FrameRecord, full: bool) -> Value {
         "frame_hash": screen.frame_hash,
         "text": screen.text,
     });
-    if full {
-        value["screen"] = screen.to_json(true);
+    if full.is_full() {
+        value["screen"] = screen.to_json(IncludeCells::Included);
     }
     value
 }
 
 /// Clone a timeline slice for MCP responses.
 #[must_use]
-pub fn timeline_json(timeline: &Timeline, since: u64, limit: usize, full: bool) -> Value {
+pub fn timeline_json(timeline: &Timeline, since: u64, limit: usize, full: FrameDetail) -> Value {
     let frames: Vec<Value> = timeline
         .frames
         .iter()
@@ -1065,19 +1084,27 @@ mod tests {
         let mut core = core();
         core.process(b"hi", "test");
         assert_eq!(
-            core.answer_query(&Query::CursorPosition).unwrap().bytes,
+            core.answer_query(&Query::CursorPosition)
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[1;3R"
         );
         assert_eq!(
-            core.answer_query(&Query::Da1).unwrap().bytes,
+            core.answer_query(&Query::Da1)
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?62;22c"
         );
         assert_eq!(
-            core.answer_query(&Query::DsrStatus).unwrap().bytes,
+            core.answer_query(&Query::DsrStatus)
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[0n"
         );
         assert_eq!(
-            core.answer_query(&Query::OscColor(10)).unwrap().bytes,
+            core.answer_query(&Query::OscColor(10))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b]10;rgb:e6e6/e8e8/eeee\x1b\\"
         );
         let queries = scan(&core, b"\x1b[6n\x1b[c\x1b[>0c\x1b[?1004$p");
@@ -1132,7 +1159,10 @@ mod tests {
             ])]
         );
         let encoded = base64_encode(b"hello world");
-        assert_eq!(base64_decode(encoded.as_bytes()).unwrap(), b"hello world");
+        assert_eq!(
+            base64_decode(encoded.as_bytes()).unwrap_or_else(|| panic!("unexpected None")),
+            b"hello world"
+        );
     }
 
     #[test]
@@ -1142,15 +1172,21 @@ mod tests {
         scan(&core, bytes);
         core.process(bytes, "test");
         assert_eq!(
-            core.answer_query(&Query::Decrqm(2004)).unwrap().bytes,
+            core.answer_query(&Query::Decrqm(2004))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?2004;1$y"
         );
         assert_eq!(
-            core.answer_query(&Query::Decrqm(1004)).unwrap().bytes,
+            core.answer_query(&Query::Decrqm(1004))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?1004;2$y"
         );
         assert_eq!(
-            core.answer_query(&Query::Decrqm(9999)).unwrap().bytes,
+            core.answer_query(&Query::Decrqm(9999))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?9999;0$y"
         );
     }

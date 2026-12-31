@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use automata_mcp::gate::{Basis, Call, Gate, Verdict};
-use automata_mcp::server::{Reach, Refusal, Server, Tool, Tools};
+use automata_mcp::server::{Reach, Refusal, Server, Tool, Tools, WriteAccess};
 use serde_json::{Value, json};
 
+use crate::screen::IncludeCells;
 use crate::session::SessionManager;
 
 /// Development-only gate: the TUI MCP server is a local test harness.
@@ -17,7 +18,7 @@ pub struct AllowTui {
 impl AllowTui {
     /// Build the allow gate.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { _private: () }
     }
 }
@@ -112,7 +113,7 @@ fn open_schema() -> Value {
 }
 
 impl TuiTools {
-    fn screen_result(&self, session: &str, include_cells: bool) -> Result<Value, Refusal> {
+    fn screen_result(&self, session: &str, include_cells: IncludeCells) -> Result<Value, Refusal> {
         let guard = self.sessions.lock().map_err(|_| poisoned())?;
         let session = guard.get(session).map_err(refusal)?;
         let screen = session.screen();
@@ -612,10 +613,12 @@ impl TuiTools {
     ) -> Result<Value, Refusal> {
         match tool {
             "tui_screen" => {
-                let cells = arguments
-                    .get("cells")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let cells = IncludeCells::from(
+                    arguments
+                        .get("cells")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                );
                 self.screen_result(session, cells)
             }
             "tui_screenshot" => self.save_screenshot(session, arguments),
@@ -737,7 +740,7 @@ impl TuiTools {
                         .get("before")
                         .ok_or_else(|| refusal("`before` is required"))?;
                     let diff = session_ref.diff_against(before);
-                    let current = session_ref.screen().to_json(false);
+                    let current = session_ref.screen().to_json(IncludeCells::Omitted);
                     drop(guard);
                     (diff, current)
                 };
@@ -775,7 +778,7 @@ pub fn serve_stdio() -> Result<(), String> {
     let tools = Arc::new(TuiTools::new());
     let mut server = Server::new(Arc::new(AllowTui::new()))
         .with_tools(tools)
-        .with_writes(true);
+        .with_writes(WriteAccess::Enabled);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     server

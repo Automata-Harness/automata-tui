@@ -26,7 +26,8 @@ fn shared_ui_document_capabilities_and_fallback_for_tui() {
     assert!(caps.unsupported.iter().any(|kind| kind == "scene-ref"));
     assert!(caps.fallback);
 
-    let resolved = resolve_ui_document(fixtures::CROSS_SURFACE, &snapshot()).expect("resolve");
+    let resolved = resolve_ui_document(fixtures::CROSS_SURFACE, &snapshot())
+        .unwrap_or_else(|_| panic!("resolve"));
     assert_eq!(resolved.schema_version, 1);
     assert_eq!(resolved.surface, caps.surface);
     assert_eq!(resolved.fallback_count(), 1);
@@ -43,12 +44,14 @@ fn shared_ui_document_capabilities_and_fallback_for_tui() {
         ResolvedNode::Fallback { text, .. } => panic!("unexpected root fallback: {text}"),
     }
 
-    let tabs = resolve_ui_document(fixtures::SESSION_TABS, &snapshot()).expect("tabs");
+    let tabs =
+        resolve_ui_document(fixtures::SESSION_TABS, &snapshot()).unwrap_or_else(|_| panic!("tabs"));
     assert!(!tabs.has_fallback());
     assert_eq!(tabs.root.id(), "workspace.tabs");
     assert_eq!(tabs.root.kind(), automata_ui::document::Intrinsic::TabStrip);
 
     let error = resolve_ui_document(fixtures::INVALID_UNKNOWN_FIELD, &snapshot())
-        .expect_err("negative fixture");
+        .err()
+        .unwrap_or_else(|| panic!("negative fixture"));
     assert_eq!(error.code(), "document.unknown_field");
 }

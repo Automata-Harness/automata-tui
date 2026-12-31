@@ -9,6 +9,7 @@ use automata_ui::{SyntaxStyle, SyntaxTokens, Theme, ThemeCatalog, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::options::{CopyOnSelect, Transparency};
 use crate::preferences::Preferences;
 use crate::style::{StyleCatalog, StyleSpec};
 
@@ -138,16 +139,38 @@ pub(crate) const HOVER_CARD_FIELDS: [&str; 8] = [
     "context",
 ];
 
+/// Current boolean value used when a JSON field is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CurrentBool {
+    True,
+    False,
+}
+
+impl CurrentBool {
+    const fn is_true(self) -> bool {
+        matches!(self, Self::True)
+    }
+}
+
+impl From<bool> for CurrentBool {
+    fn from(value: bool) -> Self {
+        if value { Self::True } else { Self::False }
+    }
+}
+
 fn session_tabs_bool(
     object: &serde_json::Map<String, Value>,
     key: &str,
-    current: bool,
+    current: CurrentBool,
 ) -> Result<bool, String> {
-    object.get(key).map_or(Ok(current), |value| {
-        value
-            .as_bool()
-            .ok_or_else(|| format!("session_tabs '{key}' must be a boolean"))
-    })
+    object.get(key).map_or_else(
+        || Ok(current.is_true()),
+        |value| {
+            value
+                .as_bool()
+                .ok_or_else(|| format!("session_tabs '{key}' must be a boolean"))
+        },
+    )
 }
 
 fn session_tabs_usize(
@@ -222,7 +245,7 @@ fn parse_hover_card(value: &Value, current: &HoverCardSpec) -> Result<HoverCardS
             return Err(format!("unknown session_tabs hover_card field '{key}'"));
         }
     }
-    let enabled = session_tabs_bool(object, "enabled", current.enabled)?;
+    let enabled = session_tabs_bool(object, "enabled", CurrentBool::from(current.enabled))?;
     let max_width = session_tabs_usize(object, "max_width", current.max_width, 24, 80)?;
     let fields = match object.get("fields") {
         None => current.fields.clone(),
@@ -281,8 +304,13 @@ fn parse_session_tabs(value: &Value) -> Result<SessionTabsSpec, String> {
     let defaults = SessionTabsSpec::default();
     let width = session_tabs_usize(object, "width", defaults.width, 12, 32)?;
     let gap = session_tabs_usize(object, "gap", defaults.gap, 0, 2)?;
-    let show_index = session_tabs_bool(object, "show_index", defaults.show_index)?;
-    let show_status = session_tabs_bool(object, "show_status", defaults.show_status)?;
+    let show_index =
+        session_tabs_bool(object, "show_index", CurrentBool::from(defaults.show_index))?;
+    let show_status = session_tabs_bool(
+        object,
+        "show_status",
+        CurrentBool::from(defaults.show_status),
+    )?;
     let title_template = match object.get("title_template") {
         None => defaults.title_template,
         Some(value) => value
@@ -715,8 +743,8 @@ impl UiCatalogs {
         &self,
         theme: &str,
         style: &str,
-        transparent_background: bool,
-        copy_on_select: bool,
+        transparency: Transparency,
+        copy_on_select: CopyOnSelect,
         currency: Option<&str>,
     ) -> Result<(), String> {
         let Some(path) = self.preferences_path.as_ref() else {
@@ -725,8 +753,8 @@ impl UiCatalogs {
         let preferences = Preferences {
             theme: Some(theme.to_owned()),
             style: Some(style.to_owned()),
-            transparent_background,
-            copy_on_select,
+            transparent_background: transparency.is_transparent(),
+            copy_on_select: copy_on_select.is_enabled(),
             currency: currency
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -1206,11 +1234,16 @@ pub fn build_theme(base: &ThemeCatalog, value: &Value) -> Result<Theme, String> 
         }
         theme
     } else {
+        let mode = if spec.dark.unwrap_or(true) {
+            automata_ui::theme::ThemeMode::Dark
+        } else {
+            automata_ui::theme::ThemeMode::Light
+        };
         automata_ui::colour::theme_from_base16(
             name,
             &label,
             spec.description.as_deref().unwrap_or(""),
-            spec.dark.unwrap_or(true),
+            mode,
             &spec.base16,
         )
         .map_err(|error| format!("theme '{name}': {error}"))?
@@ -1315,7 +1348,7 @@ mod tests {
                 "syntax": {"keyword": "#ffb454"}
             }),
         )
-        .expect("valid custom theme");
+        .unwrap_or_else(|_| panic!("valid custom theme"));
         assert_eq!(theme.name, "custom-night");
         assert_eq!(theme.tokens.accent, "#ffb454");
         assert_eq!(theme.syntax.keyword, "#ffb454");
@@ -1341,14 +1374,15 @@ mod tests {
         let existing = UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("bundled ayu-slate")
+            .unwrap_or_else(|_| panic!("bundled ayu-slate"))
             .clone();
-        let tokens = serde_json::to_value(&existing.tokens).expect("tokens json");
+        let tokens =
+            serde_json::to_value(&existing.tokens).unwrap_or_else(|_| panic!("tokens json"));
         let rebuilt = build_theme(
             &base,
             &json!({"name": "ayu-slate", "dark": true, "tokens": tokens}),
         )
-        .expect("token-only overlay");
+        .unwrap_or_else(|_| panic!("token-only overlay"));
         assert_eq!(rebuilt.syntax.keyword, "#ff8f70");
         assert_eq!(rebuilt.syntax.string, "#a5e075");
     }
@@ -1362,13 +1396,13 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |time| time.as_nanos())
         ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|_| panic!("temp dir"));
         let style_path = dir.join("styles.json");
         std::fs::write(
             &style_path,
             r#"{"styles":[{"name":"file-compact","label":"File Compact","sidebar":false,"sidebar_width":20,"sidebar_min_width":100,"footer_hints":false}]}"#,
         )
-        .expect("write style");
+        .unwrap_or_else(|_| panic!("write style"));
         let theme_path = dir.join("themes.toml");
         std::fs::write(
             &theme_path,
@@ -1381,9 +1415,9 @@ accent = "#ff00aa"
 keyword = "#ff00aa"
 "##,
         )
-        .expect("write theme");
-        let mut catalogs =
-            UiCatalogs::load_files(Some(&style_path), Some(&theme_path)).expect("load files");
+        .unwrap_or_else(|_| panic!("write theme"));
+        let mut catalogs = UiCatalogs::load_files(Some(&style_path), Some(&theme_path))
+            .unwrap_or_else(|_| panic!("load files"));
         assert!(!catalogs.resolve_style("file-compact").sidebar.is_on());
         assert_eq!(catalogs.resolve_style("missing-style").name, "pulse");
         assert_eq!(
@@ -1410,13 +1444,13 @@ keyword = "#ff00aa"
                 "styles": [{"name": "plugin-new", "sidebar": false, "sidebar_width": 24, "sidebar_min_width": 90}],
                 "themes": [{"name": "plugin-new-theme", "base": "ayu-dark", "tokens": {"accent": "#00ffaa"}}]
             }))
-            .expect("non-conflicting plugin definitions still apply");
+            .unwrap_or_else(|_| panic!("non-conflicting plugin definitions still apply"));
         assert!(catalogs.styles.get("plugin-new").is_some());
         assert_eq!(
             catalogs
                 .themes
                 .get("plugin-new-theme")
-                .expect("theme")
+                .unwrap_or_else(|_| panic!("theme"))
                 .tokens
                 .accent,
             "#00ffaa"
@@ -1436,7 +1470,7 @@ keyword = "#ff00aa"
             &base,
             &json!({"name": "ok", "label": "  ", "syntax": {"keyword": "#ffb454"}}),
         )
-        .expect("theme");
+        .unwrap_or_else(|_| panic!("theme"));
         assert_eq!(ok.label, "ok");
         let mut catalogs = UiCatalogs::bundled();
         assert!(catalogs.apply_plugin_control(&json!(null)).is_err());
@@ -1481,7 +1515,7 @@ keyword = "#ff00aa"
                 "styles": [{"name": "p", "sidebar": true, "sidebar_width": 22, "sidebar_min_width": 90}],
                 "themes": [{"name": "pt", "base": "ayu-dark", "tokens": {"accent": "#ffb454"}}]
             }))
-            .expect("valid control");
+            .unwrap_or_else(|_| panic!("valid control"));
         assert_eq!(catalogs.plugin_hints, vec!["Alt-C controls"]);
         assert_eq!(catalogs.plugin_label.as_deref(), Some("Plugin"));
     }
@@ -1499,7 +1533,7 @@ keyword = "#ff00aa"
                 "themes": [{"name": "plugin-theme", "base": "ayu-dark", "tokens": {"accent": "#ffb454"}}],
                 "key_hints": ["Alt-C controls"]
             }))
-            .expect("control applies");
+            .unwrap_or_else(|_| panic!("control applies"));
         assert_eq!(catalogs.default_style.as_deref(), Some("pulse"));
         assert_eq!(catalogs.default_theme.as_deref(), Some("signal"));
         assert!(catalogs.styles.get("compact").is_some());
@@ -1507,7 +1541,7 @@ keyword = "#ff00aa"
             catalogs
                 .themes
                 .get("plugin-theme")
-                .expect("theme")
+                .unwrap_or_else(|_| panic!("theme"))
                 .tokens
                 .accent,
             "#ffb454"
@@ -1534,13 +1568,13 @@ keyword = "#ff00aa"
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |time| time.as_nanos())
         ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|_| panic!("temp dir"));
         let mut catalogs = UiCatalogs::bundled();
         catalogs.set_sources(None, None, vec![dir.clone()]);
         let mut theme = catalogs
             .themes
             .get("ayu-slate")
-            .expect("base theme")
+            .unwrap_or_else(|_| panic!("base theme"))
             .clone();
         theme.name = String::from("my-exact-theme");
         theme.label = String::from("My Exact Theme");
@@ -1554,11 +1588,18 @@ keyword = "#ff00aa"
         keyword.dim = false;
         keyword.reverse = false;
         theme.syntax_styles.insert(String::from("keyword"), keyword);
-        let path = catalogs.save_theme(&theme).expect("save theme");
+        let path = catalogs
+            .save_theme(&theme)
+            .unwrap_or_else(|_| panic!("save theme"));
         assert!(path.is_file());
-        let names = catalogs.load_skin_file(&path).expect("load saved theme");
+        let names = catalogs
+            .load_skin_file(&path)
+            .unwrap_or_else(|_| panic!("load saved theme"));
         assert_eq!(names, vec![String::from("my-exact-theme")]);
-        let loaded = catalogs.themes.get("my-exact-theme").expect("loaded theme");
+        let loaded = catalogs
+            .themes
+            .get("my-exact-theme")
+            .unwrap_or_else(|_| panic!("loaded theme"));
         assert_eq!(loaded.tokens.bg, "#112233");
         let style = loaded.syntax_style("keyword");
         assert_eq!(style.bg.as_deref(), Some("#221133"));
@@ -1584,7 +1625,7 @@ keyword = "#ff00aa"
                     "hover_card": {"max_width": 10, "fields": ["id", "context"]}
                 }
             }))
-            .expect("valid policy");
+            .unwrap_or_else(|_| panic!("valid policy"));
         assert_eq!(catalogs.session_tabs.width, 32);
         assert_eq!(catalogs.session_tabs.gap, 2);
         assert!(catalogs.session_tabs.show_index);
@@ -1624,7 +1665,7 @@ keyword = "#ff00aa"
         }
         catalogs
             .apply_plugin_control(&json!({"session_tabs": {"hover_card": false}}))
-            .expect("hover card can be hidden");
+            .unwrap_or_else(|_| panic!("hover card can be hidden"));
         assert!(!catalogs.session_tabs.hover_card.enabled);
     }
     #[test]
@@ -1647,7 +1688,10 @@ keyword = "#ff00aa"
                 .iter()
                 .any(|name| name == "tokyo-night-storm")
         );
-        let dracula = catalogs.themes.get("dracula").expect("dracula");
+        let dracula = catalogs
+            .themes
+            .get("dracula")
+            .unwrap_or_else(|_| panic!("dracula"));
         assert!(dracula.syntax_style("constant.builtin").bg.is_some());
         assert_ne!(
             dracula.syntax_style("function.call").fg,

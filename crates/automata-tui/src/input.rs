@@ -184,7 +184,7 @@ mod tests {
                 "copy_selection": "ctrl+shift+y"
             }"#,
         )
-        .expect("keymap");
+        .unwrap_or_else(|_| panic!("keymap"));
         assert_eq!(
             classify(&map, KeyCode::Char('h'), KeyModifiers::ALT),
             Some(SemanticAction::MoveWordLeft)

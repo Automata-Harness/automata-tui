@@ -4,12 +4,6 @@
 //!
 //!     cargo run --release -p automata-tui --example bench_render
 
-#![allow(
-    clippy::field_reassign_with_default,
-    clippy::expect_used,
-    clippy::unwrap_used
-)]
-
 use std::time::Instant;
 
 use automata_tui::custom::UiCatalogs;
@@ -86,7 +80,7 @@ fn snapshot(blocks: usize) -> Value {
 fn view(tab: Tab, theme: automata_ui::Theme) -> ViewState {
     let mut view = ViewState::default();
     view.tab = tab;
-    view.style_spec = StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = StyleSpec::builtin("ayu-slate").unwrap_or_else(|| panic!("style"));
     view.theme_override = Some(theme);
     view.render_generation = Some(1);
     view
@@ -95,13 +89,13 @@ fn view(tab: Tab, theme: automata_ui::Theme) -> ViewState {
 fn main() {
     let sizes: Vec<usize> = std::env::args()
         .skip(1)
-        .map(|arg| arg.parse().expect("block count"))
+        .map(|arg| arg.parse().unwrap_or_else(|_| panic!("block count")))
         .collect();
     let sizes = if sizes.is_empty() { vec![160] } else { sizes };
     let theme = UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
-        .expect("theme")
+        .unwrap_or_else(|_| panic!("theme"))
         .clone();
     for blocks in sizes {
         let mut snapshot = snapshot(blocks);

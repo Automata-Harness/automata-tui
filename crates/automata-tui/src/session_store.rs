@@ -214,7 +214,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
         ));
-        std::fs::create_dir_all(&directory).expect("scratch directory");
+        std::fs::create_dir_all(&directory).unwrap_or_else(|_| panic!("scratch directory"));
         directory
     }
 
@@ -223,10 +223,10 @@ mod tests {
         let workspace = scratch("instances");
         SessionStore::open(&workspace, "one")
             .save("sess_one")
-            .expect("one");
+            .unwrap_or_else(|_| panic!("one"));
         SessionStore::open(&workspace, "two")
             .save("sess_two")
-            .expect("two");
+            .unwrap_or_else(|_| panic!("two"));
         assert_eq!(
             SessionStore::open(&workspace, "one").load().as_deref(),
             Some("sess_one")
@@ -236,7 +236,7 @@ mod tests {
             Some("sess_two")
         );
         let text = std::fs::read_to_string(workspace.join(".automata/state/tui-sessions.json"))
-            .expect("store file");
+            .unwrap_or_else(|_| panic!("store file"));
         assert!(text.contains("sess_one") && text.contains("sess_two"));
         let _ = std::fs::remove_dir_all(&workspace);
     }
@@ -250,7 +250,7 @@ mod tests {
                 scope.spawn(move || {
                     SessionStore::open(&workspace, &format!("client-{index}"))
                         .save(&format!("sess_{index}"))
-                        .expect("save");
+                        .unwrap_or_else(|_| panic!("save"));
                 });
             }
         });
@@ -269,12 +269,13 @@ mod tests {
     fn a_malformed_store_is_ignored_and_replaced() {
         let workspace = scratch("malformed");
         let path = workspace.join(".automata/state/tui-sessions.json");
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("state dir");
-        std::fs::write(&path, "{not json").expect("malformed file");
+        std::fs::create_dir_all(path.parent().unwrap_or_else(|| panic!("parent")))
+            .unwrap_or_else(|_| panic!("state dir"));
+        std::fs::write(&path, "{not json").unwrap_or_else(|_| panic!("malformed file"));
         assert_eq!(SessionStore::open(&workspace, "one").load(), None);
         SessionStore::open(&workspace, "one")
             .save("sess_fresh")
-            .expect("replace");
+            .unwrap_or_else(|_| panic!("replace"));
         assert_eq!(
             SessionStore::open(&workspace, "one").load().as_deref(),
             Some("sess_fresh")

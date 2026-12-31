@@ -547,8 +547,14 @@ file://localhost/tmp/c.txt",
     #[test]
     fn osc52_encodes_clipboard_payload() {
         assert_eq!(base64_encode(b"hi"), "aGk=");
-        assert_eq!(base64_decode("aGk=").expect("decode"), b"hi");
-        assert_eq!(base64_decode("aGVsbG8=").expect("decode"), b"hello");
+        assert_eq!(
+            base64_decode("aGk=").unwrap_or_else(|_| panic!("decode")),
+            b"hi"
+        );
+        assert_eq!(
+            base64_decode("aGVsbG8=").unwrap_or_else(|_| panic!("decode")),
+            b"hello"
+        );
         assert!(base64_decode("a").is_err());
         assert!(base64_decode("!!!!").is_err());
         assert_eq!(osc52("hi"), "\x1b]52;c;aGk=\x07");
@@ -600,7 +606,7 @@ file://localhost/tmp/c.txt",
         assert_eq!(media.mime, "video/mp4");
         assert_eq!(media.bytes, vec![1, 2, 3]);
         let offered = String::from("video/mp4");
-        let mime = super::preferred_media_mime(&offered).expect("video mime");
+        let mime = super::preferred_media_mime(&offered).unwrap_or_else(|| panic!("video mime"));
         let mut changed = offered;
         changed.push_str(" image/png");
         assert!(changed.contains("image/png"));

@@ -5,6 +5,7 @@ use automata_ui::tokens::{self, AnsiColour, ButtonVariant, SemanticCellKind, Sta
 
 use crate::buffer::{CellBuffer, Colour, Style};
 use crate::highlighter::{self, Language, SyntaxRole};
+use crate::options::Transparency;
 
 /// A rectangular cell area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,22 +18,22 @@ pub struct Rect {
 
 impl Rect {
     #[must_use]
-    pub fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
         Self { x, y, w, h }
     }
 
     #[must_use]
-    pub fn right(&self) -> usize {
+    pub const fn right(&self) -> usize {
         self.x + self.w
     }
 
     #[must_use]
-    pub fn bottom(&self) -> usize {
+    pub const fn bottom(&self) -> usize {
         self.y + self.h
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.w == 0 || self.h == 0
     }
 }
@@ -108,8 +109,13 @@ pub fn solid(theme: &Theme, bg_role: &str, fg_role: &str) -> Style {
 /// Widgets that stay opaque (session tabs, modals, selection rows) keep
 /// `solid` regardless of the preference.
 #[must_use]
-pub fn widget_surface(theme: &Theme, transparent: bool, bg_role: &str, fg_role: &str) -> Style {
-    if transparent {
+pub fn widget_surface(
+    theme: &Theme,
+    transparency: Transparency,
+    bg_role: &str,
+    fg_role: &str,
+) -> Style {
+    if transparency.is_transparent() {
         fg(theme, fg_role)
     } else {
         solid(theme, bg_role, fg_role)
@@ -283,7 +289,7 @@ pub fn write_row_ends(
 /// Characters that can host a soft break inside an overlong word (paths,
 /// URLs, hyphenated or dotted identifiers) without splitting a plain word.
 #[must_use]
-pub fn is_soft_wrap_break(ch: char) -> bool {
+pub const fn is_soft_wrap_break(ch: char) -> bool {
     matches!(
         ch,
         '/' | '\\'

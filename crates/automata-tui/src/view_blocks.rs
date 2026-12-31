@@ -9,11 +9,12 @@ use serde_json::Value;
 
 use crate::buffer::{CellBuffer, Style};
 use crate::highlighter::Language;
+use crate::options::{CellDefault, TabNumbering, Transparency};
 use crate::paint::{
     Rect, clip, fg, fill, highlighted_code_lines_for, rule, solid, thousands, width, wrap, write,
     write_right, write_spans,
 };
-use crate::render::ViewState;
+use crate::render::{Selected, ViewState};
 use crate::views::{
     cell_default_expanded, cell_key, cell_language, cell_summary, empty_state, fence_aware_lines,
     heading, live_output_tail, number, repl_cells, repl_cells_len, run_key, state_style, text,
@@ -26,16 +27,78 @@ struct Document {
     toggles: Vec<(usize, String)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawMode {
+    Raw,
+    Rendered,
+}
+
+impl RawMode {
+    const fn is_raw(self) -> bool {
+        matches!(self, Self::Raw)
+    }
+}
+
+impl From<bool> for RawMode {
+    fn from(raw: bool) -> Self {
+        if raw { Self::Raw } else { Self::Rendered }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellExpanded {
+    Expanded,
+    Collapsed,
+}
+
+impl CellExpanded {
+    const fn is_expanded(self) -> bool {
+        matches!(self, Self::Expanded)
+    }
+}
+
+impl From<bool> for CellExpanded {
+    fn from(expanded: bool) -> Self {
+        if expanded {
+            Self::Expanded
+        } else {
+            Self::Collapsed
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObserverMode {
+    Observer,
+    Standard,
+}
+
+impl ObserverMode {
+    const fn is_observer(self) -> bool {
+        matches!(self, Self::Observer)
+    }
+}
+
+impl From<bool> for ObserverMode {
+    fn from(observer: bool) -> Self {
+        if observer {
+            Self::Observer
+        } else {
+            Self::Standard
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct DocumentKey {
     generation: u64,
     kind: u8,
     width: usize,
     selected: usize,
-    raw: bool,
+    raw: RawMode,
     expanded_cells: Vec<String>,
     collapsed_cells: Vec<String>,
-    transparent: bool,
+    transparent: Transparency,
     theme: String,
 }
 
@@ -55,8 +118,8 @@ fn document_cache_key(
     kind: u8,
     width: usize,
     selected: usize,
-    raw: bool,
-    transparent: bool,
+    raw: RawMode,
+    transparent: Transparency,
     theme: &Theme,
 ) -> Option<DocumentKey> {
     let generation = view.render_generation?;
@@ -217,7 +280,7 @@ fn repl_document(
 ) -> Rc<Document> {
     cached_document(key, || {
         let cells = repl_cells(snapshot);
-        let raw = view.detail.repl_raw;
+        let raw = RawMode::from(view.detail.repl_raw);
         let bg = if view.display.transparent_background {
             fg(theme, "text")
         } else {
@@ -228,14 +291,16 @@ fn repl_document(
         let mut offset = 0usize;
         for (index, cell) in cells.iter().copied().enumerate() {
             let cell_key = cell_key(cell, index);
-            let expanded = view.cell_is_expanded(&cell_key, cell_default_expanded(cell));
+            let expanded = CellExpanded::from(
+                view.cell_is_expanded(&cell_key, CellDefault::from(cell_default_expanded(cell))),
+            );
             let (lines, toggle_offset) = repl_lines(
                 cell,
                 theme,
                 width_cols,
                 bg,
                 raw,
-                index == selected,
+                Selected::from(index == selected),
                 expanded,
             );
             if let Some(toggle_offset) = toggle_offset {
@@ -567,7 +632,7 @@ fn context_document(
     theme: &Theme,
     selected: usize,
     width_cols: usize,
-    transparent: bool,
+    transparent: Transparency,
     key: Option<DocumentKey>,
 ) -> Rc<Document> {
     cached_document(key, || {
@@ -638,11 +703,11 @@ fn repl_lines(
     theme: &Theme,
     width_cols: usize,
     bg: Style,
-    raw: bool,
-    selected: bool,
-    expanded: bool,
+    raw: RawMode,
+    selected: Selected,
+    expanded: CellExpanded,
 ) -> (Vec<BlockLine>, Option<usize>) {
-    let border = if selected {
+    let border = if selected.is_selected() {
         fg(theme, "accent")
     } else {
         fg(theme, "border")
@@ -650,7 +715,11 @@ fn repl_lines(
     let inner_w = width_cols.saturating_sub(4);
     let n = number(cell, "n");
     let state = text(cell, "state");
-    let marker = if expanded { "\u{25be}" } else { "\u{25b8}" };
+    let marker = if expanded.is_expanded() {
+        "\u{25be}"
+    } else {
+        "\u{25b8}"
+    };
     let title = format!(
         " {marker} REPL cell {n} \u{00b7} {} ",
         cell_state_label(state)
@@ -661,13 +730,13 @@ fn repl_lines(
         text(cell, "duration")
     );
     let badge = badge.trim_end_matches(" \u{00b7} ");
-    let summary = if raw {
+    let summary = if raw.is_raw() {
         String::from("raw JSON")
     } else {
         cell_summary(cell)
     };
     let code = text(cell, "code");
-    let has_output = !raw
+    let has_output = !raw.is_raw()
         && (!text(cell, "stdout").trim_end().is_empty()
             || !text(cell, "result").trim().is_empty()
             || !text(cell, "traceback").trim().is_empty()
@@ -675,7 +744,7 @@ fn repl_lines(
                 .get("annotations")
                 .and_then(Value::as_array)
                 .is_some_and(|items| !items.is_empty()));
-    let has_body = raw || !code.is_empty() || has_output;
+    let has_body = raw.is_raw() || !code.is_empty() || has_output;
     let mut lines = vec![
         BlockLine::split(
             title,
@@ -687,7 +756,7 @@ fn repl_lines(
         BlockLine::rule(width_cols, border, bg),
     ];
     let toggle_offset = has_body.then_some(0);
-    if expanded {
+    if expanded.is_expanded() {
         lines.extend(repl_expanded_lines(cell, theme, raw, inner_w, bg));
     } else {
         lines.extend(repl_collapsed_lines(
@@ -701,12 +770,12 @@ fn repl_lines(
 fn repl_expanded_lines(
     cell: &Value,
     theme: &Theme,
-    raw: bool,
+    raw: RawMode,
     inner_w: usize,
     bg: Style,
 ) -> Vec<BlockLine> {
     let mut lines = Vec::new();
-    if raw {
+    if raw.is_raw() {
         let pretty = serde_json::to_string_pretty(cell).unwrap_or_default();
         for spans in
             highlighted_code_lines_for(&pretty, crate::highlighter::Language::Json, theme, inner_w)
@@ -779,7 +848,7 @@ fn repl_expanded_lines(
 fn repl_collapsed_lines(
     cell: &Value,
     theme: &Theme,
-    raw: bool,
+    raw: RawMode,
     state: &str,
     summary: &str,
     inner_w: usize,
@@ -794,7 +863,7 @@ fn repl_collapsed_lines(
             2,
         ));
     }
-    if state == "running" && !raw {
+    if state == "running" && !raw.is_raw() {
         for line in live_output_tail(cell, 3) {
             for wrapped in wrap(&line, inner_w.saturating_sub(2)) {
                 lines.push(BlockLine::text(
@@ -1441,11 +1510,11 @@ fn terminal_cells_header<'a>(
     terminal_id: &str,
     theme: &Theme,
     bg: Style,
-    observer: bool,
+    observer: ObserverMode,
     omitted: usize,
 ) -> (Vec<BlockLine>, &'a str) {
     let mut lines = Vec::new();
-    if observer {
+    if observer.is_observer() {
         lines.push(BlockLine::text(
             "OBSERVER \u{00b7} READ-ONLY \u{00b7} no input/run/terminate",
             fg(theme, "warning").bold(),
@@ -1467,7 +1536,7 @@ fn terminal_cells_header<'a>(
     if unread > 0 {
         let _ = write!(header, " \u{00b7} {unread} unread");
     }
-    if observer {
+    if observer.is_observer() {
         header.push_str(" \u{00b7} READ-ONLY");
     }
     lines.push(BlockLine::text(header, fg(theme, "accent").bold(), bg, 0));
@@ -1524,8 +1593,14 @@ fn terminal_cells_lines(
             .get("read_only")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-    let (mut lines, state) =
-        terminal_cells_header(terminal, terminal_id, theme, bg, observer, omitted);
+    let (mut lines, state) = terminal_cells_header(
+        terminal,
+        terminal_id,
+        theme,
+        bg,
+        ObserverMode::from(observer),
+        omitted,
+    );
     let mut toggles = Vec::new();
     if cells.is_empty() {
         lines.push(BlockLine::text(
@@ -1539,7 +1614,7 @@ fn terminal_cells_lines(
     for (index, cell) in cells.iter().enumerate() {
         let key = run_key(terminal_id, &cell.run_id);
         let default_open = cell.state == "error" || cell.state == "failed";
-        let expanded = view.cell_is_expanded(&key, default_open);
+        let expanded = view.cell_is_expanded(&key, CellDefault::from(default_open));
         let offset = lines.len();
         let (cell_lines, toggle_offset) = terminal_cell_lines(&TerminalCellArgs {
             cell,
@@ -1589,7 +1664,7 @@ struct TerminalTabsArgs<'a> {
     body_y: usize,
     status_y: usize,
     selected: usize,
-    numbered: bool,
+    numbering: TabNumbering,
     tabs: Vec<(usize, usize, usize, usize)>,
 }
 
@@ -1615,7 +1690,7 @@ fn render_terminal_tabs(
             .and_then(Value::as_str)
             .unwrap_or("idle");
         let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
-        let label = crate::render::terminal_tab_label(index, id, state, unread, args.numbered);
+        let label = crate::render::terminal_tab_label(index, id, state, unread, args.numbering);
         let active = index == args.selected;
         let (background, foreground) = if active {
             (solid(args.theme, "accent", "bg"), "bg")
@@ -1654,8 +1729,8 @@ fn render_terminal_repl(
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let selected = view.repl_selected.min(terminal_count.saturating_sub(1));
-    let numbered = view.style_spec.tabs == crate::style::TabStyle::Numbered;
-    let (tabs, tab_rows) = crate::render::terminal_tab_layout(snapshot, area.w, numbered);
+    let numbering = TabNumbering::from(view.style_spec.tabs == crate::style::TabStyle::Numbered);
+    let (tabs, tab_rows) = crate::render::terminal_tab_layout(snapshot, area.w, numbering);
     render_terminal_tabs(
         buffer,
         &TerminalTabsArgs {
@@ -1665,7 +1740,7 @@ fn render_terminal_repl(
             body_y,
             status_y,
             selected,
-            numbered,
+            numbering,
             tabs,
         },
         regions,
@@ -1688,8 +1763,8 @@ fn render_terminal_repl(
         2,
         pane.w,
         selected,
-        false,
-        view.display.transparent_background,
+        RawMode::Rendered,
+        Transparency::from(view.display.transparent_background),
         theme,
     );
     let document = cached_document(key, || {
@@ -1772,8 +1847,8 @@ pub(crate) fn render_repl(
         1,
         body.w,
         selected,
-        view.detail.repl_raw,
-        view.display.transparent_background,
+        RawMode::from(view.detail.repl_raw),
+        Transparency::from(view.display.transparent_background),
         theme,
     );
     let document = repl_document(snapshot, theme, selected, body.w, view, key);
@@ -1816,7 +1891,7 @@ pub(crate) fn render_repl(
     }
 }
 
-fn context_summary_height(_snapshot: &Value) -> usize {
+const fn context_summary_height(_snapshot: &Value) -> usize {
     0
 }
 
@@ -1825,14 +1900,14 @@ fn context_lines(
     round: Option<&Value>,
     theme: &Theme,
     width_cols: usize,
-    transparent: bool,
+    transparent: Transparency,
 ) -> (Vec<BlockLine>, Vec<(usize, usize)>) {
-    let body_bg = if transparent {
+    let body_bg = if transparent.is_transparent() {
         fg(theme, "text")
     } else {
         solid(theme, "surface", "text")
     };
-    let header_bg = if transparent {
+    let header_bg = if transparent.is_transparent() {
         fg(theme, "text")
     } else {
         solid(theme, "surface-raised", "text")
@@ -2031,8 +2106,8 @@ pub(crate) fn render_context(
         2,
         body.w,
         selected,
-        false,
-        view.display.transparent_background,
+        RawMode::Rendered,
+        Transparency::from(view.display.transparent_background),
         theme,
     );
     let document = context_document(
@@ -2040,7 +2115,7 @@ pub(crate) fn render_context(
         theme,
         selected,
         body.w,
-        view.display.transparent_background,
+        Transparency::from(view.display.transparent_background),
         key,
     );
     let bg = if view.display.transparent_background {
@@ -2083,8 +2158,9 @@ fn body_height(snapshot: &Value, view: &ViewState, area: Rect) -> usize {
                 .and_then(Value::as_array)
                 .is_some_and(|items| !items.is_empty());
             if has_terminals {
-                let numbered = view.style_spec.tabs == crate::style::TabStyle::Numbered;
-                let (_, tab_rows) = crate::render::terminal_tab_layout(snapshot, area.w, numbered);
+                let numbering =
+                    TabNumbering::from(view.style_spec.tabs == crate::style::TabStyle::Numbered);
+                let (_, tab_rows) = crate::render::terminal_tab_layout(snapshot, area.w, numbering);
                 let pane_y = body_y.saturating_add(tab_rows).saturating_add(1);
                 status_y.saturating_sub(pane_y)
             } else {
@@ -2114,8 +2190,8 @@ pub(crate) fn scroll_limit(snapshot: &Value, theme: &Theme, view: &ViewState, ar
                 1,
                 area.w,
                 selected,
-                view.detail.repl_raw,
-                view.display.transparent_background,
+                RawMode::from(view.detail.repl_raw),
+                Transparency::from(view.display.transparent_background),
                 theme,
             );
             let document = repl_document(snapshot, theme, selected, area.w, view, key);
@@ -2145,8 +2221,8 @@ pub(crate) fn scroll_limit(snapshot: &Value, theme: &Theme, view: &ViewState, ar
                 2,
                 area.w,
                 selected,
-                false,
-                view.display.transparent_background,
+                RawMode::Rendered,
+                Transparency::from(view.display.transparent_background),
                 theme,
             );
             let document = context_document(
@@ -2154,7 +2230,7 @@ pub(crate) fn scroll_limit(snapshot: &Value, theme: &Theme, view: &ViewState, ar
                 theme,
                 selected,
                 area.w,
-                view.display.transparent_background,
+                Transparency::from(view.display.transparent_background),
                 key,
             );
             document.lines.len().saturating_sub(body_h)
@@ -2190,8 +2266,8 @@ pub(crate) fn focus_selected_block(
                 1,
                 area.w,
                 selected,
-                view.detail.repl_raw,
-                view.display.transparent_background,
+                RawMode::from(view.detail.repl_raw),
+                Transparency::from(view.display.transparent_background),
                 theme,
             );
             let document = repl_document(snapshot, theme, selected, area.w, view, key);
@@ -2217,8 +2293,8 @@ pub(crate) fn focus_selected_block(
                 2,
                 area.w,
                 selected,
-                false,
-                view.display.transparent_background,
+                RawMode::Rendered,
+                Transparency::from(view.display.transparent_background),
                 theme,
             );
             let document = context_document(
@@ -2226,7 +2302,7 @@ pub(crate) fn focus_selected_block(
                 theme,
                 selected,
                 area.w,
-                view.display.transparent_background,
+                Transparency::from(view.display.transparent_background),
                 key,
             );
             let block = view

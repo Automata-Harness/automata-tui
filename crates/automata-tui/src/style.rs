@@ -304,19 +304,19 @@ pub struct StyleSpec {
     pub upper_labels: Flag,
 }
 
-fn default_true() -> Flag {
+const fn default_true() -> Flag {
     Flag::ON
 }
 
-fn default_sidebar_width() -> usize {
+const fn default_sidebar_width() -> usize {
     28
 }
 
-fn default_sidebar_min_width() -> usize {
+const fn default_sidebar_min_width() -> usize {
     100
 }
 
-fn default_inspector_width() -> usize {
+const fn default_inspector_width() -> usize {
     34
 }
 
@@ -479,7 +479,7 @@ impl StyleSpec {
 
     /// Resolved glyph set for this style.
     #[must_use]
-    pub fn glyphs(&self) -> Glyphs {
+    pub const fn glyphs(&self) -> Glyphs {
         match self.glyph_set {
             GlyphSet::Geometric => Glyphs {
                 brand: "◆",
@@ -542,7 +542,7 @@ impl StyleSpec {
 
     /// Divider glyph for this style.
     #[must_use]
-    pub fn divider_char(&self) -> Option<char> {
+    pub const fn divider_char(&self) -> Option<char> {
         match self.divider {
             DividerStyle::Rule | DividerStyle::Hairline => Some('─'),
             DividerStyle::Dashed => Some('┄'),
@@ -774,7 +774,7 @@ mod tests {
         let catalog = StyleCatalog::bundled();
         assert_eq!(catalog.names(), vec!["pulse"]);
         assert_eq!(catalog.next("pulse"), "pulse");
-        let pulse = StyleSpec::builtin("pulse").expect("pulse");
+        let pulse = StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("pulse"));
         assert!(!pulse.sidebar.is_on());
         assert_eq!(catalog.names().first().copied(), Some("pulse"));
     }
@@ -784,12 +784,14 @@ mod tests {
         let catalog = StyleCatalog::bundled();
         assert_eq!(catalog.names(), vec!["pulse"]);
         let mut custom = catalog.clone();
-        let mut style = StyleSpec::builtin("pulse").expect("pulse");
+        let mut style = StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("pulse"));
         style.name = String::from("custom-reading");
         style.label = String::from("Custom Reading");
         style.upper_labels = Flag::ON;
         style.footer_hints = Flag::OFF;
-        custom.insert(style).expect("custom style inserts");
+        custom
+            .insert(style)
+            .unwrap_or_else(|_| panic!("custom style inserts"));
         assert!(custom.get("custom-reading").is_some());
         assert_eq!(custom.next("pulse"), "custom-reading");
         for retired in [
@@ -813,7 +815,8 @@ mod tests {
         assert_eq!(ReplStyle::parse("compact"), Some(ReplStyle::Instrument));
         assert_eq!(ReplStyle::parse("unknown"), None);
         assert_eq!(
-            serde_json::to_string(&ReplStyle::Ledger).expect("serialize repl style"),
+            serde_json::to_string(&ReplStyle::Ledger)
+                .unwrap_or_else(|_| panic!("serialize repl style")),
             "\"ledger\""
         );
     }
@@ -831,7 +834,7 @@ mod tests {
                 footer_hints: Flag::OFF,
                 ..StyleSpec::default()
             })
-            .expect("valid style");
+            .unwrap_or_else(|_| panic!("valid style"));
         assert_eq!(catalog.names().last().copied(), Some("compact"));
         let bad = catalog.insert(StyleSpec {
             name: String::from("bad name"),

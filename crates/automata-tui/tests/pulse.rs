@@ -76,8 +76,8 @@ fn pulse_welcome_card_renders_for_empty_transcript_only_in_pulse() {
     assert!(pulse.contains("Earlier task"), "{pulse}");
     assert!(pulse.contains("Ctrl-P"), "{pulse}");
     let mut other_view = ViewState::default();
-    other_view.style_spec =
-        automata_tui::style::StyleSpec::builtin("paper-editorial").expect("editorial custom style");
+    other_view.style_spec = automata_tui::style::StyleSpec::builtin("paper-editorial")
+        .unwrap_or_else(|| panic!("editorial custom style"));
     other_view.style_spec.name = String::from("custom-editorial");
     let other = render_snapshot_view(&snapshot, 120, 36, "custom-editorial", "paper", &other_view)
         .as_text();
@@ -253,7 +253,7 @@ fn plugin_control_cannot_restore_sidebar_styles_or_replace_pulse_default() {
             ],
             "themes": [{"name": "plugin-theme", "base": "signal", "tokens": {"accent": "#ffb454"}}]
         }))
-        .expect("plugin control applies while filtering retired sidebar styles");
+        .unwrap_or_else(|_| panic!("plugin control applies while filtering retired sidebar styles"));
     assert_eq!(catalogs.default_style.as_deref(), Some("pulse"));
     assert_eq!(catalogs.default_theme.as_deref(), Some("signal"));
     assert!(catalogs.styles.get("ayu-slate").is_none());

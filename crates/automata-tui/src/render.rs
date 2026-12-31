@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::buffer::{CellBuffer, Colour, Style};
 use crate::custom::{HOVER_CARD_FIELDS, SessionTabOrder, SessionTabSelection, SessionTabsSpec};
 use crate::highlighter::Language;
+use crate::options::{CellDefault, CursorClamp, TabNumbering, Transparency};
 use crate::paint::{
     Rect, clip, clip_ellipsis, fg, fill, highlighted_code_lines_for, highlighted_diff_lines,
     highlighted_fence_lines, rule, solid, thousands, widget_surface, width as text_width, wrap,
@@ -25,6 +26,256 @@ use crate::views::{
 };
 
 const BUILTIN_PRESET_STYLES: [(&str, &str); 1] = [("pulse", "Pulse")];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabActive {
+    Active,
+    Inactive,
+}
+
+impl TabActive {
+    const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+impl From<bool> for TabActive {
+    fn from(active: bool) -> Self {
+        if active { Self::Active } else { Self::Inactive }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabHovered {
+    Hovered,
+    Idle,
+}
+
+impl TabHovered {
+    const fn is_hovered(self) -> bool {
+        matches!(self, Self::Hovered)
+    }
+}
+
+impl From<bool> for TabHovered {
+    fn from(hovered: bool) -> Self {
+        if hovered { Self::Hovered } else { Self::Idle }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShowWorkspace {
+    Shown,
+    Hidden,
+}
+
+impl ShowWorkspace {
+    const fn is_shown(self) -> bool {
+        matches!(self, Self::Shown)
+    }
+}
+
+impl From<bool> for ShowWorkspace {
+    fn from(shown: bool) -> Self {
+        if shown { Self::Shown } else { Self::Hidden }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShowContext {
+    Shown,
+    Hidden,
+}
+
+impl ShowContext {
+    const fn is_shown(self) -> bool {
+        matches!(self, Self::Shown)
+    }
+}
+
+impl From<bool> for ShowContext {
+    fn from(shown: bool) -> Self {
+        if shown { Self::Shown } else { Self::Hidden }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogStyle {
+    Log,
+    Plain,
+}
+
+impl LogStyle {
+    const fn is_log(self) -> bool {
+        matches!(self, Self::Log)
+    }
+}
+
+impl From<bool> for LogStyle {
+    fn from(log: bool) -> Self {
+        if log { Self::Log } else { Self::Plain }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarCollapsed {
+    Collapsed,
+    Expanded,
+}
+
+impl SidebarCollapsed {
+    const fn is_collapsed(self) -> bool {
+        matches!(self, Self::Collapsed)
+    }
+}
+
+impl From<bool> for SidebarCollapsed {
+    fn from(collapsed: bool) -> Self {
+        if collapsed {
+            Self::Collapsed
+        } else {
+            Self::Expanded
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginPanels {
+    Rendered,
+    Absent,
+}
+
+impl PluginPanels {
+    const fn is_rendered(self) -> bool {
+        matches!(self, Self::Rendered)
+    }
+}
+
+impl From<bool> for PluginPanels {
+    fn from(rendered: bool) -> Self {
+        if rendered {
+            Self::Rendered
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripMarkers {
+    Strip,
+    Keep,
+}
+
+impl StripMarkers {
+    const fn strips(self) -> bool {
+        matches!(self, Self::Strip)
+    }
+}
+
+impl From<bool> for StripMarkers {
+    fn from(strip: bool) -> Self {
+        if strip { Self::Strip } else { Self::Keep }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableAlign {
+    Right,
+    Left,
+}
+
+impl TableAlign {
+    const fn is_right(self) -> bool {
+        matches!(self, Self::Right)
+    }
+}
+
+impl From<bool> for TableAlign {
+    fn from(right: bool) -> Self {
+        if right { Self::Right } else { Self::Left }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeLast {
+    Last,
+    NotLast,
+}
+
+impl TreeLast {
+    const fn is_last(self) -> bool {
+        matches!(self, Self::Last)
+    }
+}
+
+impl From<bool> for TreeLast {
+    fn from(last: bool) -> Self {
+        if last { Self::Last } else { Self::NotLast }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Selected {
+    Selected,
+    Unselected,
+}
+
+impl Selected {
+    pub(crate) const fn is_selected(self) -> bool {
+        matches!(self, Self::Selected)
+    }
+}
+
+impl From<bool> for Selected {
+    fn from(selected: bool) -> Self {
+        if selected {
+            Self::Selected
+        } else {
+            Self::Unselected
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixelProtocol {
+    Pixel,
+    Text,
+}
+
+impl PixelProtocol {
+    const fn is_pixel(self) -> bool {
+        matches!(self, Self::Pixel)
+    }
+}
+
+impl From<bool> for PixelProtocol {
+    fn from(pixel: bool) -> Self {
+        if pixel { Self::Pixel } else { Self::Text }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuestionPending {
+    Pending,
+    Settled,
+}
+
+impl QuestionPending {
+    const fn is_pending(self) -> bool {
+        matches!(self, Self::Pending)
+    }
+}
+
+impl From<bool> for QuestionPending {
+    fn from(pending: bool) -> Self {
+        if pending {
+            Self::Pending
+        } else {
+            Self::Settled
+        }
+    }
+}
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
@@ -57,7 +308,7 @@ pub fn context_percent_label(context: &Value) -> String {
     String::from("?")
 }
 
-fn context_meter_role(percent: Option<u64>) -> &'static str {
+const fn context_meter_role(percent: Option<u64>) -> &'static str {
     match percent {
         Some(percent) if percent >= 90 => "danger",
         Some(percent) if percent >= 70 => "warning",
@@ -832,6 +1083,7 @@ pub fn resolved_style_theme(style: &str, theme: &Theme) -> Theme {
     }
 }
 
+#[must_use]
 pub fn style_theme(style: &str) -> &str {
     if let Some(theme) = paired_style_theme(style) {
         return theme;
@@ -1566,19 +1818,19 @@ impl ViewState {
 
     /// Whether a cell is open, honoring explicit overrides before its default.
     #[must_use]
-    pub fn cell_is_expanded(&self, key: &str, default_open: bool) -> bool {
+    pub fn cell_is_expanded(&self, key: &str, default: CellDefault) -> bool {
         if self.expanded_cells.contains(key) {
             true
         } else if self.collapsed_cells.contains(key) {
             false
         } else {
-            default_open
+            default.is_open()
         }
     }
 
     /// Toggle one cell and record the explicit state.
-    pub fn toggle_cell(&mut self, key: &str, default_open: bool) {
-        if self.cell_is_expanded(key, default_open) {
+    pub fn toggle_cell(&mut self, key: &str, default: CellDefault) {
+        if self.cell_is_expanded(key, default) {
             self.expanded_cells.remove(key);
             self.collapsed_cells.insert(key.to_owned());
         } else {
@@ -1754,7 +2006,7 @@ impl ViewState {
     }
 
     /// Return the conversation viewport to the live edge and resume following.
-    pub fn jump_to_current(&mut self) {
+    pub const fn jump_to_current(&mut self) {
         self.scroll = 0;
         self.follow_live = true;
         self.detached_top = None;
@@ -1763,14 +2015,14 @@ impl ViewState {
 
     /// Whether the conversation is detached from the live edge.
     #[must_use]
-    pub fn conversation_detached(&self) -> bool {
+    pub const fn conversation_detached(&self) -> bool {
         !self.follow_live
     }
 
     /// Freeze the viewport at its current top line while a text selection is
     /// active, so streaming output cannot slide the selected text out from
     /// under the pointer or keyboard caret.
-    pub fn suspend_auto_follow_for_selection(&mut self) {
+    pub const fn suspend_auto_follow_for_selection(&mut self) {
         if !self.follow_live {
             return;
         }
@@ -2146,7 +2398,7 @@ const PALETTE_STATIC_ITEMS: [(&str, &str); 50] = [
     ("tab_prev", "Previous tab"),
 ];
 
-fn palette_static_items(transparent_background: bool) -> Vec<PaletteItem> {
+fn palette_static_items(transparent_background: Transparency) -> Vec<PaletteItem> {
     let mut items: Vec<PaletteItem> = PALETTE_STATIC_ITEMS
         .iter()
         .map(|(id, label)| PaletteItem {
@@ -2160,7 +2412,11 @@ fn palette_static_items(transparent_background: bool) -> Vec<PaletteItem> {
             id: String::from("toggle_transparent_background"),
             label: format!(
                 "Background: transparent background ({})",
-                if transparent_background { "on" } else { "off" }
+                if transparent_background.is_transparent() {
+                    "on"
+                } else {
+                    "off"
+                }
             ),
         },
     );
@@ -2553,7 +2809,7 @@ fn append_palette_builtin_styles(
 
 fn palette_items_with_transparency(
     snapshot: &Value,
-    transparent_background: bool,
+    transparent_background: Transparency,
 ) -> Vec<PaletteItem> {
     let mut items = palette_static_items(transparent_background);
     append_palette_tabs_and_terminals(&mut items, snapshot);
@@ -2591,13 +2847,16 @@ fn fuzzy_match(haystack: &str, needle: &str) -> bool {
 /// Commands offered by the palette for a snapshot.
 #[must_use]
 pub fn palette_items(snapshot: &Value) -> Vec<PaletteItem> {
-    palette_items_with_transparency(snapshot, false)
+    palette_items_with_transparency(snapshot, Transparency::Opaque)
 }
 
 /// Commands offered by the palette, reflecting view state such as transparency.
 #[must_use]
 pub fn palette_items_for_view(snapshot: &Value, view: &ViewState) -> Vec<PaletteItem> {
-    palette_items_with_transparency(snapshot, view.display.transparent_background)
+    palette_items_with_transparency(
+        snapshot,
+        Transparency::from(view.display.transparent_background),
+    )
 }
 
 fn filter_palette(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
@@ -2655,6 +2914,7 @@ fn bundled_theme_catalog() -> &'static ThemeCatalog {
     CATALOG.get_or_init(ThemeCatalog::bundled)
 }
 
+#[must_use]
 pub fn render_snapshot_themed(
     snapshot: &Value,
     width: usize,
@@ -2948,7 +3208,7 @@ fn status_style(theme: &Theme, meta: &Meta) -> Style {
     style_theme_role(theme, meta.status_role).bold()
 }
 
-fn tab_hint(spec: &StyleSpec) -> &'static str {
+const fn tab_hint(spec: &StyleSpec) -> &'static str {
     match spec.tabs {
         TabStyle::Numbered => "Alt-1..9 view  Ctrl-Tab next  Ctrl-P cmd",
         TabStyle::Underline => "Alt-1..9 view  Ctrl-Tab next  Ctrl-P cmds",
@@ -2993,13 +3253,13 @@ fn draw_numbered_top_tab(
     cell: &mut TopTabCell<'_>,
     index: usize,
     tab: &crate::tabs::StripTab,
-    active: bool,
+    active: TabActive,
     label: &str,
 ) {
     let theme = cell.theme;
     let buffer = &mut *cell.buffer;
     let (x, y, available) = (cell.x, cell.y, cell.available);
-    let (style, count_style) = if active {
+    let (style, count_style) = if active.is_active() {
         (
             solid(theme, "accent", "bg").bold(),
             solid(theme, "accent", "bg").bold(),
@@ -3027,22 +3287,30 @@ fn draw_numbered_top_tab(
 fn draw_pills_top_tab(
     cell: &mut TopTabCell<'_>,
     tab: &crate::tabs::StripTab,
-    active: bool,
+    active: TabActive,
     label: &str,
     total: usize,
 ) {
     let theme = cell.theme;
     let buffer = &mut *cell.buffer;
     let (x, y, available) = (cell.x, cell.y, cell.available);
-    let bg = if active { "accent" } else { "surface-raised" };
-    let fg_role = if active { "bg" } else { "text" };
+    let bg = if active.is_active() {
+        "accent"
+    } else {
+        "surface-raised"
+    };
+    let fg_role = if active.is_active() { "bg" } else { "text" };
     fill(
         buffer,
         Rect::new(x, y, total, 1),
         solid(
             theme,
-            if active { "accent" } else { "surface-raised" },
-            if active { "bg" } else { "text" },
+            if active.is_active() {
+                "accent"
+            } else {
+                "surface-raised"
+            },
+            if active.is_active() { "bg" } else { "text" },
         ),
     );
     if let Some(count) = tab.count {
@@ -3056,7 +3324,7 @@ fn draw_pills_top_tab(
             solid(theme, bg, fg_role).bold(),
         );
         let off = text_width(&base);
-        let count_role = if active { "bg" } else { "accent" };
+        let count_role = if active.is_active() { "bg" } else { "accent" };
         write(
             buffer,
             x + off,
@@ -3104,11 +3372,11 @@ fn draw_counted_top_tab(
 fn draw_underline_top_tab(
     cell: &mut TopTabCell<'_>,
     tab: &crate::tabs::StripTab,
-    active: bool,
+    active: TabActive,
     label: &str,
 ) {
     let theme = cell.theme;
-    let (style, count_style) = if active {
+    let (style, count_style) = if active.is_active() {
         (fg(theme, "accent").bold(), fg(theme, "accent").bold())
     } else {
         (fg(theme, "muted"), fg(theme, "faint"))
@@ -3119,21 +3387,21 @@ fn draw_underline_top_tab(
 fn draw_inline_top_tab(
     cell: &mut TopTabCell<'_>,
     tab: &crate::tabs::StripTab,
-    active: bool,
+    active: TabActive,
     label: &str,
     total: usize,
 ) {
     let theme = cell.theme;
     let buffer = &mut *cell.buffer;
     let (x, y) = (cell.x, cell.y);
-    if active {
+    if active.is_active() {
         fill(
             buffer,
             Rect::new(x, y, total, 1),
             solid(theme, "surface-raised", "text"),
         );
     }
-    let (style, count_style) = if active {
+    let (style, count_style) = if active.is_active() {
         (
             solid(theme, "surface-raised", "text").bold(),
             solid(theme, "surface-raised", "accent").bold(),
@@ -3148,7 +3416,7 @@ fn draw_top_tab(
     cell: &mut TopTabCell<'_>,
     index: usize,
     tab: &crate::tabs::StripTab,
-    active: bool,
+    active: TabActive,
     label: &str,
     total: usize,
 ) {
@@ -3179,11 +3447,16 @@ fn render_top_tabs(
     let row_style = match spec.tabs {
         TabStyle::Numbered => widget_surface(
             theme,
-            view.display.transparent_background,
+            Transparency::from(view.display.transparent_background),
             "surface",
             "muted",
         ),
-        _ => widget_surface(theme, view.display.transparent_background, "bg", "muted"),
+        _ => widget_surface(
+            theme,
+            Transparency::from(view.display.transparent_background),
+            "bg",
+            "muted",
+        ),
     };
     fill(buffer, Rect::new(0, y, width, 1), row_style);
     let hint = tab_hint(spec);
@@ -3218,7 +3491,7 @@ fn render_top_tabs(
     let available = hint_start.saturating_sub(1);
     let mut active_span = (0usize, 0usize);
     for (index, tab) in tabs.iter().enumerate() {
-        let active = tab.target == active_target;
+        let active = TabActive::from(tab.target == active_target);
         let label = top_tab_label(spec.tabs, index, tab);
         let needed = text_width(&label) + gap;
         if x + needed > available {
@@ -3238,7 +3511,7 @@ fn render_top_tabs(
             available,
         };
         draw_top_tab(&mut cell, index, tab, active, &label, total);
-        if active {
+        if active.is_active() {
             active_span = (start, start + total);
         }
         regions.push(
@@ -3540,15 +3813,20 @@ fn width_of_text(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
-fn session_tab_style(theme: &Theme, spec: &StyleSpec, active: bool, hovered: bool) -> Style {
+fn session_tab_style(
+    theme: &Theme,
+    spec: &StyleSpec,
+    active: TabActive,
+    hovered: TabHovered,
+) -> Style {
     let pulse = spec.name == "pulse";
-    if active {
+    if active.is_active() {
         if pulse {
             solid(theme, "surface-raised", "accent").bold()
         } else {
             solid(theme, "accent", "bg").bold()
         }
-    } else if hovered {
+    } else if hovered.is_hovered() {
         solid(theme, "selection", "text")
     } else if pulse {
         solid(theme, "surface", "muted")
@@ -3557,8 +3835,8 @@ fn session_tab_style(theme: &Theme, spec: &StyleSpec, active: bool, hovered: boo
     }
 }
 
-fn session_tab_text(label: &str, title_w: usize, active: bool, marquee_tick: usize) -> String {
-    if width_of_text(label) > title_w && active && marquee_tick > 0 {
+fn session_tab_text(label: &str, title_w: usize, active: TabActive, marquee_tick: usize) -> String {
+    if width_of_text(label) > title_w && active.is_active() && marquee_tick > 0 {
         marquee_text(label, title_w, marquee_tick)
     } else {
         clip_ellipsis(label, title_w)
@@ -3619,16 +3897,18 @@ fn render_workspace_session_tabs(
         if x + slot_w > width.saturating_sub(1) {
             break;
         }
-        let is_active = active == Some(index);
-        let hovered = hovered_id.as_deref() == Some(id);
+        let is_active = TabActive::from(active == Some(index));
+        let hovered = TabHovered::from(hovered_id.as_deref() == Some(id));
         let style = session_tab_style(theme, spec, is_active, hovered);
         fill(buffer, Rect::new(x, y, slot_w, 1), style);
-        let title_w = slot_w.saturating_sub(if hovered { 3 } else { 2 }).max(1);
+        let title_w = slot_w
+            .saturating_sub(if hovered.is_hovered() { 3 } else { 2 })
+            .max(1);
         let label = session_tab_label(item, index + 1, tab_spec);
         let rendered = session_tab_text(&label, title_w, is_active, view.marquee_tick);
         write(buffer, x + 1, y, &rendered, title_w, style);
         regions.push(format!("session:{id}"), Rect::new(x, y, slot_w, 1));
-        if hovered && slot_w >= 3 {
+        if hovered.is_hovered() && slot_w >= 3 {
             let close_x = x + slot_w.saturating_sub(2);
             write(buffer, close_x, y, "\u{2715}", 1, fg(theme, "text").bold());
             regions.push(format!("session-close:{id}"), Rect::new(close_x, y, 1, 1));
@@ -3941,7 +4221,7 @@ fn render_pulse_header(
     env: &RenderEnv<'_>,
     width: usize,
     regions: &mut HitMap,
-    show_workspace: bool,
+    show_workspace: ShowWorkspace,
 ) {
     let RenderEnv {
         snapshot,
@@ -3950,7 +4230,12 @@ fn render_pulse_header(
         spec: _,
     } = env;
     let meta = snapshot_meta(snapshot);
-    let bar = widget_surface(theme, view.display.transparent_background, "bg", "muted");
+    let bar = widget_surface(
+        theme,
+        Transparency::from(view.display.transparent_background),
+        "bg",
+        "muted",
+    );
     fill(buffer, Rect::new(0, 1, width, 1), bar);
     let mark = "\u{03bb}";
     write(buffer, 1, 0, mark, 1, fg(theme, "accent").bold());
@@ -3981,7 +4266,7 @@ fn render_pulse_header(
     let right_limit = status_x.saturating_sub(2);
     let left_end = 14usize;
     let mut left = String::new();
-    if show_workspace {
+    if show_workspace.is_shown() {
         left.push(' ');
         left.push_str(&meta.workspace);
         if !meta.branch.is_empty() {
@@ -4028,7 +4313,7 @@ fn render_ayu_header(
     env: &RenderEnv<'_>,
     width: usize,
     regions: &mut HitMap,
-    show_workspace: bool,
+    show_workspace: ShowWorkspace,
 ) {
     let RenderEnv {
         snapshot,
@@ -4040,7 +4325,7 @@ fn render_ayu_header(
     let glyphs = spec.glyphs();
     let bar = widget_surface(
         theme,
-        view.display.transparent_background,
+        Transparency::from(view.display.transparent_background),
         "surface",
         "text",
     );
@@ -4053,7 +4338,7 @@ fn render_ayu_header(
     let full = format!("{brand}  {}  ⑂ {}", meta.workspace, meta.branch);
     let mid = format!("{brand}  ⑂ {}", meta.branch);
     let compact = brand.to_owned();
-    let left = if !show_workspace {
+    let left = if !show_workspace.is_shown() {
         compact
     } else if text_width(&full) <= left_budget {
         full
@@ -4119,7 +4404,12 @@ fn render_paper_header(
         spec,
     } = env;
     let meta = snapshot_meta(snapshot);
-    let bg = widget_surface(theme, view.display.transparent_background, "bg", "text");
+    let bg = widget_surface(
+        theme,
+        Transparency::from(view.display.transparent_background),
+        "bg",
+        "text",
+    );
     fill(buffer, Rect::new(0, 0, width, 5), bg);
     let actions = "Rename  Clear  Delete";
     let actions_w = text_width(actions);
@@ -4206,7 +4496,7 @@ fn render_phosphor_header(
         Rect::new(0, 0, width, 1),
         widget_surface(
             theme,
-            view.display.transparent_background,
+            Transparency::from(view.display.transparent_background),
             "surface",
             "text",
         ),
@@ -4275,7 +4565,7 @@ fn render_orchid_header(
     env: &RenderEnv<'_>,
     width: usize,
     regions: &mut HitMap,
-    show_workspace: bool,
+    show_workspace: ShowWorkspace,
 ) {
     let RenderEnv {
         snapshot,
@@ -4289,7 +4579,7 @@ fn render_orchid_header(
         Rect::new(0, 0, width, 1),
         widget_surface(
             theme,
-            view.display.transparent_background,
+            Transparency::from(view.display.transparent_background),
             "surface",
             "text",
         ),
@@ -4303,7 +4593,7 @@ fn render_orchid_header(
     );
     let mid = format!("  automata / harness  /  {}", meta.workspace);
     let compact = String::from("  automata / harness");
-    let left = if !show_workspace {
+    let left = if !show_workspace.is_shown() {
         compact
     } else if text_width(&full) + 3 <= left_budget {
         full
@@ -4654,8 +4944,16 @@ fn render_custom_pane_sidebar(
     y.saturating_add(1)
 }
 
-fn sidebar_terminals_header(terminals: &[Value], collapsed: bool, log: bool) -> String {
-    let title = if log { "// Terminals" } else { "Terminals" };
+fn sidebar_terminals_header(
+    terminals: &[Value],
+    collapsed: SidebarCollapsed,
+    log: LogStyle,
+) -> String {
+    let title = if log.is_log() {
+        "// Terminals"
+    } else {
+        "Terminals"
+    };
     let running = terminals
         .iter()
         .filter(|terminal| terminal.get("state").and_then(Value::as_str) == Some("running"))
@@ -4666,13 +4964,17 @@ fn sidebar_terminals_header(terminals: &[Value], collapsed: bool, log: bool) -> 
         .sum();
     let mut header = format!(
         "{} {title} ({})",
-        if collapsed { "▸" } else { "▾" },
+        if collapsed.is_collapsed() {
+            "▸"
+        } else {
+            "▾"
+        },
         terminals.len()
     );
-    if collapsed && running > 0 {
+    if collapsed.is_collapsed() && running > 0 {
         let _ = write!(header, " · {running} running");
     }
-    if collapsed && unread > 0 {
+    if collapsed.is_collapsed() && unread > 0 {
         let _ = write!(header, " · {unread} unread");
     }
     header
@@ -4699,11 +5001,11 @@ fn render_sidebar_terminals(
     if terminals.is_empty() || inner_w < 8 || y + 2 >= bottom {
         return y;
     }
-    let collapsed = view.collapsed_panels.contains("terminals");
+    let collapsed = SidebarCollapsed::from(view.collapsed_panels.contains("terminals"));
     let header = sidebar_terminals_header(
         terminals,
         collapsed,
-        spec.sidebar_style == SidebarStyle::Log,
+        LogStyle::from(spec.sidebar_style == SidebarStyle::Log),
     );
     write(
         buffer,
@@ -4718,7 +5020,7 @@ fn render_sidebar_terminals(
         Rect::new(x, y, inner_w, 1),
     );
     y += 1;
-    if collapsed {
+    if collapsed.is_collapsed() {
         return y.saturating_add(1);
     }
     let selected = view.repl_selected.min(terminals.len().saturating_sub(1));
@@ -4792,7 +5094,7 @@ fn render_sidebar_subagents(
     sidebar: &mut SidebarRender<'_>,
     mut y: usize,
     bottom_reserved: usize,
-    log: bool,
+    log: LogStyle,
 ) -> usize {
     let buffer = &mut *sidebar.buffer;
     let snapshot = sidebar.snapshot;
@@ -4809,7 +5111,11 @@ fn render_sidebar_subagents(
             .get("subagents")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let heading = if log { "// Subagents" } else { "Subagents" };
+        let heading = if log.is_log() {
+            "// Subagents"
+        } else {
+            "Subagents"
+        };
         let collapsed = view.collapsed_panels.contains("subagents");
         let running = subagents
             .iter()
@@ -5106,9 +5412,9 @@ fn render_sidebar_integrations(
 fn render_sidebar_context(
     sidebar: &mut SidebarRender<'_>,
     y: usize,
-    log: bool,
+    log: LogStyle,
     height: usize,
-    rendered_panels: bool,
+    rendered_panels: PluginPanels,
 ) {
     let buffer = &mut *sidebar.buffer;
     let snapshot = sidebar.snapshot;
@@ -5122,10 +5428,14 @@ fn render_sidebar_context(
     let percent = context_percent_value(snapshot, ctx, None);
     let percent_label =
         percent.map_or_else(|| context_percent_label(ctx), |value| format!("{value}%"));
-    let bottom = height.saturating_sub(if rendered_panels { 4 } else { 6 });
+    let bottom = height.saturating_sub(if rendered_panels.is_rendered() { 4 } else { 6 });
     if bottom > y {
         let role = context_meter_role(percent);
-        let section = if log { "// Context" } else { "Context" };
+        let section = if log.is_log() {
+            "// Context"
+        } else {
+            "Context"
+        };
         write(buffer, x, bottom, section, inner_w, muted);
         write_right(
             buffer,
@@ -5144,7 +5454,7 @@ fn render_sidebar_context(
             inner_w,
             muted,
         );
-        if !rendered_panels {
+        if !rendered_panels.is_rendered() {
             write(buffer, x, bottom + 3, "Rust web backend", inner_w, muted);
             if let Some(name) = plugin_display_name(snapshot) {
                 write(
@@ -5232,13 +5542,18 @@ fn render_sidebar(
     if sidebar_w == 0 || height <= content_y {
         return;
     }
-    let log = spec.sidebar_style == SidebarStyle::Log;
-    let bg_role = if spec.sidebar_style == SidebarStyle::Plain || log {
+    let log = LogStyle::from(spec.sidebar_style == SidebarStyle::Log);
+    let bg_role = if spec.sidebar_style == SidebarStyle::Plain || log.is_log() {
         "bg"
     } else {
         "surface"
     };
-    let bg = widget_surface(theme, view.display.transparent_background, bg_role, "text");
+    let bg = widget_surface(
+        theme,
+        Transparency::from(view.display.transparent_background),
+        bg_role,
+        "text",
+    );
     fill(
         buffer,
         Rect::new(0, content_y, sidebar_w, height - content_y),
@@ -5283,7 +5598,13 @@ fn render_sidebar(
             render_sidebar_plugin_panels(&mut sidebar, y, bottom_reserved);
         y = next_y;
         y = render_sidebar_integrations(&mut sidebar, y, bottom_reserved);
-        render_sidebar_context(&mut sidebar, y, log, height, rendered_panels);
+        render_sidebar_context(
+            &mut sidebar,
+            y,
+            log,
+            height,
+            PluginPanels::from(rendered_panels),
+        );
     }
     draw_sidebar_divider(buffer, theme, spec, sidebar_w, content_y, height);
 }
@@ -5314,7 +5635,7 @@ fn render_rail_context(
     view: &ViewState,
     geometry: RailGeometry,
     y: usize,
-    show_context: bool,
+    show_context: ShowContext,
 ) {
     let RailGeometry {
         rail_w,
@@ -5331,13 +5652,13 @@ fn render_rail_context(
     let role = context_meter_role(percent);
     let box_bottom = height.saturating_sub(2);
     let box_top = box_bottom.saturating_sub(4);
-    if show_context && box_top > y + 2 {
+    if show_context.is_shown() && box_top > y + 2 {
         fill(
             buffer,
             Rect::new(0, box_top, rail_w - 1, box_bottom - box_top),
             widget_surface(
                 theme,
-                view.display.transparent_background,
+                Transparency::from(view.display.transparent_background),
                 "surface-raised",
                 "text",
             ),
@@ -5368,7 +5689,9 @@ fn render_rail_context(
             inner_w,
             fg(theme, "muted"),
         );
-        if show_context && let Some(name) = plugin_display_name(snapshot) {
+        if show_context.is_shown()
+            && let Some(name) = plugin_display_name(snapshot)
+        {
             write(
                 buffer,
                 inner_x,
@@ -5387,7 +5710,7 @@ fn render_orchid_rail(
     rail_w: usize,
     content_y: usize,
     height: usize,
-    show_context: bool,
+    show_context: ShowContext,
     regions: &mut HitMap,
 ) {
     let RenderEnv {
@@ -5405,7 +5728,7 @@ fn render_orchid_rail(
         Rect::new(0, content_y, rail_w, height - content_y),
         widget_surface(
             theme,
-            view.display.transparent_background,
+            Transparency::from(view.display.transparent_background),
             "surface",
             "text",
         ),
@@ -5426,7 +5749,7 @@ fn render_orchid_rail(
         } else {
             widget_surface(
                 theme,
-                view.display.transparent_background,
+                Transparency::from(view.display.transparent_background),
                 "surface",
                 "text",
             )
@@ -5656,7 +5979,7 @@ fn render_inspector(
         Rect::new(x0, layout.content_y, w, height - layout.content_y),
         widget_surface(
             theme,
-            view.display.transparent_background,
+            Transparency::from(view.display.transparent_background),
             "surface",
             "text",
         ),
@@ -5896,7 +6219,7 @@ impl SelectionClip {
 
     /// Whether a point lies inside the clip.
     #[must_use]
-    pub fn contains(self, point: TextPoint) -> bool {
+    pub const fn contains(self, point: TextPoint) -> bool {
         point.x >= self.x
             && point.x < self.x.saturating_add(self.w)
             && point.y >= self.y
@@ -6243,13 +6566,13 @@ fn push_markdown_cached(
     theme: &Theme,
     wrap_w: usize,
     style: FlowStyle,
-    strip_markers: bool,
+    strip_markers: StripMarkers,
 ) {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
     wrap_w.hash(&mut hasher);
-    strip_markers.hash(&mut hasher);
+    strip_markers.strips().hash(&mut hasher);
     style.base.hash(&mut hasher);
     style.bg.hash(&mut hasher);
     style.align.hash(&mut hasher);
@@ -6715,7 +7038,7 @@ fn push_markdown_with_fences(
     theme: &Theme,
     wrap_w: usize,
     style: FlowStyle,
-    strip_markers: bool,
+    strip_markers: StripMarkers,
 ) {
     let _ = strip_markers;
     let document = automata_ui::markdown::parse_markdown(source);
@@ -7163,10 +7486,10 @@ fn push_show_diff(
     (path.to_owned(), added_total, removed_total)
 }
 
-fn show_table_pad(text: &str, width: usize, right: bool) -> String {
+fn show_table_pad(text: &str, width: usize, right: TableAlign) -> String {
     let clipped = clip_ellipsis(text, width);
     let pad = width.saturating_sub(text_width(&clipped));
-    if right {
+    if right.is_right() {
         format!("{}{clipped}", " ".repeat(pad))
     } else {
         format!("{clipped}{}", " ".repeat(pad))
@@ -7267,7 +7590,7 @@ fn push_show_table(
         (0..visible)
             .map(|col| {
                 let cell = cells.get(col).map_or("", String::as_str);
-                show_table_pad(cell, widths[col], right_aligned[col])
+                show_table_pad(cell, widths[col], TableAlign::from(right_aligned[col]))
             })
             .collect::<Vec<_>>()
             .join(sep)
@@ -7331,7 +7654,7 @@ fn push_show_tree_node(
     children: &[Vec<usize>],
     index: usize,
     ancestors: &[bool],
-    last: bool,
+    last: TreeLast,
     style: ShowTreeStyle<'_>,
 ) {
     let ShowTreeStyle {
@@ -7346,7 +7669,7 @@ fn push_show_tree_node(
     for ancestor_last in ancestors {
         guide.push_str(if *ancestor_last { "   " } else { "\u{2502}  " });
     }
-    guide.push_str(if last {
+    guide.push_str(if last.is_last() {
         "\u{2514}\u{2500} "
     } else {
         "\u{251c}\u{2500} "
@@ -7384,7 +7707,7 @@ fn push_show_tree_node(
     };
     show_line(flow, line, style, bg);
     let mut next_ancestors = ancestors.to_vec();
-    next_ancestors.push(last);
+    next_ancestors.push(last.is_last());
     let mut kids = children[index].clone();
     show_tree_sort(nodes, &mut kids);
     for (child_pos, child) in kids.iter().enumerate() {
@@ -7395,7 +7718,7 @@ fn push_show_tree_node(
             children,
             *child,
             &next_ancestors,
-            child_last,
+            TreeLast::from(child_last),
             ShowTreeStyle {
                 theme,
                 base,
@@ -7452,7 +7775,7 @@ fn push_show_tree(
             &children,
             *index,
             &ancestors,
-            last,
+            TreeLast::from(last),
             ShowTreeStyle {
                 theme,
                 base,
@@ -7510,7 +7833,7 @@ fn show_text_arms(
                     bg: surface,
                     align: FlowAlign::Left,
                 },
-                true,
+                StripMarkers::Strip,
             );
             indent_flow_lines(flow, start, base);
         }
@@ -7772,12 +8095,12 @@ fn push_show_block(
     block: &Value,
     theme: &Theme,
     wrap_w: usize,
-    transparent: bool,
+    transparent: Transparency,
 ) {
     let base = fg(theme, "text");
     let muted = fg(theme, "muted");
     let accent = fg(theme, "accent");
-    let surface = if transparent {
+    let surface = if transparent.is_transparent() {
         None
     } else {
         Some(solid(theme, "surface", "text"))
@@ -8214,7 +8537,7 @@ fn push_markdown_source(
         theme,
         wrap_w,
         options.style,
-        options.strip_markers,
+        StripMarkers::from(options.strip_markers),
     );
     for line in &mut flow[before..] {
         line.source_block = Some(id);
@@ -8339,9 +8662,9 @@ pub(crate) fn terminal_tab_label(
     id: &str,
     state: &str,
     unread: u64,
-    numbered: bool,
+    numbering: TabNumbering,
 ) -> String {
-    let mut label = if numbered {
+    let mut label = if numbering.is_numbered() {
         format!(" {:02} {id} \u{00b7} {state} ", index + 1)
     } else {
         format!(" {id} \u{00b7} {state} ")
@@ -8357,11 +8680,11 @@ pub(crate) fn terminal_tab_label(
 pub(crate) fn terminal_tab_layout(
     snapshot: &Value,
     width: usize,
-    numbered: bool,
+    numbering: TabNumbering,
 ) -> (Vec<(usize, usize, usize, usize)>, usize) {
     let terminals = terminal_list(snapshot);
     let width = width.max(1);
-    let gap = usize::from(!numbered);
+    let gap = usize::from(!numbering.is_numbered());
     let mut tabs = Vec::new();
     let mut x = 0usize;
     let mut row = 0usize;
@@ -8372,7 +8695,7 @@ pub(crate) fn terminal_tab_layout(
             .and_then(Value::as_str)
             .unwrap_or("idle");
         let unread = terminal.get("unread").and_then(Value::as_u64).unwrap_or(0);
-        let label = terminal_tab_label(index, id, state, unread, numbered);
+        let label = terminal_tab_label(index, id, state, unread, numbering);
         let needed = text_width(&label).max(4).min(width);
         if x > 0 && x + needed > width {
             row += 1;
@@ -8564,7 +8887,7 @@ fn replay_journal_lines(
     out
 }
 
-pub(crate) fn terminal_focus_line(
+pub(crate) const fn terminal_focus_line(
     _snapshot: &Value,
     _theme: &Theme,
     _width: usize,
@@ -8749,7 +9072,7 @@ impl<'a> TranscriptCtx<'a> {
         }
     }
 
-    fn transcript_boundary(&self) -> ConversationBoundary {
+    const fn transcript_boundary(&self) -> ConversationBoundary {
         ConversationBoundary {
             flow: self.flow.len(),
             actions: self.actions.len(),
@@ -8929,7 +9252,7 @@ type SeededParts = (
     Vec<BlockSpan>,
 );
 
-fn empty_seeded_parts() -> SeededParts {
+const fn empty_seeded_parts() -> SeededParts {
     (
         Vec::new(),
         std::collections::BTreeMap::new(),
@@ -9774,7 +10097,7 @@ fn cell_block_info<'a>(
     let state = text(block, "state");
     let key = cell_key(block, global_index);
     let default_open = cell_default_expanded(block);
-    let expanded = view.cell_is_expanded(&key, default_open);
+    let expanded = view.cell_is_expanded(&key, CellDefault::from(default_open));
     let summary = cell_summary(block);
     let summary_suffix = if summary.is_empty() {
         String::new()
@@ -10108,7 +10431,7 @@ fn render_transcript_blocks(
                 block,
                 ctx.theme,
                 ctx.wrap_w,
-                ctx.view.display.transparent_background,
+                Transparency::from(ctx.view.display.transparent_background),
             ),
             "cell" => render_cell_block(ctx, block, global_index),
             "permission" => render_permission_block(ctx, block),
@@ -10540,14 +10863,18 @@ fn draw_conversation_row_search(
     line_index: usize,
     line: &FlowLine,
     syntax_lines: &std::collections::BTreeMap<usize, Vec<(String, Style)>>,
-    selected: bool,
+    selected: Selected,
 ) {
     let area = geometry.area;
     let row = geometry.row;
     let accent = fg(theme, "accent");
     let muted = fg(theme, "muted");
-    let prefix = if selected { "› " } else { "  " };
-    let prefix_style = if selected { accent.bold() } else { muted };
+    let prefix = if selected.is_selected() { "› " } else { "  " };
+    let prefix_style = if selected.is_selected() {
+        accent.bold()
+    } else {
+        muted
+    };
     write(buffer, area.x + 1, row, prefix, 2, prefix_style);
     let x = area.x + 3;
     let width = area.w.saturating_sub(4);
@@ -10556,7 +10883,11 @@ fn draw_conversation_row_search(
     } else if let Some(spans) = &line.spans {
         write_spans(buffer, x, row, spans, width);
     } else {
-        let style = if selected { accent.bold() } else { line.style };
+        let style = if selected.is_selected() {
+            accent.bold()
+        } else {
+            line.style
+        };
         write(buffer, x, row, &line.text, width, style);
     }
 }
@@ -10656,7 +10987,7 @@ fn draw_conversation_rows(
             geometry,
         );
         if search_term.is_some() {
-            let selected = display_index == frame.selected_match;
+            let selected = Selected::from(display_index == frame.selected_match);
             draw_conversation_row_search(
                 buffer,
                 theme,
@@ -10686,7 +11017,7 @@ fn render_pulse_empty_conversation(
     env: &RenderEnv<'_>,
     area: Rect,
     composer: Rect,
-    show_context: bool,
+    show_context: ShowContext,
     regions: &mut HitMap,
 ) {
     let RenderEnv {
@@ -10712,7 +11043,7 @@ fn render_pulse_empty_conversation(
         match_count: 0,
         selected_match: 0,
         effective_scroll: 0,
-        show_context,
+        show_context: show_context.is_shown(),
     };
     render_dock_footer(buffer, env, &footer, regions);
 }
@@ -10723,7 +11054,7 @@ fn render_conversation(
     style: &str,
     area: Rect,
     composer: Rect,
-    show_context: bool,
+    show_context: ShowContext,
     regions: &mut HitMap,
 ) {
     let RenderEnv {
@@ -10769,7 +11100,7 @@ fn render_conversation(
         match_count: frame.match_count,
         selected_match: frame.selected_match,
         effective_scroll: frame.effective_scroll,
-        show_context,
+        show_context: show_context.is_shown(),
     };
     render_dock_footer(buffer, env, &footer, regions);
 }
@@ -10786,6 +11117,7 @@ pub struct ComposerDraftLayout {
     pub cursor_char: usize,
 }
 
+#[must_use]
 pub fn composer_input_width(spec: &StyleSpec, width: usize) -> usize {
     let inward = if spec.composer == ComposerStyle::Box {
         2
@@ -10799,6 +11131,7 @@ pub fn composer_input_width(spec: &StyleSpec, width: usize) -> usize {
     send_x.saturating_sub(input_x + 1)
 }
 
+#[must_use]
 pub fn layout_composer_draft(draft: &str, cursor: usize, max_width: usize) -> ComposerDraftLayout {
     let max_width = max_width.max(1);
     let chars: Vec<char> = draft.chars().collect();
@@ -10901,8 +11234,8 @@ fn layout_composer_paragraph(
     ranges.push((line_start, end));
 }
 
-fn composer_preview_rows_for(pixel_protocol: bool, draft: &str) -> usize {
-    if pixel_protocol && !draft_attachments(draft).is_empty() {
+fn composer_preview_rows_for(pixel_protocol: PixelProtocol, draft: &str) -> usize {
+    if pixel_protocol.is_pixel() && !draft_attachments(draft).is_empty() {
         2
     } else {
         0
@@ -10911,11 +11244,14 @@ fn composer_preview_rows_for(pixel_protocol: bool, draft: &str) -> usize {
 
 fn composer_preview_rows(draft: &str) -> usize {
     composer_preview_rows_for(
-        crate::image_protocol::is_pixel(crate::image_protocol::GraphicsProtocol::detect()),
+        PixelProtocol::from(crate::image_protocol::is_pixel(
+            crate::image_protocol::GraphicsProtocol::detect(),
+        )),
         draft,
     )
 }
 
+#[must_use]
 pub fn layout_composer_draft_lines(draft: &str, max_width: usize) -> Vec<String> {
     layout_composer_draft(draft, 0, max_width).lines
 }
@@ -10973,7 +11309,7 @@ pub fn composer_cursor_at(
     y: usize,
     width: usize,
     height: usize,
-    clamp: bool,
+    clamp: CursorClamp,
 ) -> Option<usize> {
     let spec = &view.style_spec;
     let rect = composer_rect(spec, view, width, height)?;
@@ -10992,7 +11328,8 @@ pub fn composer_cursor_at(
         .h
         .saturating_sub(3 + composer_preview_rows(&view.draft))
         .max(1);
-    if !clamp && (x < input_x || x >= input_x + input_w || y < first_y || y >= first_y + max_lines)
+    if !clamp.is_clamped()
+        && (x < input_x || x >= input_x + input_w || y < first_y || y >= first_y + max_lines)
     {
         return None;
     }
@@ -11003,7 +11340,7 @@ pub fn composer_cursor_at(
         layout.cursor_row.saturating_sub(max_lines - 1)
     };
     let draft_len = view.draft.chars().count();
-    if clamp {
+    if clamp.is_clamped() {
         if y < first_y {
             return Some(0);
         }
@@ -11031,6 +11368,7 @@ pub fn composer_cursor_at(
     Some(snap_draft_cursor(&view.draft, cursor))
 }
 
+#[must_use]
 pub fn composer_height_for(
     draft: &str,
     cursor: usize,
@@ -11110,7 +11448,7 @@ fn render_composer_observer(
     }
     let surface = widget_surface(
         theme,
-        view.display.transparent_background,
+        Transparency::from(view.display.transparent_background),
         "surface",
         "text",
     );
@@ -11152,7 +11490,7 @@ fn draw_composer_frame(
     let boxed = spec.composer == ComposerStyle::Box;
     let surface = widget_surface(
         theme,
-        view.display.transparent_background,
+        Transparency::from(view.display.transparent_background),
         "surface",
         "text",
     );
@@ -11775,7 +12113,7 @@ fn render_dock_footer(
             Rect::new(x, y, w, 1),
             widget_surface(
                 theme,
-                view.display.transparent_background,
+                Transparency::from(view.display.transparent_background),
                 "surface",
                 "muted",
             ),
@@ -11991,7 +12329,7 @@ fn render_snapshot_header(
         view,
         spec,
     } = env;
-    let show_workspace_in_header = !layout.sidebar;
+    let show_workspace_in_header = ShowWorkspace::from(!layout.sidebar);
     let session_tabs_y = if spec.navigation == Navigation::LeftRail
         && !(spec.sidebar.is_on()
             && spec.sidebar_style == SidebarStyle::Rail
@@ -12060,7 +12398,7 @@ fn render_snapshot_sidebars(
             layout.rail_w,
             layout.content_y,
             height,
-            !layout.inspector,
+            ShowContext::from(!layout.inspector),
             regions,
         );
     } else if layout.sidebar {
@@ -12114,7 +12452,7 @@ fn render_conversation_area(
     style: &str,
     layout: &Layout,
     height: usize,
-    show_footer_context: bool,
+    show_footer_context: ShowContext,
     regions: &mut HitMap,
 ) {
     let RenderEnv { view, spec, .. } = env;
@@ -12151,7 +12489,7 @@ fn render_tab_content(
     env: &RenderEnv<'_>,
     layout: &Layout,
     height: usize,
-    show_footer_context: bool,
+    show_footer_context: ShowContext,
     regions: &mut HitMap,
 ) {
     let RenderEnv {
@@ -12170,7 +12508,7 @@ fn render_tab_content(
     } else {
         tab_footer_hint(view.tab)
     };
-    let hint = if show_footer_context {
+    let hint = if show_footer_context.is_shown() {
         format!("{base_hint}   ctx {}", context_usage_label(snapshot))
     } else {
         base_hint.to_owned()
@@ -12237,7 +12575,8 @@ fn render_snapshot_base(
     fill(&mut buffer, Rect::new(0, 0, width, height), background);
     let spec = &view.style_spec;
     let layout = compute_layout(spec, view, width);
-    let show_footer_context = !layout.sidebar && !layout.rail && !layout.inspector;
+    let show_footer_context =
+        ShowContext::from(!layout.sidebar && !layout.rail && !layout.inspector);
     let env = RenderEnv {
         snapshot,
         theme,
@@ -12589,7 +12928,12 @@ fn draw_workspace_footer(
         if bar {
             solid(theme, "surface", "muted")
         } else {
-            widget_surface(theme, view.display.transparent_background, "bg", "text")
+            widget_surface(
+                theme,
+                Transparency::from(view.display.transparent_background),
+                "bg",
+                "text",
+            )
         },
     );
     write(buffer, x, y, &label, label_w, fg(theme, "link").underline());
@@ -12720,7 +13064,7 @@ fn push_question_options(
     lines: &mut Vec<QuestionLine>,
     option_ranges: &mut Vec<(usize, usize)>,
     options: &[String],
-    pending: bool,
+    pending: QuestionPending,
     selected: usize,
     content_width: usize,
 ) {
@@ -12734,12 +13078,12 @@ fn push_question_options(
         let prefix_width = 5usize;
         let option_width = content_width.saturating_sub(prefix_width).max(4);
         let parts = wrap(option, option_width);
-        let marker = if pending && index == selected {
+        let marker = if pending.is_pending() && index == selected {
             "\u{25b8} "
         } else {
             "  "
         };
-        let kind = if !pending {
+        let kind = if !pending.is_pending() {
             QuestionLineKind::OptionMuted
         } else if index == selected {
             QuestionLineKind::OptionSelected
@@ -12804,7 +13148,7 @@ fn question_modal_layout(
             &mut lines,
             &mut option_ranges,
             &options,
-            pending,
+            QuestionPending::from(pending),
             selected,
             content_width,
         );
@@ -12898,7 +13242,7 @@ fn draw_question_line(
     buffer: &mut CellBuffer,
     line: &QuestionLine,
     area: QuestionLineArea,
-    pending: bool,
+    pending: QuestionPending,
     theme: &Theme,
     regions: &mut HitMap,
 ) {
@@ -12934,7 +13278,9 @@ fn draw_question_line(
         area.box_width.saturating_sub(4),
         style,
     );
-    if pending && let Some(index) = line.option {
+    if pending.is_pending()
+        && let Some(index) = line.option
+    {
         regions.push(
             format!("question:option:{index}"),
             Rect::new(area.x + 2, area.row, area.box_width.saturating_sub(4), 1),
@@ -13015,7 +13361,14 @@ fn draw_question_modal(
             box_width,
             width,
         };
-        draw_question_line(buffer, line, area, layout.pending, theme, regions);
+        draw_question_line(
+            buffer,
+            line,
+            area,
+            QuestionPending::from(layout.pending),
+            theme,
+            regions,
+        );
     }
     let hint = layout.footer_hint.as_str();
     let bottom_y = (y + box_height)
@@ -13933,8 +14286,9 @@ pub fn render_snapshot_coloured(
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{TextPoint, TextSelection, selected_text};
+    use super::{StripMarkers, TextPoint, TextSelection, selected_text};
     use crate::buffer::CellBuffer;
+    use crate::options::CellDefault;
 
     #[test]
     fn selected_text_normalises_order_and_trims_row_padding() {
@@ -13960,7 +14314,7 @@ mod selection_tests {
         let theme = crate::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let base = fg(&theme, "text");
         let line =
@@ -13975,17 +14329,17 @@ mod selection_tests {
         let bold = spans
             .iter()
             .find(|(chunk, _)| chunk == "bold")
-            .expect("bold span");
+            .unwrap_or_else(|| panic!("bold span"));
         assert!(bold.1.is_bold());
         let italic = spans
             .iter()
             .find(|(chunk, _)| chunk == "italic")
-            .expect("italic span");
+            .unwrap_or_else(|| panic!("italic span"));
         assert!(italic.1.is_italic());
         let code = spans
             .iter()
             .find(|(chunk, _)| chunk == "code")
-            .expect("code span");
+            .unwrap_or_else(|| panic!("code span"));
         assert_eq!(code.1, fg(&theme, "accent"));
         assert!(
             text.contains("(https://x)"),
@@ -14005,13 +14359,13 @@ mod selection_tests {
         let theme = crate::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let base = fg(&theme, "text");
-        let header = table_cells("| Name | Value |").expect("header");
-        let separator = table_cells("|---|---|").expect("separator");
+        let header = table_cells("| Name | Value |").unwrap_or_else(|| panic!("header"));
+        let separator = table_cells("|---|---|").unwrap_or_else(|| panic!("separator"));
         assert!(is_table_separator(&separator));
-        let rows = vec![table_cells("| alpha | one |").expect("row")];
+        let rows = vec![table_cells("| alpha | one |").unwrap_or_else(|| panic!("row"))];
         let mut wide = Vec::new();
         render_table(&mut wide, &header, &rows, &theme, 60, base, base.bold());
         assert_eq!(wide[0].text, "  Name │ Value");
@@ -14038,7 +14392,7 @@ mod selection_tests {
                 bg: None,
                 align: FlowAlign::Left,
             },
-            false,
+            StripMarkers::Keep,
         );
         assert!(flow.iter().any(|line| line.text.contains("Name │ Value")));
         assert!(flow.iter().any(|line| line.text.contains("alpha │ one")));
@@ -14059,7 +14413,7 @@ mod selection_tests {
         let theme = crate::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let base = fg(&theme, "text");
         let source = "prose\n\n    let x = 1;\n    println!(x);\n\n- outer\n    - nested";
@@ -14074,7 +14428,7 @@ mod selection_tests {
                 bg: None,
                 align: FlowAlign::Left,
             },
-            false,
+            StripMarkers::Keep,
         );
         assert!(flow.iter().any(|line| line.text.contains("let x = 1;")));
         assert!(flow.iter().any(|line| line.text.contains("println!(x);")));
@@ -14088,7 +14442,7 @@ mod selection_tests {
         let theme = crate::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let base = fg(&theme, "text");
         let source = "intro paragraph\n\n## Heading\n\n    let code = 1;\n\n- item";
@@ -14103,31 +14457,35 @@ mod selection_tests {
                 bg: None,
                 align: FlowAlign::Left,
             },
-            false,
+            StripMarkers::Keep,
         );
         let intro = flow
             .iter()
             .find(|line| line.text.contains("intro paragraph"))
-            .expect("intro flow line");
-        let (start, end) = intro.source_range.expect("intro source range");
+            .unwrap_or_else(|| panic!("intro flow line"));
+        let (start, end) = intro
+            .source_range
+            .unwrap_or_else(|| panic!("intro source range"));
         assert_eq!(&source[start..end], "intro paragraph");
         let heading = flow
             .iter()
             .find(|line| line.text.contains("Heading"))
-            .expect("heading flow line");
-        let (start, end) = heading.source_range.expect("heading range");
+            .unwrap_or_else(|| panic!("heading flow line"));
+        let (start, end) = heading
+            .source_range
+            .unwrap_or_else(|| panic!("heading range"));
         assert!(source[start..end].contains("## Heading"));
         let code = flow
             .iter()
             .find(|line| line.text.contains("let code"))
-            .expect("code line");
-        let (start, end) = code.source_range.expect("code range");
+            .unwrap_or_else(|| panic!("code line"));
+        let (start, end) = code.source_range.unwrap_or_else(|| panic!("code range"));
         assert!(source[start..end].contains("let code"));
         let item = flow
             .iter()
             .find(|line| line.text.contains("item"))
-            .expect("item line");
-        let (start, end) = item.source_range.expect("item range");
+            .unwrap_or_else(|| panic!("item line"));
+        let (start, end) = item.source_range.unwrap_or_else(|| panic!("item range"));
         assert!(source[start..end].contains("- item"));
     }
 
@@ -14150,14 +14508,14 @@ mod selection_tests {
             render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
         let row = (0..buffer.height())
             .find(|row| buffer.row_text(*row).contains("Heading"))
-            .expect("rendered heading row");
+            .unwrap_or_else(|| panic!("rendered heading row"));
         let selection = TextSelection {
             anchor: TextPoint { x: 2, y: row },
             focus: TextPoint { x: 8, y: row },
         };
         let source_selection = view
             .source_selection_for_selection(selection)
-            .expect("source selection for rendered heading");
+            .unwrap_or_else(|| panic!("source selection for rendered heading"));
         let (start, end) = source_selection.normalized();
         assert!(source[start..end].contains("## Heading"));
         assert!(
@@ -14166,14 +14524,17 @@ mod selection_tests {
         );
         let markdown = view
             .selected_markdown(selection)
-            .expect("markdown source for selected row");
+            .unwrap_or_else(|| panic!("markdown source for selected row"));
         assert!(markdown.contains("## Heading"), "{markdown}");
         assert!(!markdown.contains("You"), "{markdown}");
-        let clip = view.selection_clip.get().expect("selection clip");
+        let clip = view
+            .selection_clip
+            .get()
+            .unwrap_or_else(|| panic!("selection clip"));
         assert!(clip.x > 0 && clip.w > 0 && clip.h > 0, "{clip:?}");
         let (cell_start, cell_end) = view
             .source_range_at_cell(TextPoint { x: 3, y: row })
-            .expect("cell source range");
+            .unwrap_or_else(|| panic!("cell source range"));
         assert!(source[cell_start..cell_end].contains("## Heading"));
     }
 
@@ -14405,7 +14766,25 @@ mod selection_tests {
         assert!(rendered.contains("1234 bytes"), "{rendered}");
     }
 
-    fn assert_block_renders(block: &serde_json::Value, needle: &str, is_cell: bool) {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum CellBlock {
+        Cell,
+        Block,
+    }
+
+    impl CellBlock {
+        const fn is_cell(self) -> bool {
+            matches!(self, Self::Cell)
+        }
+    }
+
+    impl From<bool> for CellBlock {
+        fn from(is_cell: bool) -> Self {
+            if is_cell { Self::Cell } else { Self::Block }
+        }
+    }
+
+    fn assert_block_renders(block: &serde_json::Value, needle: &str, is_cell: CellBlock) {
         let snapshot = serde_json::json!({
             "status": "complete",
             "session": {"id": "s", "title": "s", "status": "complete", "model": "m", "agent": "build"},
@@ -14416,8 +14795,8 @@ mod selection_tests {
             "workspace": {"name": "w", "path": "/tmp"}
         });
         let mut view = crate::ViewState::default();
-        if is_cell {
-            view.toggle_cell("id:cell-0", false);
+        if is_cell.is_cell() {
+            view.toggle_cell("id:cell-0", CellDefault::Closed);
         }
         let (buffer, _) =
             super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
@@ -14440,7 +14819,7 @@ mod selection_tests {
         let theme = crate::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let base = fg(&theme, "text");
         let fence = char::from(96).to_string().repeat(3);
@@ -14458,7 +14837,7 @@ mod selection_tests {
                 bg: None,
                 align: FlowAlign::Left,
             },
-            false,
+            StripMarkers::Keep,
         );
         assert!(flow.iter().any(|line| line.text.contains("rust")));
         assert!(flow.iter().any(|line| line.text.contains("fn main")));
@@ -14479,7 +14858,7 @@ mod selection_tests {
                 bg: None,
                 align: FlowAlign::Left,
             },
-            false,
+            StripMarkers::Keep,
         );
         assert!(long_flow.len() > 1);
         assert!(
@@ -14506,7 +14885,7 @@ mod selection_tests {
             ),
         ] {
             let is_cell = block.get("type").and_then(serde_json::Value::as_str) == Some("cell");
-            assert_block_renders(&block, needle, is_cell);
+            assert_block_renders(&block, needle, CellBlock::from(is_cell));
         }
         let snapshot = serde_json::json!({
             "status": "complete",
@@ -14536,7 +14915,7 @@ mod selection_tests {
         let theme = crate::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let base = fg(&theme, "text");
         let source = "# Head\n\n> quote\n\n---\n\n1. ordered\n- [ ] task\n\n**bold** [link](https://x) {0}code{0}";
@@ -14552,7 +14931,7 @@ mod selection_tests {
                 bg: None,
                 align: FlowAlign::Left,
             },
-            false,
+            StripMarkers::Keep,
         );
         let joined = flow
             .iter()
@@ -14653,7 +15032,10 @@ mod selection_tests {
         );
 
         // Rewind/removal in the middle must discard the stale suffix too.
-        snapshot["transcript"].as_array_mut().unwrap().truncate(2);
+        snapshot["transcript"]
+            .as_array_mut()
+            .unwrap_or_else(|| panic!("unexpected None"))
+            .truncate(2);
         snapshot["transcript"][1]["text"] = serde_json::json!("rewritten **answer**");
         view.render_generation = Some(3);
         let rewound = render_snapshot_view_frame(&snapshot, 100, 30, "loom", "ayu-slate", &view)
@@ -14761,7 +15143,9 @@ mod selection_tests {
 
         // Trim the head block (transcript_start 10 -> 11) and append a new
         // block: the cached suffix must stay valid and match a cold render.
-        let blocks = snapshot["transcript"].as_array_mut().expect("transcript");
+        let blocks = snapshot["transcript"]
+            .as_array_mut()
+            .unwrap_or_else(|| panic!("transcript"));
         blocks.remove(0);
         blocks.push(serde_json::json!({
             "type": "say", "id": "say-14", "say_kind": "markdown", "title": "",
@@ -14866,9 +15250,11 @@ mod selection_tests {
             super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
         let row = (0..buffer.height())
             .find(|y| buffer.row_text(*y).contains("alpha"))
-            .expect("rendered row");
+            .unwrap_or_else(|| panic!("rendered row"));
         let text_row = buffer.row_text(row);
-        let x = text_row.find("alpha").expect("alpha position");
+        let x = text_row
+            .find("alpha")
+            .unwrap_or_else(|| panic!("alpha position"));
         let selection = TextSelection {
             anchor: TextPoint { x, y: row },
             focus: TextPoint {
@@ -14887,9 +15273,11 @@ mod selection_tests {
             super::render_snapshot_view_frame(&streamed, 60, 24, "loom", "ayu-slate", &view);
         let row = (0..resized.height())
             .find(|y| resized.row_text(*y).contains("alpha"))
-            .expect("resized row");
+            .unwrap_or_else(|| panic!("resized row"));
         let text_row = resized.row_text(row);
-        let x = text_row.find("alpha").expect("alpha position");
+        let x = text_row
+            .find("alpha")
+            .unwrap_or_else(|| panic!("alpha position"));
         let selection = TextSelection {
             anchor: TextPoint { x, y: row },
             focus: TextPoint {
@@ -14920,11 +15308,15 @@ mod selection_tests {
         let (buffer, _) =
             render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
         let text = buffer.as_text();
-        let first = text.find("REPL cell 1").expect("first cell rendered");
-        let second = text.find("REPL cell 2").expect("later cell rendered");
+        let first = text
+            .find("REPL cell 1")
+            .unwrap_or_else(|| panic!("first cell rendered"));
+        let second = text
+            .find("REPL cell 2")
+            .unwrap_or_else(|| panic!("later cell rendered"));
         let permission = text
             .find("Permission pending")
-            .expect("permission rendered");
+            .unwrap_or_else(|| panic!("permission rendered"));
         assert!(
             first < second && second < permission,
             "permission must render after later cells: first={first} second={second} permission={permission}\n{text}"
@@ -14962,13 +15354,13 @@ mod session_tab_tests {
     use crate::custom::UiCatalogs;
     use serde_json::json;
 
-    fn tab_session(id: &str, title: &str, active: bool) -> Value {
+    fn tab_session(id: &str, title: &str, active: TabActive) -> Value {
         json!({
             "id": id,
             "title": title,
-            "status": if active { "permission" } else { "complete" },
+            "status": if active.is_active() { "permission" } else { "complete" },
             "cells": 4,
-            "active": active,
+            "active": active.is_active(),
             "updated_at": 7,
             "branch": "review/stream",
             "model": "deepseek-flash",
@@ -14989,16 +15381,16 @@ mod session_tab_tests {
             "status": "permission",
             "session": {"id": "sess_review", "title": long_title, "status": "permission"},
             "open_sessions": [
-                tab_session("sess_parser", "Fix streamed parser", false),
-                tab_session("sess_review", long_title, true),
-                tab_session("sess_flaky", "Investigate flaky test", false),
-                tab_session("sess_audit", "Audit symbols", false)
+                tab_session("sess_parser", "Fix streamed parser", TabActive::Inactive),
+                tab_session("sess_review", long_title, TabActive::Active),
+                tab_session("sess_flaky", "Investigate flaky test", TabActive::Inactive),
+                tab_session("sess_audit", "Audit symbols", TabActive::Inactive)
             ],
             "sessions": [
-                tab_session("sess_parser", "Fix streamed parser", false),
-                tab_session("sess_review", long_title, true),
-                tab_session("sess_flaky", "Investigate flaky test", false),
-                tab_session("sess_audit", "Audit symbols", false)
+                tab_session("sess_parser", "Fix streamed parser", TabActive::Inactive),
+                tab_session("sess_review", long_title, TabActive::Active),
+                tab_session("sess_flaky", "Investigate flaky test", TabActive::Inactive),
+                tab_session("sess_audit", "Audit symbols", TabActive::Inactive)
             ],
             "transcript": [],
             "context": {"used": 53760, "window": 1_048_576, "percent": 5, "measured": true, "rounds": []},
@@ -15014,7 +15406,7 @@ mod session_tab_tests {
                 tab_session(
                     &format!("s{index}"),
                     &format!("Session {index}"),
-                    index == 0,
+                    TabActive::from(index == 0),
                 )
             })
             .collect();
@@ -15095,7 +15487,7 @@ mod session_tab_tests {
         let text = buffer.as_text();
         let title = snapshot["open_sessions"][1]["title"]
             .as_str()
-            .expect("title");
+            .unwrap_or_else(|| panic!("title"));
         let inner_w = view.session_tabs.hover_card.max_width.clamp(24, 80) - 4;
         for line in crate::paint::wrap(title, inner_w) {
             let line = line.trim_end();
@@ -15141,7 +15533,7 @@ mod session_tab_tests {
                     "hover_card": false
                 }
             }))
-            .expect("override");
+            .unwrap_or_else(|_| panic!("override"));
         let mut view = ViewState {
             session_tabs: catalogs.session_tabs.clone(),
             hovered: Some(String::from("session:sess_review")),
@@ -15155,8 +15547,12 @@ mod session_tab_tests {
             "reverse order and template: {text}"
         );
         let row = buffer.row_text(view.style_spec.header_height());
-        let first = row.find("4 Audit symbols").expect("reverse first tab");
-        let last = row.find("1 Fix streamed").expect("reverse last tab");
+        let first = row
+            .find("4 Audit symbols")
+            .unwrap_or_else(|| panic!("reverse first tab"));
+        let last = row
+            .find("1 Fix streamed")
+            .unwrap_or_else(|| panic!("reverse last tab"));
         assert!(
             first < last,
             "reverse presentation order must show last first: {row}"
@@ -15172,7 +15568,7 @@ mod session_tab_tests {
                     "hover_card": {"max_width": 32, "fields": ["id"]}
                 }
             }))
-            .expect("card override");
+            .unwrap_or_else(|_| panic!("card override"));
         view.session_tabs = catalogs.session_tabs;
         let (buffer, _) =
             render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
@@ -15209,7 +15605,8 @@ mod session_tab_tests {
     }
     #[test]
     fn region_catalog_has_default_and_override_output_for_every_region() {
-        let default = automata_ui::regions::default_document().expect("default regions");
+        let default =
+            automata_ui::regions::default_document().unwrap_or_else(|_| panic!("default regions"));
         for spec in automata_ui::regions::DISPLAYED_REGIONS {
             assert!(default.root.find(spec.id).is_some(), "missing {}", spec.id);
         }
@@ -15231,7 +15628,8 @@ mod session_tab_tests {
                 "text": marker,
                 "fallback": marker
             }]);
-            let overlay = automata_ui::regions::overlay_from_nodes(&nodes).expect("overlay");
+            let overlay = automata_ui::regions::overlay_from_nodes(&nodes)
+                .unwrap_or_else(|_| panic!("overlay"));
             let view = ViewState {
                 region_overlay: Some(overlay),
                 ..ViewState::default()
@@ -15250,7 +15648,7 @@ mod session_tab_tests {
             "text": "APPENDEDREGIONMARK",
             "fallback": "append"
         }]))
-        .expect("append overlay");
+        .unwrap_or_else(|_| panic!("append overlay"));
         let view = ViewState {
             region_overlay: Some(append),
             ..ViewState::default()
@@ -15265,10 +15663,10 @@ mod session_tab_tests {
         // The host draws its default regions itself; a plugin overlay is optional
         // and must not double-draw the default document.
         assert_eq!(catalogs.region_overlay, None);
-        let default_document =
-            automata_ui::regions::default_document().expect("default region document");
-        let default_merge =
-            automata_ui::regions::merge_overlay(&default_document).expect("default");
+        let default_document = automata_ui::regions::default_document()
+            .unwrap_or_else(|_| panic!("default region document"));
+        let default_merge = automata_ui::regions::merge_overlay(&default_document)
+            .unwrap_or_else(|_| panic!("default"));
         assert_eq!(
             default_merge.replaced.len(),
             automata_ui::regions::DISPLAYED_REGIONS.len()
@@ -15279,14 +15677,16 @@ mod session_tab_tests {
             .apply_plugin_control(&json!({
                 "regions": [{"id": "permission.prompt", "kind": "modal", "text": "claimed"}]
             }))
-            .expect_err("protected region must be refused");
+            .err()
+            .unwrap_or_else(|| panic!("protected region must be refused"));
         assert!(error.contains("protected"), "{error}");
         assert_eq!(catalogs.region_overlay, None);
         let error = catalogs
             .apply_plugin_control(&json!({
                 "regions": [{"id": "header", "kind": "script", "text": "bad"}]
             }))
-            .expect_err("unknown intrinsic refused");
+            .err()
+            .unwrap_or_else(|| panic!("unknown intrinsic refused"));
         assert!(
             error.contains("invalid intrinsic") || error.contains("unknown"),
             "{error}"
@@ -15296,7 +15696,7 @@ mod session_tab_tests {
             .apply_plugin_control(&json!({
                 "regions": [{"id": "header", "kind": "box", "text": "Plugin header override"}]
             }))
-            .expect("valid region control");
+            .unwrap_or_else(|_| panic!("valid region control"));
         assert!(catalogs.region_overlay.is_some());
         assert_eq!(catalogs.session_tabs, super::SessionTabsSpec::default());
     }
@@ -15316,7 +15716,7 @@ mod session_tab_tests {
                     "fallback": "Header"
                 }]
             }))
-            .expect("default header region");
+            .unwrap_or_else(|_| panic!("default header region"));
         view.region_overlay = catalogs.region_overlay.clone();
         assert!(
             super::region_overlay_entries(&snapshot, &view).is_empty(),
@@ -15332,7 +15732,7 @@ mod session_tab_tests {
                     "fallback": "Header"
                 }]
             }))
-            .expect("custom header region");
+            .unwrap_or_else(|_| panic!("custom header region"));
         view.region_overlay = catalogs.region_overlay.clone();
         let entries = super::region_overlay_entries(&snapshot, &view);
         assert!(
@@ -15573,8 +15973,11 @@ mod slash_system_tests {
             render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
         let row = (0..buffer.height())
             .find(|row| buffer.row_text(*row).contains("Test"))
-            .expect("user row");
-        let col = buffer.row_text(row).find("Test").expect("text col");
+            .unwrap_or_else(|| panic!("user row"));
+        let col = buffer
+            .row_text(row)
+            .find("Test")
+            .unwrap_or_else(|| panic!("text col"));
         assert!(col < 45, "user prompt must not be right aligned: col {col}");
     }
 
@@ -15597,12 +16000,13 @@ mod composer_pointer_tests {
     };
     use crate::ViewState;
     use crate::custom::UiCatalogs;
+    use crate::options::CursorClamp;
     use crate::style::StyleSpec;
     use serde_json::json;
 
     fn conversation_view(style: &str) -> ViewState {
         ViewState {
-            style_spec: StyleSpec::builtin(style).expect("style"),
+            style_spec: StyleSpec::builtin(style).unwrap_or_else(|| panic!("style")),
             ..ViewState::default()
         }
     }
@@ -15610,30 +16014,41 @@ mod composer_pointer_tests {
     #[test]
     fn composer_pointer_maps_sidebar_offset_and_wrapped_rows() {
         let mut view = conversation_view("loom");
-        let initial = composer_rect(&view.style_spec, &view, 120, 36).expect("composer rect");
+        let initial = composer_rect(&view.style_spec, &view, 120, 36)
+            .unwrap_or_else(|| panic!("composer rect"));
         let input_w = composer_input_width(&view.style_spec, initial.w).max(1);
         view.draft = "abcdefghij".repeat((input_w / 4) + 4);
         view.cursor = 0;
-        let rect = composer_rect(&view.style_spec, &view, 120, 36).expect("composer rect");
+        let rect = composer_rect(&view.style_spec, &view, 120, 36)
+            .unwrap_or_else(|| panic!("composer rect"));
         assert!(rect.x >= 28, "sidebar must offset the composer");
         let input_x = rect.x + 4;
         let first_y = rect.y + 1;
-        let cursor = composer_cursor_at(&view, input_x + 5, first_y, 120, 36, false)
-            .expect("click on first row");
+        let cursor =
+            composer_cursor_at(&view, input_x + 5, first_y, 120, 36, CursorClamp::Unclamped)
+                .unwrap_or_else(|| panic!("click on first row"));
         assert_eq!(cursor, 5);
-        let wrapped = composer_cursor_at(&view, input_x, first_y + 1, 120, 36, false)
-            .expect("click on wrapped row");
+        let wrapped =
+            composer_cursor_at(&view, input_x, first_y + 1, 120, 36, CursorClamp::Unclamped)
+                .unwrap_or_else(|| panic!("click on wrapped row"));
         let layout = layout_composer_draft(&view.draft, view.cursor, input_w);
         assert_eq!(
             wrapped, layout.line_starts[1],
             "wrapped row must map to its exact draft offset"
         );
         assert_eq!(
-            composer_cursor_at(&view, input_x, first_y.saturating_sub(4), 120, 36, true),
+            composer_cursor_at(
+                &view,
+                input_x,
+                first_y.saturating_sub(4),
+                120,
+                36,
+                CursorClamp::Clamped,
+            ),
             Some(0)
         );
         assert_eq!(
-            composer_cursor_at(&view, input_x, first_y + 40, 120, 36, true),
+            composer_cursor_at(&view, input_x, first_y + 40, 120, 36, CursorClamp::Clamped,),
             Some(view.draft.chars().count())
         );
     }
@@ -15652,23 +16067,28 @@ mod composer_pointer_tests {
         });
         let (buffer, _) =
             render_snapshot_view_frame(&snapshot, 120, 36, "loom", "ayu-slate", &view);
-        let rect = composer_rect(&view.style_spec, &view, 120, 36).expect("composer rect");
+        let rect = composer_rect(&view.style_spec, &view, 120, 36)
+            .unwrap_or_else(|| panic!("composer rect"));
         let input_x = rect.x + 4;
         let row = rect.y + 1;
         let theme = UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone();
         let selected = solid(&theme, "selection", "text");
         for offset in 0..5 {
-            let cell = buffer.cell(input_x + offset, row).expect("cell");
+            let cell = buffer
+                .cell(input_x + offset, row)
+                .unwrap_or_else(|| panic!("cell"));
             assert_eq!(
                 cell.style, selected,
                 "selected cell {offset} must use selection colours"
             );
         }
-        let unselected = buffer.cell(input_x + 5, row).expect("cell");
+        let unselected = buffer
+            .cell(input_x + 5, row)
+            .unwrap_or_else(|| panic!("cell"));
         assert_ne!(unselected.style, selected);
     }
 }
@@ -15676,9 +16096,9 @@ mod composer_pointer_tests {
 #[cfg(test)]
 mod improvement_tests {
     use super::{
-        budget_money_label_in, budget_summary_in, composer_preview_rows_for, context_percent_value,
-        context_usage_label, context_usage_summary, context_window_for, layout_composer_draft,
-        subagent_cost_label,
+        PixelProtocol, budget_money_label_in, budget_summary_in, composer_preview_rows_for,
+        context_percent_value, context_usage_label, context_usage_summary, context_window_for,
+        layout_composer_draft, subagent_cost_label,
     };
     use serde_json::json;
 
@@ -15838,8 +16258,11 @@ mod improvement_tests {
     #[test]
     fn preview_rows_live_inside_pixel_composer_only_with_attachments() {
         let draft = "look @attachment:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef (shot.png) ";
-        assert_eq!(composer_preview_rows_for(false, draft), 0);
-        assert_eq!(composer_preview_rows_for(true, draft), 2);
-        assert_eq!(composer_preview_rows_for(true, "plain draft"), 0);
+        assert_eq!(composer_preview_rows_for(PixelProtocol::Text, draft), 0);
+        assert_eq!(composer_preview_rows_for(PixelProtocol::Pixel, draft), 2);
+        assert_eq!(
+            composer_preview_rows_for(PixelProtocol::Pixel, "plain draft"),
+            0
+        );
     }
 }

@@ -396,11 +396,19 @@ fn resolve_runtime_appearance(
     let (resolved_style, resolved_theme, saved_style_applied, saved_theme_applied, warnings) =
         resolve_appearance(
             &args.style,
-            args.style_explicit,
+            if args.style_explicit {
+                StyleSource::Explicit
+            } else {
+                StyleSource::Default
+            },
             args.theme.as_deref(),
             catalogs,
             preferences,
-            ignore_plugin_default,
+            if ignore_plugin_default {
+                PluginDefault::Ignored
+            } else {
+                PluginDefault::Applied
+            },
         );
     for warning in warnings {
         eprintln!("automata-tui: {warning}");
@@ -597,7 +605,11 @@ fn run_interactive_mode(
             daemon_log: Some(daemon.log),
         },
     );
-    cleanup_terminal(enhanced_keyboard);
+    cleanup_terminal(if enhanced_keyboard {
+        KeyboardEnhancement::Pushed
+    } else {
+        KeyboardEnhancement::Default
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -684,18 +696,48 @@ fn is_retired_sidebar_style(name: &str) -> bool {
     )
 }
 
+/// Whether the style was chosen on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleSource {
+    /// The caller passed a style explicitly.
+    Explicit,
+    /// The style is resolved from preferences and defaults.
+    Default,
+}
+
+impl StyleSource {
+    const fn is_explicit(self) -> bool {
+        matches!(self, Self::Explicit)
+    }
+}
+
+/// Whether a style saved in preferences wins over the initial style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginDefault {
+    /// A saved or plugin style applies.
+    Applied,
+    /// The initial style and its derived theme stay in place.
+    Ignored,
+}
+
+impl PluginDefault {
+    const fn is_ignored(self) -> bool {
+        matches!(self, Self::Ignored)
+    }
+}
+
 fn resolve_appearance(
     initial_style: &str,
-    style_explicit: bool,
+    style_explicit: StyleSource,
     explicit_theme: Option<&str>,
     catalogs: &UiCatalogs,
     preferences: &Preferences,
-    ignore_plugin_default: bool,
+    ignore_plugin_default: PluginDefault,
 ) -> (String, String, bool, bool, Vec<String>) {
     let mut warnings = Vec::new();
     let mut style = initial_style.to_owned();
     let mut saved_style_applied = false;
-    if !style_explicit {
+    if !style_explicit.is_explicit() {
         if let Some(saved) = preferences.style.as_deref() {
             if catalogs.styles.get(saved).is_some() {
                 saved.clone_into(&mut style);
@@ -706,7 +748,7 @@ fn resolve_appearance(
                 ));
             }
         }
-        if ignore_plugin_default && !saved_style_applied {
+        if ignore_plugin_default.is_ignored() && !saved_style_applied {
             // Fault-injection oracle: skipping the plugin default falls back
             // to an old built-in reading layout instead of Pulse.
             style = String::from("paper-editorial");
@@ -714,14 +756,14 @@ fn resolve_appearance(
             style = default;
         }
     }
-    let saved_style_retired = !style_explicit
+    let saved_style_retired = !style_explicit.is_explicit()
         && preferences.style.as_deref().is_some_and(|saved| {
             catalogs.styles.get(saved).is_none() && is_retired_sidebar_style(saved)
         });
     let mut saved_theme_applied = false;
     let mut theme = explicit_theme.map_or_else(
         || {
-            if style_explicit {
+            if style_explicit.is_explicit() {
                 style_theme(&style).to_owned()
             } else {
                 let mut chosen = None;
@@ -738,7 +780,7 @@ fn resolve_appearance(
                     }
                 }
                 chosen.unwrap_or_else(|| {
-                    if ignore_plugin_default {
+                    if ignore_plugin_default.is_ignored() {
                         style_theme(&style).to_owned()
                     } else {
                         catalogs
@@ -769,11 +811,26 @@ fn resolve_appearance(
     )
 }
 
-fn cleanup_terminal(enhanced_keyboard: bool) {
+/// Whether the terminal accepted the enhanced keyboard protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyboardEnhancement {
+    /// The enhanced keyboard flags were pushed.
+    Pushed,
+    /// The terminal stays with its default keyboard protocol.
+    Default,
+}
+
+impl KeyboardEnhancement {
+    const fn is_pushed(self) -> bool {
+        matches!(self, Self::Pushed)
+    }
+}
+
+fn cleanup_terminal(enhanced_keyboard: KeyboardEnhancement) {
     if automata_tui::fault::active("no-cleanup") {
         return;
     }
-    if enhanced_keyboard {
+    if enhanced_keyboard.is_pushed() {
         let _ = crossterm::execute!(
             std::io::stdout(),
             crossterm::event::PopKeyboardEnhancementFlags
@@ -794,7 +851,7 @@ fn cleanup_terminal(enhanced_keyboard: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_appearance;
+    use super::{PluginDefault, StyleSource, resolve_appearance};
     use automata_tui::custom::UiCatalogs;
     use automata_tui::preferences::Preferences;
 
@@ -810,13 +867,23 @@ mod tests {
     #[test]
     fn saved_preferences_override_plugin_defaults() {
         let mut catalogs = UiCatalogs::bundled();
-        let mut custom = automata_tui::style::StyleSpec::builtin("pulse").expect("pulse");
+        let mut custom =
+            automata_tui::style::StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("pulse"));
         custom.name = String::from("nocturne-custom");
         custom.label = String::from("Nocturne Custom");
-        catalogs.styles.insert(custom).expect("custom style");
+        catalogs
+            .styles
+            .insert(custom)
+            .unwrap_or_else(|_| panic!("custom style"));
         let preferences = saved_preferences(Some("rose-pine"), Some("nocturne-custom"));
-        let (style, theme, style_applied, theme_applied, warnings) =
-            resolve_appearance("pulse", false, None, &catalogs, &preferences, false);
+        let (style, theme, style_applied, theme_applied, warnings) = resolve_appearance(
+            "pulse",
+            StyleSource::Default,
+            None,
+            &catalogs,
+            &preferences,
+            PluginDefault::Applied,
+        );
         assert_eq!(style, "nocturne-custom");
         assert_eq!(theme, "rose-pine");
         assert!(style_applied);
@@ -830,11 +897,11 @@ mod tests {
         let preferences = saved_preferences(Some("rose-pine"), Some("nocturne"));
         let (style, theme, style_applied, theme_applied, warnings) = resolve_appearance(
             "pulse",
-            true,
+            StyleSource::Explicit,
             Some("paper-editorial"),
             &catalogs,
             &preferences,
-            false,
+            PluginDefault::Applied,
         );
         assert_eq!(style, "pulse");
         assert_eq!(theme, "paper-editorial");
@@ -842,8 +909,14 @@ mod tests {
         assert!(!theme_applied);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
-        let (style, theme, _, _, _) =
-            resolve_appearance("pulse", true, None, &catalogs, &preferences, false);
+        let (style, theme, _, _, _) = resolve_appearance(
+            "pulse",
+            StyleSource::Explicit,
+            None,
+            &catalogs,
+            &preferences,
+            PluginDefault::Applied,
+        );
         assert_eq!(style, "pulse");
         assert_eq!(theme, "signal");
     }
@@ -852,8 +925,14 @@ mod tests {
     fn unavailable_saved_names_fall_back_with_warnings() {
         let catalogs = UiCatalogs::bundled();
         let preferences = saved_preferences(Some("missing-theme"), Some("missing-style"));
-        let (style, theme, style_applied, theme_applied, warnings) =
-            resolve_appearance("pulse", false, None, &catalogs, &preferences, false);
+        let (style, theme, style_applied, theme_applied, warnings) = resolve_appearance(
+            "pulse",
+            StyleSource::Default,
+            None,
+            &catalogs,
+            &preferences,
+            PluginDefault::Applied,
+        );
         assert_eq!(style, "pulse");
         assert_eq!(theme, "signal");
         assert!(!style_applied);
@@ -875,8 +954,14 @@ mod tests {
     fn plugin_defaults_apply_when_no_preference_is_saved() {
         let catalogs = UiCatalogs::bundled();
         let preferences = Preferences::default();
-        let (style, theme, style_applied, theme_applied, warnings) =
-            resolve_appearance("pulse", false, None, &catalogs, &preferences, false);
+        let (style, theme, style_applied, theme_applied, warnings) = resolve_appearance(
+            "pulse",
+            StyleSource::Default,
+            None,
+            &catalogs,
+            &preferences,
+            PluginDefault::Applied,
+        );
         assert_eq!(style, "pulse");
         assert_eq!(theme, "signal");
         assert!(!style_applied);
@@ -888,8 +973,14 @@ mod tests {
     fn ignore_plugin_default_keeps_initial_style_and_derives_theme() {
         let catalogs = UiCatalogs::bundled();
         let preferences = Preferences::default();
-        let (style, theme, _, _, warnings) =
-            resolve_appearance("pulse", false, None, &catalogs, &preferences, true);
+        let (style, theme, _, _, warnings) = resolve_appearance(
+            "pulse",
+            StyleSource::Default,
+            None,
+            &catalogs,
+            &preferences,
+            PluginDefault::Ignored,
+        );
         assert_eq!(style, "paper-editorial");
         assert_eq!(theme, "paper-editorial");
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -908,10 +999,17 @@ mod tests {
                     | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
             )
         )
-        .expect("queue push");
-        assert_eq!(String::from_utf8(pushed).expect("utf8"), "\x1b[>3u");
+        .unwrap_or_else(|_| panic!("queue push"));
+        assert_eq!(
+            String::from_utf8(pushed).unwrap_or_else(|_| panic!("utf8")),
+            "\x1b[>3u"
+        );
         let mut popped = Vec::new();
-        crossterm::queue!(popped, PopKeyboardEnhancementFlags).expect("queue pop");
-        assert_eq!(String::from_utf8(popped).expect("utf8"), "\x1b[<1u");
+        crossterm::queue!(popped, PopKeyboardEnhancementFlags)
+            .unwrap_or_else(|_| panic!("queue pop"));
+        assert_eq!(
+            String::from_utf8(popped).unwrap_or_else(|_| panic!("utf8")),
+            "\x1b[<1u"
+        );
     }
 }

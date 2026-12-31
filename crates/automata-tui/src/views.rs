@@ -2042,7 +2042,8 @@ fn render_plugin_tab(
 }
 
 /// Footer key hints for each non-conversation view.
-pub fn tab_footer_hint(tab: Tab) -> &'static str {
+#[must_use]
+pub const fn tab_footer_hint(tab: Tab) -> &'static str {
     match tab {
         Tab::Conversation => "F1 help   Ctrl-P commands   Enter send",
         Tab::Repl => {

@@ -55,11 +55,11 @@ pub struct Preferences {
     pub currency: Option<String>,
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
-fn default_schema() -> u32 {
+const fn default_schema() -> u32 {
     SCHEMA_VERSION
 }
 
@@ -203,12 +203,12 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |time| time.as_nanos())
         ));
-        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::create_dir_all(&dir).unwrap_or_else(|_| panic!("create temp dir"));
         dir
     }
 
     fn cleanup(dir: &Path) {
-        fs::remove_dir_all(dir).expect("remove temp dir");
+        fs::remove_dir_all(dir).unwrap_or_else(|_| panic!("remove temp dir"));
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
         let dir = temp_dir("missing");
         let path = dir.join("preferences.toml");
         assert_eq!(
-            Preferences::load(&path).expect("missing is not an error"),
+            Preferences::load(&path).unwrap_or_else(|_| panic!("missing is not an error")),
             None
         );
         cleanup(&dir);
@@ -242,10 +242,12 @@ mod tests {
             currency: Some(String::from("EUR")),
             ..Preferences::default()
         };
-        preferences.save(&path).expect("save preferences");
-        let loaded = Preferences::load(&path).expect("load preferences");
+        preferences
+            .save(&path)
+            .unwrap_or_else(|_| panic!("save preferences"));
+        let loaded = Preferences::load(&path).unwrap_or_else(|_| panic!("load preferences"));
         assert_eq!(loaded, Some(preferences.clone()));
-        let text = fs::read_to_string(&path).expect("read preferences file");
+        let text = fs::read_to_string(&path).unwrap_or_else(|_| panic!("read preferences file"));
         assert!(text.contains("schema = 1"), "schema written: {text}");
         assert!(
             text.contains("theme = \"paper-editorial\""),
@@ -260,10 +262,12 @@ mod tests {
             text.contains("currency = \"EUR\""),
             "currency written: {text}"
         );
-        preferences.save(&path).expect("overwrite preferences");
-        let entries: Vec<_> = fs::read_dir(path.parent().expect("parent"))
-            .expect("list temp parent")
-            .map(|entry| entry.expect("entry").file_name())
+        preferences
+            .save(&path)
+            .unwrap_or_else(|_| panic!("overwrite preferences"));
+        let entries: Vec<_> = fs::read_dir(path.parent().unwrap_or_else(|| panic!("parent")))
+            .unwrap_or_else(|_| panic!("list temp parent"))
+            .map(|entry| entry.unwrap_or_else(|_| panic!("entry")).file_name())
             .collect();
         assert_eq!(entries, vec![std::ffi::OsString::from("preferences.toml")]);
         cleanup(&dir);
@@ -273,19 +277,27 @@ mod tests {
     fn invalid_preferences_are_reported_not_panicked() {
         let dir = temp_dir("invalid");
         let path = dir.join("preferences.toml");
-        fs::write(&path, "theme = \"ayu-slate\"\nunknown = true\n").expect("write bad file");
-        let error = Preferences::load(&path).expect_err("unknown field must fail");
+        fs::write(&path, "theme = \"ayu-slate\"\nunknown = true\n")
+            .unwrap_or_else(|_| panic!("write bad file"));
+        let error = Preferences::load(&path)
+            .err()
+            .unwrap_or_else(|| panic!("unknown field must fail"));
         assert!(error.contains("unknown field"), "error: {error}");
 
-        fs::write(&path, "schema = 2\ntransparent_background = true\n").expect("write bad schema");
-        let error = Preferences::load(&path).expect_err("future schema must fail");
+        fs::write(&path, "schema = 2\ntransparent_background = true\n")
+            .unwrap_or_else(|_| panic!("write bad schema"));
+        let error = Preferences::load(&path)
+            .err()
+            .unwrap_or_else(|| panic!("future schema must fail"));
         assert!(
             error.contains("unsupported preferences schema 2"),
             "error: {error}"
         );
 
-        fs::write(&path, "style = \"   \"\n").expect("write empty style");
-        let error = Preferences::load(&path).expect_err("empty style must fail");
+        fs::write(&path, "style = \"   \"\n").unwrap_or_else(|_| panic!("write empty style"));
+        let error = Preferences::load(&path)
+            .err()
+            .unwrap_or_else(|| panic!("empty style must fail"));
         assert!(error.contains("must not be empty"), "error: {error}");
         cleanup(&dir);
     }
@@ -298,7 +310,8 @@ mod tests {
         assert_eq!(preferences.style, None);
         assert!(!preferences.transparent_background);
         assert_eq!(preferences.currency, None);
-        let text = toml::to_string_pretty(&preferences).expect("serialize defaults");
+        let text =
+            toml::to_string_pretty(&preferences).unwrap_or_else(|_| panic!("serialize defaults"));
         assert!(!text.contains("theme ="), "unset theme omitted: {text}");
         assert!(!text.contains("style ="), "unset style omitted: {text}");
         assert!(

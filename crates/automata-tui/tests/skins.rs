@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use automata_tui::buffer::Colour;
 use automata_tui::custom::UiCatalogs;
+use automata_tui::options::CellDefault;
 use automata_tui::style::bundled_skins;
 use automata_tui::{ThemeEditorState, ViewState, render_snapshot_view};
 use automata_ui::ColourProfile;
@@ -114,7 +115,7 @@ fn every_skin_renders_with_only_its_palette_colours() {
                 render_snapshot_view(&snapshot, width, height, &style.name, &style.name, &view);
             for y in 0..buffer.height() {
                 for x in 0..buffer.width() {
-                    let cell = buffer.cell(x, y).expect("cell");
+                    let cell = buffer.cell(x, y).unwrap_or_else(|| panic!("cell"));
                     if let Some(fg) = cell.style.fg {
                         assert!(
                             allowed.contains(&(fg.r, fg.g, fg.b)),
@@ -223,8 +224,11 @@ fn colour_profiles_quantize_and_mono_keeps_reverse_selection() {
     let style = bundled_skins()
         .into_iter()
         .find(|style| style.name == "pulse")
-        .expect("pulse");
-    let theme = catalogs.themes.get("rose-pine").expect("rose-pine theme");
+        .unwrap_or_else(|| panic!("pulse"));
+    let theme = catalogs
+        .themes
+        .get("rose-pine")
+        .unwrap_or_else(|_| panic!("rose-pine theme"));
     let mut view = ViewState::default();
     view.style_spec = style;
     view.theme_override = Some(theme.clone());
@@ -253,23 +257,27 @@ fn user_skins_roundtrip_through_print_and_discovery() {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos())
     ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|_| panic!("temp dir"));
     let mut catalogs = UiCatalogs::bundled();
-    let exported = catalogs.export_skin("pulse").expect("export pulse");
+    let exported = catalogs
+        .export_skin("pulse")
+        .unwrap_or_else(|_| panic!("export pulse"));
     assert!(exported.contains("schema = 1"));
     let skin = exported
         .replace("name = \"pulse\"", "name = \"user-skin\"")
         .replace("name = \"signal\"", "name = \"user-skin\"")
         .replace("#5ad8e6", "#ff00aa");
     let skin_path = dir.join("user-skin.toml");
-    std::fs::write(&skin_path, skin).expect("write skin");
-    let names = catalogs.load_skin_file(&skin_path).expect("load skin");
+    std::fs::write(&skin_path, skin).unwrap_or_else(|_| panic!("write skin"));
+    let names = catalogs
+        .load_skin_file(&skin_path)
+        .unwrap_or_else(|_| panic!("load skin"));
     assert_eq!(names, vec![String::from("user-skin")]);
     assert_eq!(
         catalogs
             .themes
             .get("user-skin")
-            .expect("user theme")
+            .unwrap_or_else(|_| panic!("user theme"))
             .tokens
             .accent,
         "#ff00aa"
@@ -286,23 +294,24 @@ fn user_skins_roundtrip_through_print_and_discovery() {
 
     let yaml = "system: \"base16\"\nname: \"Gruvbox test\"\nvariant: \"dark\"\npalette:\n  base00: \"#282828\"\n  base01: \"#3c3836\"\n  base02: \"#504945\"\n  base03: \"#928374\"\n  base04: \"#bdae93\"\n  base05: \"#ebdbb2\"\n  base06: \"#ebdbb2\"\n  base07: \"#fbf1c7\"\n  base08: \"#fb4934\"\n  base09: \"#fe8019\"\n  base0A: \"#fabd2f\"\n  base0B: \"#b8bb26\"\n  base0C: \"#8ec07c\"\n  base0D: \"#83a598\"\n  base0E: \"#d3869b\"\n  base0F: \"#d65d0e\"\n";
     let yaml_path = dir.join("gruvbox.yaml");
-    std::fs::write(&yaml_path, yaml).expect("write yaml");
+    std::fs::write(&yaml_path, yaml).unwrap_or_else(|_| panic!("write yaml"));
     let names = catalogs
         .load_skin_file(&yaml_path)
-        .expect("load base16 yaml");
+        .unwrap_or_else(|_| panic!("load base16 yaml"));
     assert_eq!(names, vec![String::from("base16-gruvbox")]);
     assert_eq!(
         catalogs
             .themes
             .get("base16-gruvbox")
-            .expect("imported theme")
+            .unwrap_or_else(|_| panic!("imported theme"))
             .tokens
             .bg,
         "#282828"
     );
 
     let bad_path = dir.join("bad.toml");
-    std::fs::write(&bad_path, "schema = 1\n[style]\nname = \"bad name\"\n").expect("write bad");
+    std::fs::write(&bad_path, "schema = 1\n[style]\nname = \"bad name\"\n")
+        .unwrap_or_else(|_| panic!("write bad"));
     assert!(catalogs.load_skin_file(&bad_path).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -310,7 +319,10 @@ fn user_skins_roundtrip_through_print_and_discovery() {
 #[test]
 fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
     let catalogs = UiCatalogs::bundled();
-    let theme = catalogs.themes.get("ayu-slate").expect("ayu-slate theme");
+    let theme = catalogs
+        .themes
+        .get("ayu-slate")
+        .unwrap_or_else(|_| panic!("ayu-slate theme"));
     let diff = "diff --git a/src/stream/parser.py b/src/stream/parser.py\n--- a/src/stream/parser.py\n+++ b/src/stream/parser.py\n@@ -186,7 +186,8 @@ def feed(chunk):\n-    if guess_kind(entry):\n-        commit(entry)\n+    if block.closed and block.valid:\n+        dispatch(entry)\n+    else:\n+        assembler.queue(entry)\n";
     let lines = automata_tui::paint::highlighted_diff_lines(diff, theme, None, 80);
     assert!(
@@ -320,11 +332,11 @@ fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
     let added = lines
         .iter()
         .find(|line| line.gutter == '+')
-        .expect("added line");
+        .unwrap_or_else(|| panic!("added line"));
     let removed = lines
         .iter()
         .find(|line| line.gutter == '-')
-        .expect("removed line");
+        .unwrap_or_else(|| panic!("removed line"));
     assert!(
         added.background.is_some(),
         "added line has a tinted background"
@@ -338,7 +350,7 @@ fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
         .filter(|line| line.gutter == '+')
         .flat_map(|line| line.spans.iter())
         .find(|(text, _)| text == "if")
-        .expect("keyword token span");
+        .unwrap_or_else(|| panic!("keyword token span"));
     let keyword_style = theme.syntax_style("keyword.control");
     assert_eq!(added_keyword.1.fg, Some(Colour::hex(&keyword_style.fg)));
     assert!(
@@ -354,7 +366,7 @@ fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
         .filter(|line| line.gutter == '+')
         .flat_map(|line| line.spans.iter())
         .find(|(text, _)| text == "dispatch")
-        .expect("function token span");
+        .unwrap_or_else(|| panic!("function token span"));
     let function_style = theme.syntax_style("function.call");
     assert_ne!(
         function_span.1.fg, added_keyword.1.fg,
@@ -376,7 +388,10 @@ fn diff_lines_keep_gutters_backgrounds_and_syntax_styles() {
 #[test]
 fn theme_editor_edits_semantic_and_syntax_styles() {
     let catalogs = UiCatalogs::bundled();
-    let theme = catalogs.themes.get("ayu-slate").expect("ayu-slate theme");
+    let theme = catalogs
+        .themes
+        .get("ayu-slate")
+        .unwrap_or_else(|_| panic!("ayu-slate theme"));
     let mut editor = ThemeEditorState {
         theme: theme.clone(),
         original: String::from("ayu-slate"),
@@ -385,17 +400,21 @@ fn theme_editor_edits_semantic_and_syntax_styles() {
         input: String::from("#112233"),
         message: String::new(),
     };
-    editor.apply_input().expect("semantic role applies");
+    editor
+        .apply_input()
+        .unwrap_or_else(|_| panic!("semantic role applies"));
     assert_eq!(editor.theme.tokens.bg, "#112233");
     // Select a syntax role and override its colour + attributes.
     let roles = ThemeEditorState::roles();
     let syntax_index = roles
         .iter()
         .position(|role| role == "syntax.keyword")
-        .expect("keyword role");
+        .unwrap_or_else(|| panic!("keyword role"));
     editor.role_index = syntax_index;
     editor.input = String::from("#ff00aa BIU");
-    editor.apply_input().expect("syntax role applies");
+    editor
+        .apply_input()
+        .unwrap_or_else(|_| panic!("syntax role applies"));
     let style = editor.theme.syntax_style("keyword");
     assert_eq!(style.fg, "#ff00aa");
     assert!(style.bold && style.italic && style.underline);
@@ -429,8 +448,13 @@ fn bundled_themes_keep_designed_syntax_palettes() {
         "phosphor-lab",
         "orchid-blueprint",
     ] {
-        let bundled = catalogs.themes.get(name).expect("bundled theme");
-        let designed = builtin.get(name).expect("builtin theme");
+        let bundled = catalogs
+            .themes
+            .get(name)
+            .unwrap_or_else(|_| panic!("bundled theme"));
+        let designed = builtin
+            .get(name)
+            .unwrap_or_else(|_| panic!("builtin theme"));
         assert_eq!(
             bundled.syntax, designed.syntax,
             "syntax palette drift for {name}"
@@ -440,7 +464,7 @@ fn bundled_themes_keep_designed_syntax_palettes() {
         catalogs
             .themes
             .get("ayu-slate")
-            .expect("ayu-slate")
+            .unwrap_or_else(|_| panic!("ayu-slate"))
             .syntax
             .keyword,
         "#ff8f70"
@@ -467,12 +491,20 @@ fn repl_raw_json_and_symbol_signature_use_theme_syntax() {
         "context": {"used": 10, "window": 1000, "percent": 1}
     });
     let catalogs = UiCatalogs::bundled();
-    let theme = catalogs.themes.get("rose-pine").expect("theme").clone();
+    let theme = catalogs
+        .themes
+        .get("rose-pine")
+        .unwrap_or_else(|_| panic!("theme"))
+        .clone();
     let mut view = ViewState::default();
     view.tab = automata_tui::tabs::Tab::Repl;
     view.detail.repl_raw = true;
-    view.toggle_cell("cell:0", false);
-    view.style_spec = catalogs.styles.get("pulse").cloned().expect("style");
+    view.toggle_cell("cell:0", CellDefault::Closed);
+    view.style_spec = catalogs
+        .styles
+        .get("pulse")
+        .cloned()
+        .unwrap_or_else(|| panic!("style"));
     view.theme_override = Some(theme.clone());
     let buffer = render_snapshot_view(&snapshot, 120, 40, "pulse", "rose-pine", &view);
     let key = cell_at(&buffer, "\"state\"", "\"state\"");
@@ -521,10 +553,11 @@ fn user_prompt_and_context_fences_use_ast_syntax() {
     let theme = UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
-        .expect("theme")
+        .unwrap_or_else(|_| panic!("theme"))
         .clone();
     let mut view = ViewState::default();
-    view.style_spec = automata_tui::style::StyleSpec::builtin("pulse").expect("style");
+    view.style_spec =
+        automata_tui::style::StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("style"));
     view.theme_override = Some(theme.clone());
     let buffer = render_snapshot_view(&snapshot, 120, 44, "pulse", "ayu-slate", &view);
     let user_keyword = cell_at(&buffer, "def demo", "def");
@@ -564,7 +597,8 @@ fn markdown_code_fences_render_with_ast_styles() {
         "repl": {"count": 0, "annotations": []}
     });
     let mut view = ViewState::default();
-    view.style_spec = automata_tui::style::StyleSpec::builtin("pulse").expect("style");
+    view.style_spec =
+        automata_tui::style::StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("style"));
     view.theme_override = UiCatalogs::bundled().themes.get("ayu-slate").ok().cloned();
     let buffer = render_snapshot_view(&snapshot, 120, 36, "pulse", "ayu-slate", &view);
     let text = buffer.as_text();
@@ -574,15 +608,17 @@ fn markdown_code_fences_render_with_ast_styles() {
     );
     let row = (0..buffer.height())
         .find(|y| buffer.row_text(*y).contains("fn demo"))
-        .expect("code row");
+        .unwrap_or_else(|| panic!("code row"));
     let row_text = buffer.row_text(row);
-    let byte_index = row_text.find("fn demo").expect("fn column");
+    let byte_index = row_text
+        .find("fn demo")
+        .unwrap_or_else(|| panic!("fn column"));
     let col = row_text[..byte_index].chars().count();
-    let cell = buffer.cell(col, row).expect("cell");
+    let cell = buffer.cell(col, row).unwrap_or_else(|| panic!("cell"));
     let keyword = view
         .theme_override
         .as_ref()
-        .expect("theme")
+        .unwrap_or_else(|| panic!("theme"))
         .syntax_style("keyword.function");
     assert_eq!(cell.style.fg, Some(Colour::hex(&keyword.fg)));
     assert!(

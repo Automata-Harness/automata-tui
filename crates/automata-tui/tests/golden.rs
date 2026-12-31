@@ -189,8 +189,8 @@ fn layout_styles_are_distinct_and_fit() {
     }
     // Fully custom StyleSpec definitions still change the layout.
     let mut custom_view = automata_tui::ViewState::default();
-    custom_view.style_spec =
-        automata_tui::style::StyleSpec::builtin("paper-editorial").expect("editorial layout");
+    custom_view.style_spec = automata_tui::style::StyleSpec::builtin("paper-editorial")
+        .unwrap_or_else(|| panic!("editorial layout"));
     custom_view.style_spec.name = String::from("custom-reading");
     let custom =
         automata_tui::render_snapshot_view(&snapshot, 120, 36, "pulse", "signal", &custom_view);
@@ -248,7 +248,7 @@ fn bundled_skins_match_golden_frames() {
     let text = format!("{}\n", buffer.as_text());
     let path = dir.join(format!("{skin}-120x36.ansi"));
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &text).expect("write golden");
+        std::fs::write(&path, &text).unwrap_or_else(|_| panic!("write golden"));
     }
     let expected = std::fs::read_to_string(&path)
         .unwrap_or_else(|_| panic!("missing golden frame {}", path.display()));

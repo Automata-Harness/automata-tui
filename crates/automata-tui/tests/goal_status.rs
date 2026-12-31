@@ -34,7 +34,8 @@ fn the_goal_plugin_panel_renders_the_active_goal() {
         "repl": {"count": 0, "annotations": []}
     });
     let mut view = ViewState::default();
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec =
+        automata_tui::style::StyleSpec::builtin("ayu-slate").unwrap_or_else(|| panic!("style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")

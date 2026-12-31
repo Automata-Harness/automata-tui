@@ -2,6 +2,36 @@
 
 use std::fmt::Write as _;
 
+/// Whether an ANSI diff emits colour styling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffColour {
+    /// Compare styles and emit SGR colour escapes.
+    Colour,
+    /// Compare glyphs only and omit colour escapes.
+    Plain,
+}
+
+impl DiffColour {
+    /// Whether colour styling is emitted.
+    #[must_use]
+    pub const fn is_colour(self) -> bool {
+        matches!(self, Self::Colour)
+    }
+}
+
+/// Which side of a cell an SGR escape colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SgrTarget {
+    Foreground,
+    Background,
+}
+
+impl SgrTarget {
+    const fn is_foreground(self) -> bool {
+        matches!(self, Self::Foreground)
+    }
+}
+
 /// A truecolour RGB value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Colour {
@@ -13,7 +43,7 @@ pub struct Colour {
 impl Colour {
     #[must_use]
     pub fn hex(value: &str) -> Self {
-        fn nibble(byte: u8) -> u8 {
+        const fn nibble(byte: u8) -> u8 {
             match byte {
                 b'0'..=b'9' => byte - b'0',
                 b'a'..=b'f' => byte - b'a' + 10,
@@ -98,49 +128,49 @@ pub struct Style {
 impl Style {
     /// Set the foreground colour.
     #[must_use]
-    pub fn fg(mut self, colour: Colour) -> Self {
+    pub const fn fg(mut self, colour: Colour) -> Self {
         self.fg = Some(colour);
         self
     }
 
     /// Set the background colour.
     #[must_use]
-    pub fn bg(mut self, colour: Colour) -> Self {
+    pub const fn bg(mut self, colour: Colour) -> Self {
         self.bg = Some(colour);
         self
     }
 
     /// Enable bold.
     #[must_use]
-    pub fn bold(mut self) -> Self {
+    pub const fn bold(mut self) -> Self {
         self.attrs.insert(Attrs::BOLD);
         self
     }
 
     /// Enable dim.
     #[must_use]
-    pub fn dim(mut self) -> Self {
+    pub const fn dim(mut self) -> Self {
         self.attrs.insert(Attrs::DIM);
         self
     }
 
     /// Enable italic.
     #[must_use]
-    pub fn italic(mut self) -> Self {
+    pub const fn italic(mut self) -> Self {
         self.attrs.insert(Attrs::ITALIC);
         self
     }
 
     /// Enable underline.
     #[must_use]
-    pub fn underline(mut self) -> Self {
+    pub const fn underline(mut self) -> Self {
         self.attrs.insert(Attrs::UNDERLINE);
         self
     }
 
     /// Enable reverse video.
     #[must_use]
-    pub fn reverse(mut self) -> Self {
+    pub const fn reverse(mut self) -> Self {
         self.attrs.insert(Attrs::REVERSE);
         self
     }
@@ -215,11 +245,11 @@ impl CellBuffer {
     }
 
     #[must_use]
-    pub fn width(&self) -> usize {
+    pub const fn width(&self) -> usize {
         self.width
     }
     #[must_use]
-    pub fn height(&self) -> usize {
+    pub const fn height(&self) -> usize {
         self.height
     }
     #[must_use]
@@ -323,7 +353,7 @@ impl CellBuffer {
 
     /// Cells that differ from `previous`, as `(x, y)`.
     #[must_use]
-    pub fn diff(&self, previous: &CellBuffer) -> Vec<(usize, usize)> {
+    pub fn diff(&self, previous: &Self) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         for y in 0..self.height {
             for x in 0..self.width {
@@ -338,24 +368,24 @@ impl CellBuffer {
 
     /// Minimal ANSI diff writing only changed cells.
     #[must_use]
-    pub fn ansi_diff(&self, previous: &CellBuffer) -> String {
-        self.ansi_diff_with(previous, true)
+    pub fn ansi_diff(&self, previous: &Self) -> String {
+        self.ansi_diff_with(previous, DiffColour::Colour)
     }
 
     /// Minimal cell diff with cursor positioning, optionally without colour.
     ///
     /// Cursor movement is always emitted explicitly so raw mode never relies
     /// on newline translation (raw mode disables `ONLCR`, so a bare `\n` moves
-    /// down without returning to column zero). When `colour` is false, the diff
-    /// compares characters only and omits SGR escapes; callers clear the screen
-    /// before a full repaint.
+    /// down without returning to column zero). When `colour` is
+    /// `DiffColour::Plain`, the diff compares characters only and omits SGR
+    /// escapes; callers clear the screen before a full repaint.
     #[must_use]
-    pub fn ansi_diff_with(&self, previous: &CellBuffer, colour: bool) -> String {
+    pub fn ansi_diff_with(&self, previous: &Self, colour: DiffColour) -> String {
         let blank;
         let previous = if self.width == previous.width && self.height == previous.height {
             previous
         } else {
-            blank = CellBuffer::new(self.width, self.height);
+            blank = Self::new(self.width, self.height);
             &blank
         };
         let mut out = String::new();
@@ -366,7 +396,7 @@ impl CellBuffer {
             for x in 0..self.width {
                 let index = y * self.width + x;
                 let cell = &self.cells[index];
-                let differs = if colour {
+                let differs = if colour.is_colour() {
                     *cell != previous.cells[index]
                 } else {
                     cell.ch != previous.cells[index].ch
@@ -387,7 +417,7 @@ impl CellBuffer {
                 if move_cursor {
                     let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
                 }
-                if colour && current_style != Some(cell.style) {
+                if colour.is_colour() && current_style != Some(cell.style) {
                     out.push_str("\x1b[0m");
                     if let Some(fg) = cell.style.fg {
                         let _ = write!(out, "\x1b[38;2;{};{};{}m", fg.r, fg.g, fg.b);
@@ -404,7 +434,7 @@ impl CellBuffer {
                 emitted = true;
             }
         }
-        if colour && emitted {
+        if colour.is_colour() && emitted {
             out.push_str("\x1b[0m");
         }
         out
@@ -417,14 +447,14 @@ impl CellBuffer {
     }
 
     #[must_use]
-    pub fn cursor_position(&self) -> (usize, usize) {
+    pub const fn cursor_position(&self) -> (usize, usize) {
         (self.cursor_x, self.cursor_y)
     }
 
     /// Render the whole frame with ANSI colours.
     #[must_use]
     pub fn ansi_full(&self) -> String {
-        let blank = CellBuffer::new(self.width, self.height);
+        let blank = Self::new(self.width, self.height);
         self.ansi_diff(&blank)
     }
 
@@ -432,12 +462,14 @@ impl CellBuffer {
     #[must_use]
     pub fn ansi_diff_profile(
         &self,
-        previous: &CellBuffer,
+        previous: &Self,
         profile: automata_ui::ColourProfile,
         base_bg: Option<Colour>,
     ) -> String {
         match profile {
-            automata_ui::ColourProfile::Truecolor => self.ansi_diff_with(previous, true),
+            automata_ui::ColourProfile::Truecolor => {
+                self.ansi_diff_with(previous, DiffColour::Colour)
+            }
             automata_ui::ColourProfile::Ansi256 => {
                 self.ansi_diff_quantized(previous, automata_ui::ColourProfile::Ansi256)
             }
@@ -455,20 +487,16 @@ impl CellBuffer {
         profile: automata_ui::ColourProfile,
         base_bg: Option<Colour>,
     ) -> String {
-        let blank = CellBuffer::new(self.width, self.height);
+        let blank = Self::new(self.width, self.height);
         self.ansi_diff_profile(&blank, profile, base_bg)
     }
 
-    fn ansi_diff_quantized(
-        &self,
-        previous: &CellBuffer,
-        profile: automata_ui::ColourProfile,
-    ) -> String {
+    fn ansi_diff_quantized(&self, previous: &Self, profile: automata_ui::ColourProfile) -> String {
         let blank;
         let previous = if self.width == previous.width && self.height == previous.height {
             previous
         } else {
-            blank = CellBuffer::new(self.width, self.height);
+            blank = Self::new(self.width, self.height);
             &blank
         };
         let mut out = String::new();
@@ -495,10 +523,10 @@ impl CellBuffer {
                 if current_style != Some(cell.style) {
                     out.push_str("\x1b[0m");
                     if let Some(fg) = cell.style.fg {
-                        out.push_str(&sgr_colour(profile, fg, true));
+                        out.push_str(&sgr_colour(profile, fg, SgrTarget::Foreground));
                     }
                     if let Some(bg) = cell.style.bg {
-                        out.push_str(&sgr_colour(profile, bg, false));
+                        out.push_str(&sgr_colour(profile, bg, SgrTarget::Background));
                     }
                     push_style_attrs(&mut out, cell.style);
                     current_style = Some(cell.style);
@@ -512,12 +540,12 @@ impl CellBuffer {
         out
     }
 
-    fn ansi_diff_mono(&self, previous: &CellBuffer, base_bg: Option<Colour>) -> String {
+    fn ansi_diff_mono(&self, previous: &Self, base_bg: Option<Colour>) -> String {
         let blank;
         let previous = if self.width == previous.width && self.height == previous.height {
             previous
         } else {
-            blank = CellBuffer::new(self.width, self.height);
+            blank = Self::new(self.width, self.height);
             &blank
         };
         let mut out = String::new();
@@ -591,12 +619,12 @@ impl CellBuffer {
     }
 }
 
-fn sgr_colour(profile: automata_ui::ColourProfile, colour: Colour, foreground: bool) -> String {
+fn sgr_colour(profile: automata_ui::ColourProfile, colour: Colour, target: SgrTarget) -> String {
     let rgb = (colour.r, colour.g, colour.b);
     match profile {
         automata_ui::ColourProfile::Ansi256 => {
             let index = automata_ui::colour::nearest_ansi256(rgb);
-            if foreground {
+            if target.is_foreground() {
                 format!("\x1b[38;5;{index}m")
             } else {
                 format!("\x1b[48;5;{index}m")
@@ -604,7 +632,7 @@ fn sgr_colour(profile: automata_ui::ColourProfile, colour: Colour, foreground: b
         }
         automata_ui::ColourProfile::Ansi16 => {
             let index = automata_ui::colour::nearest_ansi16(rgb);
-            let code = if foreground {
+            let code = if target.is_foreground() {
                 if index < 8 {
                     30 + index
                 } else {
@@ -618,7 +646,7 @@ fn sgr_colour(profile: automata_ui::ColourProfile, colour: Colour, foreground: b
             format!("\x1b[{code}m")
         }
         _ => {
-            if foreground {
+            if target.is_foreground() {
                 format!("\x1b[38;2;{};{};{}m", colour.r, colour.g, colour.b)
             } else {
                 format!("\x1b[48;2;{};{};{}m", colour.r, colour.g, colour.b)
@@ -638,7 +666,7 @@ fn char_width(ch: char) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellBuffer, Style};
+    use super::{CellBuffer, DiffColour, Style};
 
     #[test]
     fn write_text_clips_and_rows_trim() {
@@ -666,7 +694,7 @@ mod tests {
         let mut after = before.clone();
         after.set(0, 0, 'a', Style::default());
         after.set(3, 1, 'z', Style::default());
-        let ansi = after.ansi_diff_with(&before, false);
+        let ansi = after.ansi_diff_with(&before, DiffColour::Plain);
         assert!(
             !ansi.contains('\n') && !ansi.contains("\x1b[38;"),
             "plain diff: {ansi:?}"
@@ -680,7 +708,7 @@ mod tests {
         let before = CellBuffer::new(6, 1);
         let mut after = before.clone();
         after.write_text(0, 0, "界a", 6, Style::default());
-        let ansi = after.ansi_diff_with(&before, false);
+        let ansi = after.ansi_diff_with(&before, DiffColour::Plain);
         assert!(ansi.contains('界'));
         assert!(
             !ansi.contains("界 "),

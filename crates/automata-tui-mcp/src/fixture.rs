@@ -14,6 +14,29 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+/// Whether a fixture fault injection toggle is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorInjection {
+    Enabled,
+    Disabled,
+}
+
+impl ErrorInjection {
+    const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
+impl From<bool> for ErrorInjection {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
 /// One deterministic fixture backend.
 pub struct Fixture {
     addr: String,
@@ -113,13 +136,15 @@ impl Fixture {
     }
 
     /// Set or clear action error injection.
-    pub fn set_action_error(&self, enabled: bool) {
-        self.action_error.store(enabled, Ordering::SeqCst);
+    pub fn set_action_error(&self, enabled: ErrorInjection) {
+        self.action_error
+            .store(enabled.is_enabled(), Ordering::SeqCst);
     }
 
     /// Set or clear state error injection.
-    pub fn set_state_error(&self, enabled: bool) {
-        self.state_error.store(enabled, Ordering::SeqCst);
+    pub fn set_state_error(&self, enabled: ErrorInjection) {
+        self.state_error
+            .store(enabled.is_enabled(), Ordering::SeqCst);
     }
 
     /// Apply a fixture-only operation from the MCP tool.
@@ -199,10 +224,10 @@ impl Fixture {
             }
             "fault" => {
                 if let Some(value) = params.get("action_error").and_then(Value::as_bool) {
-                    self.set_action_error(value);
+                    self.set_action_error(ErrorInjection::from(value));
                 }
                 if let Some(value) = params.get("state_error").and_then(Value::as_bool) {
-                    self.set_state_error(value);
+                    self.set_state_error(ErrorInjection::from(value));
                 }
                 Ok(json!({
                     "ok": true,
@@ -1949,7 +1974,7 @@ fn fixture_goal_command(state: &mut Value, args: &str) -> Value {
     effect
 }
 
-fn provider_name(model: &str) -> &'static str {
+const fn provider_name(model: &str) -> &'static str {
     let _ = model;
     "refuseless"
 }
@@ -2769,31 +2794,42 @@ mod tests {
     fn tab_ids(state: &Value) -> Vec<String> {
         state["open_sessions"]
             .as_array()
-            .expect("open_sessions")
+            .unwrap_or_else(|| panic!("open_sessions"))
             .iter()
-            .map(|item| item["id"].as_str().expect("tab id").to_owned())
+            .map(|item| {
+                item["id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("tab id"))
+                    .to_owned()
+            })
             .collect()
     }
 
     #[test]
     fn session_tab_actions_append_right_and_restore_reopen_position() {
-        let mut state = scenario_value("showcase").expect("showcase");
+        let mut state = scenario_value("showcase").unwrap_or_else(|| panic!("showcase"));
         let initial = tab_ids(&state);
-        let first_tab = initial.first().expect("initial tab").clone();
+        let first_tab = initial
+            .first()
+            .unwrap_or_else(|| panic!("initial tab"))
+            .clone();
         apply_action(
             &mut state,
             &json!({"type": "new_session", "title": "Appended tab"}),
         )
-        .expect("new session");
+        .unwrap_or_else(|_| panic!("new session"));
         let after_new = tab_ids(&state);
         assert_eq!(&after_new[..initial.len()], initial.as_slice());
         assert_eq!(after_new.len(), initial.len() + 1);
-        let created_id = after_new.last().expect("created id").clone();
+        let created_id = after_new
+            .last()
+            .unwrap_or_else(|| panic!("created id"))
+            .clone();
         let created = state["open_sessions"]
             .as_array()
-            .unwrap()
+            .unwrap_or_else(|| panic!("unexpected None"))
             .last()
-            .unwrap()
+            .unwrap_or_else(|| panic!("unexpected None"))
             .clone();
         assert_eq!(created["title"], "Appended tab");
         assert_eq!(created["active"], true);
@@ -2808,7 +2844,7 @@ mod tests {
             &mut state,
             &json!({"type": "select_session", "session": first_tab}),
         )
-        .expect("select existing");
+        .unwrap_or_else(|_| panic!("select existing"));
         assert_eq!(
             tab_ids(&state),
             after_new,
@@ -2818,18 +2854,18 @@ mod tests {
         let position = after_new
             .iter()
             .position(|id| id == &first_tab)
-            .expect("tab position");
+            .unwrap_or_else(|| panic!("tab position"));
         apply_action(
             &mut state,
             &json!({"type": "close_session_tab", "session": first_tab}),
         )
-        .expect("close tab");
+        .unwrap_or_else(|_| panic!("close tab"));
         assert!(!tab_ids(&state).contains(&first_tab));
         apply_action(
             &mut state,
             &json!({"type": "select_session", "session": first_tab, "position": position}),
         )
-        .expect("reopen at position");
+        .unwrap_or_else(|_| panic!("reopen at position"));
         let restored = tab_ids(&state);
         assert_eq!(restored.first(), Some(&first_tab));
         assert_eq!(restored.len(), after_new.len());
@@ -2852,14 +2888,14 @@ mod tests {
             "long",
             "error",
         ] {
-            let value = scenario_value(name).expect("known scenario");
+            let value = scenario_value(name).unwrap_or_else(|| panic!("known scenario"));
             assert!(value.get("session").is_some(), "{name} session");
             assert!(value.get("transcript").is_some(), "{name} transcript");
         }
         assert!(scenario_value("missing").is_none());
-        let permission = scenario_value("permission").expect("permission");
+        let permission = scenario_value("permission").unwrap_or_else(|| panic!("permission"));
         assert_eq!(permission["status"], "permission");
-        let long = scenario_value("long").expect("long");
+        let long = scenario_value("long").unwrap_or_else(|| panic!("long"));
         assert!(
             long["transcript"]
                 .as_array()

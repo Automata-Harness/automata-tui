@@ -1,5 +1,6 @@
 use automata_tui::buffer::Colour;
 use automata_tui::custom::UiCatalogs;
+use automata_tui::options::{CopyOnSelect, Transparency};
 use automata_tui::preferences::Preferences;
 use automata_tui::style::StyleSpec;
 use automata_tui::{ViewState, filtered_palette_for_view, palette_items, render_snapshot_view};
@@ -30,12 +31,12 @@ fn cleanup(dir: &Path) {
     fs::remove_dir_all(dir).unwrap_or_else(|error| panic!("remove temp dir: {error}"));
 }
 
-fn view_for(style_name: &str, theme_name: &str, transparent: bool) -> ViewState {
+fn view_for(style_name: &str, theme_name: &str, transparency: Transparency) -> ViewState {
     let catalogs = UiCatalogs::bundled();
     let mut view = ViewState::default();
     view.style_spec = catalogs.resolve_style(style_name);
     view.theme_override = catalogs.themes.get(theme_name).ok().cloned();
-    view.display.transparent_background = transparent;
+    view.display.transparent_background = transparency.is_transparent();
     view
 }
 
@@ -64,7 +65,7 @@ fn transparent_background_follows_per_widget_rules_for_every_theme() {
     let snapshot = showcase();
     let catalogs = UiCatalogs::bundled();
     for theme in catalogs.themes.themes() {
-        let style = StyleSpec::builtin("ayu-slate").expect("ayu-slate style");
+        let style = StyleSpec::builtin("ayu-slate").unwrap_or_else(|| panic!("ayu-slate style"));
         let mut view = ViewState::default();
         view.style_spec = style;
         view.theme_override = Some(theme.clone());
@@ -119,7 +120,7 @@ fn transparent_background_applies_to_all_four_header_styles() {
         } else {
             "ayu-slate"
         };
-        let view = view_for(style_name, theme_name, true);
+        let view = view_for(style_name, theme_name, Transparency::Transparent);
         let buffer = render_snapshot_view(&snapshot, 120, 36, style_name, theme_name, &view);
         assert!(
             buffer
@@ -137,10 +138,11 @@ fn transparent_background_clears_repl_and_context_collapsible_boxes() {
         object.remove("terminals");
         object.remove("terminal_snapshot");
     }
-    let mut view = view_for("ayu-slate", "ayu-slate", true);
+    let mut view = view_for("ayu-slate", "ayu-slate", Transparency::Transparent);
     view.tab = automata_tui::tabs::Tab::Repl;
     let repl = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", "ayu-slate", &view);
-    let cell_row = row_with(&repl, "REPL cell").expect("REPL cell row in showcase");
+    let cell_row =
+        row_with(&repl, "REPL cell").unwrap_or_else(|| panic!("REPL cell row in showcase"));
     assert!(
         row_all_transparent(&repl, cell_row),
         "REPL cell background survived transparency"
@@ -160,10 +162,11 @@ fn transparent_background_clears_repl_and_context_collapsible_boxes() {
         "context": {"used": 10, "window": 1000, "percent": 1},
         "repl": {"count": 0, "annotations": []}
     });
-    let show_view = view_for("ayu-slate", "ayu-slate", true);
+    let show_view = view_for("ayu-slate", "ayu-slate", Transparency::Transparent);
     let rendered =
         render_snapshot_view(&context_only, 120, 36, "ayu-slate", "ayu-slate", &show_view);
-    let body_row = row_with(&rendered, "visible context body").expect("context body row");
+    let body_row =
+        row_with(&rendered, "visible context body").unwrap_or_else(|| panic!("context body row"));
     assert!(
         row_all_transparent(&rendered, body_row),
         "context collapsible body kept a background"
@@ -176,11 +179,14 @@ fn transparent_background_keeps_modals_opaque_and_drops_canvas_sgr() {
     snapshot["sessions"] = json!([]);
     snapshot["open_sessions"] = json!([]);
     let catalogs = UiCatalogs::bundled();
-    let theme = catalogs.themes.get("ayu-slate").expect("bundled ayu-slate");
+    let theme = catalogs
+        .themes
+        .get("ayu-slate")
+        .unwrap_or_else(|_| panic!("bundled ayu-slate"));
     let canvas = Colour::hex(&theme.tokens.bg);
     let raised = Colour::hex(&theme.tokens.surface_raised);
     let mut view = ViewState::with_modal(Some("help"));
-    view.style_spec = StyleSpec::builtin("ayu-slate").expect("ayu-slate");
+    view.style_spec = StyleSpec::builtin("ayu-slate").unwrap_or_else(|| panic!("ayu-slate"));
     view.theme_override = Some(theme.clone());
     view.display.transparent_background = true;
     let buffer = render_snapshot_view(&snapshot, 120, 36, "ayu-slate", "ayu-slate", &view);
@@ -219,7 +225,7 @@ fn palette_toggle_label_reflects_transparency_state() {
     let item = off
         .iter()
         .find(|item| item.id == "toggle_transparent_background")
-        .expect("transparent-background palette command");
+        .unwrap_or_else(|| panic!("transparent-background palette command"));
     assert!(item.label.contains("(off)"), "off label: {}", item.label);
     assert!(
         !palette_items(&snapshot)
@@ -232,7 +238,7 @@ fn palette_toggle_label_reflects_transparency_state() {
     let item = on
         .iter()
         .find(|item| item.id == "toggle_transparent_background")
-        .expect("transparent-background palette command");
+        .unwrap_or_else(|| panic!("transparent-background palette command"));
     assert!(item.label.contains("(on)"), "on label: {}", item.label);
 }
 
@@ -243,23 +249,35 @@ fn catalogs_persist_committed_preferences_when_configured() {
     let mut catalogs = UiCatalogs::bundled();
     catalogs.set_preferences_path(Some(path.clone()));
     catalogs
-        .save_preferences("paper-editorial", "folio", true, true, None)
-        .expect("save preferences");
+        .save_preferences(
+            "paper-editorial",
+            "folio",
+            Transparency::Transparent,
+            CopyOnSelect::Enabled,
+            None,
+        )
+        .unwrap_or_else(|_| panic!("save preferences"));
     let loaded = Preferences::load(&path)
-        .expect("load saved preferences")
-        .expect("preferences file exists");
+        .unwrap_or_else(|_| panic!("load saved preferences"))
+        .unwrap_or_else(|| panic!("preferences file exists"));
     assert_eq!(loaded.theme.as_deref(), Some("paper-editorial"));
     assert_eq!(loaded.style.as_deref(), Some("folio"));
     assert!(loaded.transparent_background);
     catalogs
         .reload()
-        .expect("reload preserves preferences path");
+        .unwrap_or_else(|_| panic!("reload preserves preferences path"));
     catalogs
-        .save_preferences("ayu-slate", "loom", false, true, None)
-        .expect("save after reload");
+        .save_preferences(
+            "ayu-slate",
+            "loom",
+            Transparency::Opaque,
+            CopyOnSelect::Enabled,
+            None,
+        )
+        .unwrap_or_else(|_| panic!("save after reload"));
     let loaded = Preferences::load(&path)
-        .expect("load reloaded preferences")
-        .expect("preferences file exists");
+        .unwrap_or_else(|_| panic!("load reloaded preferences"))
+        .unwrap_or_else(|| panic!("preferences file exists"));
     assert_eq!(loaded.theme.as_deref(), Some("ayu-slate"));
     assert!(!loaded.transparent_background);
     cleanup(&dir);

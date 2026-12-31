@@ -56,7 +56,7 @@ pub enum SyntaxRole {
 impl SyntaxRole {
     /// Canonical theme role name (tree-sitter/Helix style scope).
     #[must_use]
-    pub fn token_name(self) -> &'static str {
+    pub const fn token_name(self) -> &'static str {
         match self {
             Self::Keyword => "keyword",
             Self::KeywordControl => "keyword.control",
@@ -201,7 +201,7 @@ fn fallback_push(
     push_merged(spans, &source[start..end], role);
 }
 
-fn fallback_line_comment_end(chars: &[(usize, char)], index: usize) -> usize {
+const fn fallback_line_comment_end(chars: &[(usize, char)], index: usize) -> usize {
     let mut end_index = index;
     while end_index < chars.len() && chars[end_index].1 != '\n' {
         end_index += 1;
@@ -209,7 +209,7 @@ fn fallback_line_comment_end(chars: &[(usize, char)], index: usize) -> usize {
     end_index
 }
 
-fn fallback_block_comment_end(chars: &[(usize, char)], index: usize) -> usize {
+const fn fallback_block_comment_end(chars: &[(usize, char)], index: usize) -> usize {
     let mut end_index = index + 2;
     while end_index + 1 < chars.len()
         && !(chars[end_index].1 == '*' && chars[end_index + 1].1 == '/')
@@ -223,7 +223,7 @@ fn fallback_block_comment_end(chars: &[(usize, char)], index: usize) -> usize {
     }
 }
 
-fn fallback_string_end(chars: &[(usize, char)], index: usize, quote: char) -> usize {
+const fn fallback_string_end(chars: &[(usize, char)], index: usize, quote: char) -> usize {
     let mut end_index = index + 1;
     let mut escaped = false;
     while end_index < chars.len() {
@@ -241,7 +241,7 @@ fn fallback_string_end(chars: &[(usize, char)], index: usize, quote: char) -> us
     end_index
 }
 
-fn fallback_number_end(chars: &[(usize, char)], index: usize) -> usize {
+const fn fallback_number_end(chars: &[(usize, char)], index: usize) -> usize {
     let mut end_index = index + 1;
     while end_index < chars.len()
         && (chars[end_index].1.is_ascii_alphanumeric() || matches!(chars[end_index].1, '.' | '_'))
@@ -251,7 +251,7 @@ fn fallback_number_end(chars: &[(usize, char)], index: usize) -> usize {
     end_index
 }
 
-fn fallback_word_end(chars: &[(usize, char)], index: usize) -> usize {
+const fn fallback_word_end(chars: &[(usize, char)], index: usize) -> usize {
     let mut end_index = index + 1;
     while end_index < chars.len()
         && (chars[end_index].1.is_ascii_alphanumeric() || chars[end_index].1 == '_')
@@ -1275,7 +1275,7 @@ mod tests {
         }
         let theme = automata_ui::ThemeCatalog::bundled()
             .get("dracula")
-            .expect("dracula")
+            .unwrap_or_else(|_| panic!("dracula"))
             .clone();
         let constant = theme.syntax_style("constant.builtin");
         assert!(

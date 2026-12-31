@@ -13,10 +13,10 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, nativ
 use serde_json::{Value, json};
 
 use crate::fixture::Fixture;
-use crate::screen::{CellSnapshot, ScreenSnapshot, diff_snapshots};
+use crate::screen::{CellSnapshot, IncludeCells, ScreenSnapshot, diff_snapshots};
 use crate::terminal::{
-    EscapeScanner, Query, TerminalCore, TerminalModes, TerminalProfile, escape_visible,
-    frame_summary, handle_scanned, timeline_json,
+    EscapeScanner, FrameDetail, Query, TerminalCore, TerminalModes, TerminalProfile,
+    escape_visible, frame_summary, handle_scanned, timeline_json,
 };
 
 const JOURNAL_CAP: usize = 4096;
@@ -384,8 +384,99 @@ struct MouseEncoding {
     pixels: bool,
 }
 
-fn validate_mouse_modes(action: &str, modes: &TerminalModes, force: bool) -> Result<(), String> {
-    if force {
+/// Whether mouse mode validation is bypassed for a protocol probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForceOverride {
+    Force,
+    Enforce,
+}
+
+impl ForceOverride {
+    const fn is_forced(self) -> bool {
+        matches!(self, Self::Force)
+    }
+}
+
+impl From<bool> for ForceOverride {
+    fn from(force: bool) -> Self {
+        if force { Self::Force } else { Self::Enforce }
+    }
+}
+
+/// Whether a mouse event reports a button press or release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MousePress {
+    Press,
+    Release,
+}
+
+impl MousePress {
+    const fn is_press(self) -> bool {
+        matches!(self, Self::Press)
+    }
+}
+
+/// Whether terminal synchronized output is currently active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncActive {
+    Active,
+    Inactive,
+}
+
+impl SyncActive {
+    const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+/// Whether a keyboard modifier is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModifierState {
+    Held,
+    Absent,
+}
+
+impl ModifierState {
+    const fn is_held(self) -> bool {
+        matches!(self, Self::Held)
+    }
+}
+
+impl From<bool> for ModifierState {
+    fn from(held: bool) -> Self {
+        if held { Self::Held } else { Self::Absent }
+    }
+}
+
+/// Whether the terminal uses application cursor key encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorMode {
+    Application,
+    Normal,
+}
+
+impl CursorMode {
+    const fn is_application(self) -> bool {
+        matches!(self, Self::Application)
+    }
+}
+
+impl From<bool> for CursorMode {
+    fn from(application: bool) -> Self {
+        if application {
+            Self::Application
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+fn validate_mouse_modes(
+    action: &str,
+    modes: &TerminalModes,
+    force: ForceOverride,
+) -> Result<(), String> {
+    if force.is_forced() {
         return Ok(());
     }
     if modes.mouse_mode == "none" {
@@ -413,7 +504,7 @@ fn encode_mouse_event(
     code: u32,
     cx: u16,
     cy: u16,
-    down: bool,
+    press: MousePress,
     modifier_bits: u32,
     encoding: &MouseEncoding,
 ) {
@@ -427,10 +518,14 @@ fn encode_mouse_event(
     let px = coordinate(cx, 0);
     let py = coordinate(cy, 1);
     if encoding.sgr {
-        let final_char = if down { 'M' } else { 'm' };
+        let final_char = if press.is_press() { 'M' } else { 'm' };
         bytes.extend_from_slice(format!("\x1b[<{code};{px};{py}{final_char}").as_bytes());
     } else {
-        let code_byte = if down { code } else { 3 + modifier_bits };
+        let code_byte = if press.is_press() {
+            code
+        } else {
+            3 + modifier_bits
+        };
         let column_byte = u8::try_from(px.saturating_add(32).min(255)).unwrap_or(255);
         let row_byte = u8::try_from(py.saturating_add(32).min(255)).unwrap_or(255);
         bytes.push(0x1b);
@@ -454,7 +549,7 @@ fn build_mouse_drag(
         base + modifier_bits,
         geometry.x,
         geometry.y,
-        true,
+        MousePress::Press,
         modifier_bits,
         encoding,
     );
@@ -476,7 +571,7 @@ fn build_mouse_drag(
             base + modifier_bits + 32,
             current_x,
             current_y,
-            true,
+            MousePress::Press,
             modifier_bits,
             encoding,
         );
@@ -487,7 +582,7 @@ fn build_mouse_drag(
         base + modifier_bits,
         geometry.to_x,
         geometry.to_y,
-        false,
+        MousePress::Release,
         modifier_bits,
         encoding,
     );
@@ -511,7 +606,7 @@ fn build_mouse_events(
                     base + modifier_bits,
                     geometry.x,
                     geometry.y,
-                    true,
+                    MousePress::Press,
                     modifier_bits,
                     encoding,
                 );
@@ -520,7 +615,7 @@ fn build_mouse_events(
                     base + modifier_bits,
                     geometry.x,
                     geometry.y,
-                    false,
+                    MousePress::Release,
                     modifier_bits,
                     encoding,
                 );
@@ -533,7 +628,7 @@ fn build_mouse_events(
                 base + modifier_bits,
                 geometry.x,
                 geometry.y,
-                true,
+                MousePress::Press,
                 modifier_bits,
                 encoding,
             );
@@ -545,7 +640,7 @@ fn build_mouse_events(
                 base + modifier_bits,
                 geometry.x,
                 geometry.y,
-                false,
+                MousePress::Release,
                 modifier_bits,
                 encoding,
             );
@@ -557,7 +652,7 @@ fn build_mouse_events(
                 35 + modifier_bits,
                 geometry.x,
                 geometry.y,
-                true,
+                MousePress::Press,
                 modifier_bits,
                 encoding,
             );
@@ -578,7 +673,7 @@ fn build_mouse_events(
                 wheel + modifier_bits,
                 geometry.x,
                 geometry.y,
-                true,
+                MousePress::Press,
                 modifier_bits,
                 encoding,
             );
@@ -675,7 +770,7 @@ fn wait_ready(
     process: &Value,
     sig_since: Instant,
     output_since: Instant,
-    sync_active: bool,
+    sync_active: SyncActive,
 ) -> bool {
     let mut ready = true;
     if let Some(text) = conditions.text {
@@ -741,7 +836,7 @@ fn wait_ready(
         ready &= sig_since.elapsed() >= stable;
     }
     if let Some(idle) = conditions.idle_ms {
-        ready &= !sync_active && output_since.elapsed() >= idle;
+        ready &= !sync_active.is_active() && output_since.elapsed() >= idle;
     }
     ready
 }
@@ -1289,10 +1384,12 @@ impl TuiSession {
             ("click", "wheel_down" | "down") => "wheel_down",
             _ => requested_action,
         };
-        let force = params
-            .get("force")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let force = ForceOverride::from(
+            params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        );
         validate_mouse_modes(action, &modes, force)?;
         let (x, y, locator) = self.resolve_pointer(params)?;
         let to_x = u16::try_from(
@@ -1562,8 +1659,13 @@ impl TuiSession {
                 last_sig = signature;
                 sig_since = Instant::now();
             }
-            let sync_active = conditions.idle_ms.is_some()
-                && self.terminal.lock().is_ok_and(|core| core.sync_active());
+            let sync_active = if conditions.idle_ms.is_some()
+                && self.terminal.lock().is_ok_and(|core| core.sync_active())
+            {
+                SyncActive::Active
+            } else {
+                SyncActive::Inactive
+            };
             if wait_ready(
                 &conditions,
                 &screen,
@@ -1576,7 +1678,7 @@ impl TuiSession {
                     "ok": true,
                     "waited_ms": timeout.saturating_sub(deadline.saturating_duration_since(Instant::now())).as_millis(),
                     "process": process,
-                    "screen": screen.to_json(true),
+                    "screen": screen.to_json(IncludeCells::Included),
                     "text": screen.text,
                     "modes": screen.modes,
                     "title": screen.title,
@@ -1694,7 +1796,7 @@ impl TuiSession {
                         "total": terminal.timeline.total,
                     })
                 },
-                |frame| json!({"ok": true, "frame": frame_summary(frame, true)}),
+                |frame| json!({"ok": true, "frame": frame_summary(frame, FrameDetail::Full)}),
             );
         }
         let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
@@ -1702,7 +1804,7 @@ impl TuiSession {
             .unwrap_or(64)
             .clamp(1, 256);
         let full = params.get("full").and_then(Value::as_bool).unwrap_or(false);
-        let mut value = timeline_json(&terminal.timeline, since, limit, full);
+        let mut value = timeline_json(&terminal.timeline, since, limit, FrameDetail::from(full));
         drop(terminal);
         if let Some(object) = value.as_object_mut() {
             object.insert(String::from("ok"), json!(true));
@@ -2051,8 +2153,8 @@ fn encode_key(spec: &str, action: &str, modes: &TerminalModes) -> Result<Option<
             &key,
             modifiers,
             event_type,
-            alt,
-            shift,
+            ModifierState::from(alt),
+            ModifierState::from(shift),
             modes.kitty_keyboard_flags,
         ) {
             return Ok(Some(bytes));
@@ -2086,9 +2188,9 @@ fn encode_key(spec: &str, action: &str, modes: &TerminalModes) -> Result<Option<
             key_raw,
             &key,
             modifiers,
-            shift,
+            ModifierState::from(shift),
             spec,
-            modes.application_cursor,
+            CursorMode::from(modes.application_cursor),
         )?
     };
     if alt && !bytes.starts_with(&[0x1b]) {
@@ -2107,21 +2209,21 @@ fn encode_kitty_single(
     key: &str,
     modifiers: u32,
     event_type: u32,
-    alt: bool,
-    shift: bool,
+    alt: ModifierState,
+    shift: ModifierState,
     flags: u32,
 ) -> Option<Vec<u8>> {
     if key.chars().count() != 1 {
         return None;
     }
     let mut ch = key_raw.chars().next().unwrap_or(' ');
-    if shift && ch.is_ascii_lowercase() {
+    if shift.is_held() && ch.is_ascii_lowercase() {
         ch = ch.to_ascii_uppercase();
     }
     let cp = ch as u32;
     let include_event = flags & 2 != 0 || event_type != 1;
     let seq = if !include_event && flags & 1 == 0 {
-        if alt {
+        if alt.is_held() {
             format!("\x1b{ch}")
         } else {
             ch.to_string()
@@ -2138,14 +2240,14 @@ fn encode_named_key(
     key_raw: &str,
     key: &str,
     modifiers: u32,
-    shift: bool,
+    shift: ModifierState,
     spec: &str,
-    application_cursor: bool,
+    application_cursor: CursorMode,
 ) -> Result<Vec<u8>, String> {
     let arrow_suffix = |final_char: &str| -> Vec<u8> {
         if modifiers > 1 {
             format!("\x1b[1;{modifiers}{final_char}").into_bytes()
-        } else if application_cursor {
+        } else if application_cursor.is_application() {
             format!("\x1bO{final_char}").into_bytes()
         } else {
             format!("\x1b[{final_char}").into_bytes()
@@ -2156,7 +2258,7 @@ fn encode_named_key(
         "esc" | "escape" => vec![0x1b],
         "backspace" | "bs" => vec![0x7f],
         "tab" => {
-            if shift {
+            if shift.is_held() {
                 b"\x1b[Z".to_vec()
             } else {
                 vec![b'\t']
@@ -2231,7 +2333,7 @@ fn encode_named_key(
         "f12" => function_key(24, modifiers),
         other if other.chars().count() == 1 => {
             let mut ch = key_raw.chars().next().unwrap_or(' ');
-            if shift && ch.is_ascii_lowercase() {
+            if shift.is_held() && ch.is_ascii_lowercase() {
                 ch = ch.to_ascii_uppercase();
             }
             ch.to_string().into_bytes()
@@ -2338,11 +2440,11 @@ mod key_encoding_tests {
             ..TerminalModes::default()
         };
         assert_eq!(
-            encode_key("up", "press", &app).unwrap(),
+            encode_key("up", "press", &app).unwrap_or_else(|_| panic!("unexpected Err")),
             Some(b"\x1bOA".to_vec())
         );
         assert_eq!(
-            encode_key("ctrl+left", "press", &app).unwrap(),
+            encode_key("ctrl+left", "press", &app).unwrap_or_else(|_| panic!("unexpected Err")),
             Some(b"\x1b[1;5D".to_vec())
         );
     }
@@ -2350,17 +2452,20 @@ mod key_encoding_tests {
     #[test]
     fn kitty_modes_and_key_transitions_are_mode_aware() {
         let plain = TerminalModes::default();
-        assert_eq!(encode_key("a", "up", &plain).unwrap(), None);
+        assert_eq!(
+            encode_key("a", "up", &plain).unwrap_or_else(|_| panic!("unexpected Err")),
+            None
+        );
         let kitty = TerminalModes {
             kitty_keyboard_flags: 3,
             ..TerminalModes::default()
         };
         assert_eq!(
-            encode_key("a", "up", &kitty).unwrap(),
+            encode_key("a", "up", &kitty).unwrap_or_else(|_| panic!("unexpected Err")),
             Some(b"\x1b[97;1:3u".to_vec())
         );
         assert_eq!(
-            encode_key("shift+a", "press", &kitty).unwrap(),
+            encode_key("shift+a", "press", &kitty).unwrap_or_else(|_| panic!("unexpected Err")),
             Some(b"\x1b[65;2:1u".to_vec())
         );
     }
@@ -2395,7 +2500,7 @@ impl SessionManager {
             "ok": true,
             "session_id": id,
             "state": state,
-            "screen": default_view.to_json(true),
+            "screen": default_view.to_json(IncludeCells::Included),
             "text": default_view.text,
         }))
     }
@@ -2479,10 +2584,10 @@ mod tests {
     fn the_server_prefers_the_tui_binary_in_its_own_directory() {
         let dir = scratch_dir();
         let server = dir.join("automata-tui-mcp");
-        fs::write(&server, b"").expect("server marker");
+        fs::write(&server, b"").unwrap_or_else(|_| panic!("server marker"));
         assert_eq!(companion_tui_binary(&server), None);
         let tui = dir.join("automata-tui");
-        fs::write(&tui, b"").expect("tui marker");
+        fs::write(&tui, b"").unwrap_or_else(|_| panic!("tui marker"));
         assert_eq!(companion_tui_binary(&server), Some(tui));
         let _ = fs::remove_dir_all(&dir);
     }

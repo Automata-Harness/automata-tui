@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::custom::UiCatalogs;
 use crate::fault;
 use crate::input::SemanticAction;
+use crate::options::{CellDefault, CopyOnSelect, CursorClamp, Transparency};
 use crate::tabs::{Tab, TabTarget, plugin_tab_by_id, strip_targets};
 use crate::{
     BackendClient, BackendError, CellBuffer, HitMap, Keymap, ViewState, buffer_token_positions,
@@ -37,6 +38,204 @@ const TRANSCRIPT_PAGE_MARGIN: usize = 4;
 /// Restarts the shared daemon from the TUI's R action. Shared with the
 /// supervisor thread that watches health and surfaces crash-loop failures.
 pub type DaemonRestart = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Whether this iteration may request a refreshed snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchRequest {
+    Requested,
+    Skipped,
+}
+
+impl FetchRequest {
+    const fn is_requested(self) -> bool {
+        matches!(self, Self::Requested)
+    }
+}
+
+impl From<bool> for FetchRequest {
+    fn from(requested: bool) -> Self {
+        if requested {
+            Self::Requested
+        } else {
+            Self::Skipped
+        }
+    }
+}
+
+/// Whether painting starts from a cleared screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClearScreen {
+    Clear,
+    Reuse,
+}
+
+impl ClearScreen {
+    const fn is_clear(self) -> bool {
+        matches!(self, Self::Clear)
+    }
+}
+
+impl From<bool> for ClearScreen {
+    fn from(clear: bool) -> Self {
+        if clear { Self::Clear } else { Self::Reuse }
+    }
+}
+
+/// Direction of a wheel or modal scroll step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollDirection {
+    Up,
+    Down,
+}
+
+impl ScrollDirection {
+    const fn is_up(self) -> bool {
+        matches!(self, Self::Up)
+    }
+}
+
+/// Whether an input event was handled during this loop iteration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputHandled {
+    Handled,
+    Idle,
+}
+
+impl InputHandled {
+    const fn is_handled(self) -> bool {
+        matches!(self, Self::Handled)
+    }
+}
+
+impl From<bool> for InputHandled {
+    fn from(handled: bool) -> Self {
+        if handled { Self::Handled } else { Self::Idle }
+    }
+}
+
+/// Whether a rewind forks the session or moves it in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RewindOutcome {
+    Fork,
+    Rewind,
+}
+
+impl RewindOutcome {
+    const fn is_fork(self) -> bool {
+        matches!(self, Self::Fork)
+    }
+}
+
+impl From<bool> for RewindOutcome {
+    fn from(forked: bool) -> Self {
+        if forked { Self::Fork } else { Self::Rewind }
+    }
+}
+
+/// Whether a rewind also restores the workspace checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkspaceRestore {
+    Restore,
+    Keep,
+}
+
+impl WorkspaceRestore {
+    const fn is_restore(self) -> bool {
+        matches!(self, Self::Restore)
+    }
+}
+
+impl From<bool> for WorkspaceRestore {
+    fn from(restore: bool) -> Self {
+        if restore { Self::Restore } else { Self::Keep }
+    }
+}
+
+/// Delivery target for a submitted prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmitMode {
+    NextRound,
+    Queue,
+}
+
+impl SubmitMode {
+    const fn is_next_round(self) -> bool {
+        matches!(self, Self::NextRound)
+    }
+}
+
+impl From<bool> for SubmitMode {
+    fn from(next_round: bool) -> Self {
+        if next_round {
+            Self::NextRound
+        } else {
+            Self::Queue
+        }
+    }
+}
+
+/// Whether closing a picker restores the pre-preview theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerRevert {
+    Revert,
+}
+
+impl PickerRevert {
+    const fn is_revert(self) -> bool {
+        matches!(self, Self::Revert)
+    }
+}
+
+/// Navigation direction inside the picker list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerDirection {
+    Forward,
+    Backward,
+}
+
+impl PickerDirection {
+    const fn is_forward(self) -> bool {
+        matches!(self, Self::Forward)
+    }
+}
+
+/// Step direction when cycling search matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchStep {
+    Previous,
+    Next,
+}
+
+impl SearchStep {
+    const fn is_previous(self) -> bool {
+        matches!(self, Self::Previous)
+    }
+}
+
+impl From<bool> for SearchStep {
+    fn from(previous: bool) -> Self {
+        if previous { Self::Previous } else { Self::Next }
+    }
+}
+
+/// Whether the provider list offers the custom endpoint row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IncludeCustom {
+    Include,
+    Exclude,
+}
+
+impl IncludeCustom {
+    const fn is_included(self) -> bool {
+        matches!(self, Self::Include)
+    }
+}
+
+impl From<bool> for IncludeCustom {
+    fn from(custom: bool) -> Self {
+        if custom { Self::Include } else { Self::Exclude }
+    }
+}
 
 struct StateFetchOutcome {
     result: Result<(Value, Duration, Duration), BackendError>,
@@ -628,7 +827,12 @@ fn run_event_loop(state: &mut RunState<'_>, config: &RunConfig<'_>) -> Result<()
         poll_daemon_status(state, config);
         sync_iteration_state(state, config);
         let should_fetch = probe_state_revision(state, config, &mut timings);
-        drain_or_request_fetch(state, config, &mut timings, should_fetch);
+        drain_or_request_fetch(
+            state,
+            config,
+            &mut timings,
+            FetchRequest::from(should_fetch),
+        );
         if state.render.dirty || frame.is_none() {
             render_if_dirty(state, config, &mut frame, &mut timings);
         }
@@ -641,7 +845,7 @@ fn run_event_loop(state: &mut RunState<'_>, config: &RunConfig<'_>) -> Result<()
             state.render.dirty = true;
         }
         refresh_hover(state, frame.as_ref());
-        update_animation(state, config, handled);
+        update_animation(state, config, InputHandled::from(handled));
         apply_switched_state(state);
         apply_clipboard_result(state, config);
         drain_background_fetch(state, config, &mut timings);
@@ -805,17 +1009,17 @@ fn drain_or_request_fetch(
     state: &mut RunState<'_>,
     config: &RunConfig<'_>,
     timings: &mut FrameTimings,
-    should_fetch: bool,
+    should_fetch: FetchRequest,
 ) {
     if let Some(fetcher) = config.state_fetcher.as_ref() {
         if let Some(outcome) = fetcher.try_recv() {
             state.flags.fetch_in_flight = false;
             apply_outcome_to_state(state, config, outcome, timings);
         }
-        if should_fetch && !state.flags.fetch_in_flight && fetcher.request() {
+        if should_fetch.is_requested() && !state.flags.fetch_in_flight && fetcher.request() {
             state.flags.fetch_in_flight = true;
         }
-    } else if should_fetch && !state.flags.fetch_in_flight {
+    } else if should_fetch.is_requested() && !state.flags.fetch_in_flight {
         let started = Instant::now();
         let result = config.client.state_tui_timed();
         let elapsed = started.elapsed();
@@ -878,7 +1082,7 @@ fn render_if_dirty(
         &buffer,
         frame.as_ref(),
         view,
-        *force_clear,
+        ClearScreen::from(*force_clear),
         config.profile,
         width,
         height,
@@ -920,20 +1124,20 @@ fn paint_rendered_frame(
     buffer: &CellBuffer,
     frame: Option<&(CellBuffer, HitMap)>,
     view: &ViewState,
-    force_clear: bool,
+    force_clear: ClearScreen,
     profile: automata_ui::ColourProfile,
     width: usize,
     height: usize,
 ) {
     let mut stdout = std::io::stdout();
-    if force_clear && !fault::active("skip-clear") {
+    if force_clear.is_clear() && !fault::active("skip-clear") {
         let _ = stdout.write_all(b"\x1b[2J\x1b[H");
     }
-    let freeze_frame = !force_clear && frame.is_some() && fault::active("stale-frame");
+    let freeze_frame = !force_clear.is_clear() && frame.is_some() && fault::active("stale-frame");
     if !freeze_frame {
         let blank;
         let previous_buffer = match frame {
-            Some((previous_frame, _)) if !force_clear => previous_frame,
+            Some((previous_frame, _)) if !force_clear.is_clear() => previous_frame,
             _ => {
                 blank = CellBuffer::new(width, height);
                 &blank
@@ -1253,10 +1457,10 @@ fn handle_mouse_event(
             handle_mouse_move(state, mouse, width, height, regions);
         }
         MouseEventKind::ScrollUp => {
-            handle_mouse_scroll(state, mouse, true, width, height);
+            handle_mouse_scroll(state, mouse, ScrollDirection::Up, width, height);
         }
         MouseEventKind::ScrollDown => {
-            handle_mouse_scroll(state, mouse, false, width, height);
+            handle_mouse_scroll(state, mouse, ScrollDirection::Down, width, height);
         }
         MouseEventKind::Down(MouseButton::Middle) => {
             handle_mouse_middle(state, config, mouse, regions);
@@ -1301,7 +1505,7 @@ fn handle_mouse_move(
             usize::from(mouse.row),
             width,
             height,
-            true,
+            CursorClamp::Clamped,
         )
     {
         view.cursor = cursor;
@@ -1319,7 +1523,7 @@ fn handle_mouse_move(
 fn handle_mouse_scroll(
     state: &mut RunState<'_>,
     mouse: crossterm::event::MouseEvent,
-    up: bool,
+    direction: ScrollDirection,
     width: usize,
     height: usize,
 ) {
@@ -1335,7 +1539,7 @@ fn handle_mouse_scroll(
             handle_wheel(
                 last_state,
                 view,
-                up,
+                direction,
                 mouse.modifiers,
                 width,
                 height,
@@ -1343,7 +1547,7 @@ fn handle_mouse_scroll(
             );
         }
     } else if view.modal.as_deref() == Some("permission") {
-        scroll_question_modal(last_state, view, width, height, up);
+        scroll_question_modal(last_state, view, width, height, direction);
     }
 }
 
@@ -1524,7 +1728,7 @@ fn refresh_hover(state: &mut RunState<'_>, frame: Option<&(CellBuffer, HitMap)>)
 }
 
 /// Advance caret blink, spinner and marquee animation ticks.
-fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: bool) {
+fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: InputHandled) {
     let width = usize::from(*state.cols);
     let RunState {
         view,
@@ -1538,7 +1742,8 @@ fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: b
     let dirty = &mut render.dirty;
     let blink_active_now = !config.flags.reduced_motion && !view.draft.is_empty();
     let streaming_now = streaming_animation_active(last_state);
-    if !config.flags.reduced_motion && !handled && (streaming_now || blink_active_now) {
+    if !config.flags.reduced_motion && !handled.is_handled() && (streaming_now || blink_active_now)
+    {
         *dirty = true;
     }
     let old_caret = view.caret_on;
@@ -1700,7 +1905,11 @@ fn finish_send_now(state: &mut RunState<'_>, config: &RunConfig<'_>) {
     } = state;
     let dirty = &mut render.dirty;
     if let Some(text) = take_ready_send_now(view, status_of(last_state)) {
-        if report_action(config.client, &submit_action(&text, false), view) {
+        if report_action(
+            config.client,
+            &submit_action(&text, SubmitMode::Queue),
+            view,
+        ) {
             view.notice = Some(String::from("Sent after stopping the active run"));
             view.jump_to_current();
         } else {
@@ -2122,13 +2331,12 @@ fn handle_key_cancel_and_modals(args: &mut KeyArgs<'_>, key: KeyEvent) -> bool {
                 cycle_search(
                     buffer,
                     view,
-                    key.modifiers.contains(KeyModifiers::SHIFT),
-                    false,
+                    SearchStep::from(key.modifiers.contains(KeyModifiers::SHIFT)),
                 );
                 return true;
             }
             KeyCode::Char('N') => {
-                cycle_search(buffer, view, true, false);
+                cycle_search(buffer, view, SearchStep::Previous);
                 return true;
             }
             _ => {}
@@ -2192,12 +2400,12 @@ fn handle_key_session_commands(
         return true;
     }
     if semantic == Some(SemanticAction::Rewind) {
-        open_rewind_modal(client, view, false, false);
+        open_rewind_modal(client, view, RewindOutcome::Rewind, WorkspaceRestore::Keep);
         return true;
     }
     if semantic == Some(SemanticAction::UndoRewind) {
         if report_action(client, &json!({"type": "rewind_undo"}), view) {
-            finish_rewind_view(view, false, 0);
+            finish_rewind_view(view, RewindOutcome::Rewind, 0);
             view.notice = Some(String::from(
                 "Conversation rewind undone; files and kernel state are unchanged",
             ));
@@ -2607,11 +2815,13 @@ fn array_len(snapshot: &Value, key: &str) -> usize {
 }
 
 fn toggle_cell_by_key(snapshot: &Value, view: &mut ViewState, key: &str) {
-    let default_open = crate::render::cell_states(snapshot)
+    let default = crate::render::cell_states(snapshot)
         .into_iter()
         .find(|(cell_key, _)| cell_key == key)
-        .is_some_and(|(_, default_open)| default_open);
-    view.toggle_cell(key, default_open);
+        .map_or(CellDefault::Closed, |(_, default_open)| {
+            CellDefault::from(default_open)
+        });
+    view.toggle_cell(key, default);
 }
 
 fn toggle_all_cells(snapshot: &Value, view: &mut ViewState) {
@@ -2621,7 +2831,7 @@ fn toggle_all_cells(snapshot: &Value, view: &mut ViewState) {
     }
     let all_open = states
         .iter()
-        .all(|(key, default_open)| view.cell_is_expanded(key, *default_open));
+        .all(|(key, default_open)| view.cell_is_expanded(key, CellDefault::from(*default_open)));
     for (key, _default_open) in states {
         if all_open {
             view.expanded_cells.remove(&key);
@@ -2671,7 +2881,10 @@ fn toggle_latest_terminal_cell(snapshot: &Value, view: &mut ViewState) {
         })
         .unwrap_or("running");
     let key = crate::views::run_key(terminal_id, &run_id);
-    view.toggle_cell(&key, state == "error" || state == "failed");
+    view.toggle_cell(
+        &key,
+        CellDefault::from(state == "error" || state == "failed"),
+    );
 }
 
 fn move_selection(selected: &mut usize, len: usize, delta: isize) {
@@ -2769,7 +2982,7 @@ fn handle_repl_terminal_key(
                 view.scroll = view.scroll.saturating_add(page).min(limit);
             }
             KeyCode::Char('f') if plain => {
-                open_rewind_modal(client, view, true, false);
+                open_rewind_modal(client, view, RewindOutcome::Fork, WorkspaceRestore::Keep);
             }
             KeyCode::Char('t') if plain => {
                 view.detail.repl_raw = !view.detail.repl_raw;
@@ -2834,7 +3047,7 @@ fn handle_repl_cell_key(
                 .nth(view.repl_selected.min(cells.len().saturating_sub(1)))
             {
                 let key = crate::views::cell_key(cell, index);
-                let default_open = crate::views::cell_default_expanded(cell);
+                let default_open = CellDefault::from(crate::views::cell_default_expanded(cell));
                 view.toggle_cell(&key, default_open);
             }
         }
@@ -3585,11 +3798,11 @@ fn handle_modal_confirm_rewind(
                     rewind_action(
                         *index,
                         view.rewind_revision.as_deref(),
-                        view.flow.rewind_restore_workspace,
+                        WorkspaceRestore::from(view.flow.rewind_restore_workspace),
                     )
                 };
                 if report_action(client, &action, view) {
-                    finish_rewind_view(view, forked, *index);
+                    finish_rewind_view(view, RewindOutcome::from(forked), *index);
                 }
             } else {
                 view.modal = None;
@@ -3616,11 +3829,11 @@ fn handle_modal_permission(
             }
             match key.code {
                 KeyCode::PageUp => {
-                    scroll_question_modal(snapshot, view, width, height, true);
+                    scroll_question_modal(snapshot, view, width, height, ScrollDirection::Up);
                     return;
                 }
                 KeyCode::PageDown => {
-                    scroll_question_modal(snapshot, view, width, height, false);
+                    scroll_question_modal(snapshot, view, width, height, ScrollDirection::Down);
                     return;
                 }
                 KeyCode::Home => {
@@ -4060,7 +4273,7 @@ fn handle_modal_providers(client: &BackendClient, key: KeyEvent, view: &mut View
 fn handle_modal_providers_list(key: KeyEvent, view: &mut ViewState) {
     let custom = view.provider_query.trim().to_lowercase().contains("custom")
         || view.provider_query.is_empty();
-    let indexes = provider_index(&view.provider_query, custom);
+    let indexes = provider_index(&view.provider_query, IncludeCustom::from(custom));
     match key.code {
         KeyCode::Up => {
             if !indexes.is_empty() {
@@ -4295,7 +4508,7 @@ fn handle_click_picker(args: &mut ClickArgs<'_>) -> bool {
                 return true;
             }
         }
-        close_picker(theme, view, catalogs, true);
+        close_picker(theme, view, catalogs, PickerRevert::Revert);
         return true;
     }
     view.theme_editor.is_some()
@@ -5809,7 +6022,7 @@ fn toggle_queue_mode(view: &mut ViewState) {
     ));
 }
 
-fn finish_rewind_view(view: &mut ViewState, forked: bool, index: usize) {
+fn finish_rewind_view(view: &mut ViewState, forked: RewindOutcome, index: usize) {
     view.modal = None;
     view.rewind_revision = None;
     view.flow.rewind_fork = false;
@@ -5817,7 +6030,7 @@ fn finish_rewind_view(view: &mut ViewState, forked: bool, index: usize) {
     view.flow.rewind_restore_workspace = false;
     view.jump_to_current();
     view.selection = None;
-    view.notice = Some(if forked {
+    view.notice = Some(if forked.is_fork() {
         format!("Forked session at message {index}")
     } else if restore_workspace {
         format!(
@@ -5887,12 +6100,12 @@ fn activate_message_action(
 fn open_rewind_modal(
     client: &BackendClient,
     view: &mut ViewState,
-    fork: bool,
-    restore_workspace: bool,
+    fork: RewindOutcome,
+    restore_workspace: WorkspaceRestore,
 ) {
     view.rewind_selected = 0;
-    view.flow.rewind_fork = fork;
-    view.flow.rewind_restore_workspace = restore_workspace && !fork;
+    view.flow.rewind_fork = fork.is_fork();
+    view.flow.rewind_restore_workspace = restore_workspace.is_restore() && !fork.is_fork();
     view.rewind_revision = client
         .action(&json!({"type": "rewind_revision"}))
         .ok()
@@ -5913,22 +6126,26 @@ fn rewind_fork_action(index: usize, expected_revision: Option<&str>) -> Value {
     action
 }
 
-fn rewind_action(index: usize, expected_revision: Option<&str>, restore_workspace: bool) -> Value {
+fn rewind_action(
+    index: usize,
+    expected_revision: Option<&str>,
+    restore_workspace: WorkspaceRestore,
+) -> Value {
     let mut action = json!({"type": "rewind", "index": index});
     if let Some(revision) = expected_revision {
         action["expected_revision"] = json!(revision);
     }
-    if restore_workspace {
+    if restore_workspace.is_restore() {
         action["restore_workspace"] = json!(true);
     }
     action
 }
 
-fn submit_action(text: &str, next_round: bool) -> Value {
+fn submit_action(text: &str, next_round: SubmitMode) -> Value {
     json!({
         "type": "submit",
         "text": text,
-        "mode": if next_round { "next_round" } else { "queue" },
+        "mode": if next_round.is_next_round() { "next_round" } else { "queue" },
     })
 }
 
@@ -5958,7 +6175,7 @@ fn begin_send_now(client: &BackendClient, snapshot: &Value, view: &mut ViewState
         }
         return false;
     }
-    if report_action(client, &submit_action(&trimmed, false), view) {
+    if report_action(client, &submit_action(&trimmed, SubmitMode::Queue), view) {
         view.draft.clear();
         view.cursor = 0;
         view.draft_selection = None;
@@ -5989,7 +6206,7 @@ fn composer_cursor_at(
     width: usize,
     height: usize,
 ) -> Option<usize> {
-    crate::render::composer_cursor_at(view, x, y, width, height, false)
+    crate::render::composer_cursor_at(view, x, y, width, height, CursorClamp::Unclamped)
 }
 
 fn slash_menu_active(view: &ViewState) -> Option<String> {
@@ -6030,7 +6247,7 @@ struct UiMutation<'a> {
     catalogs: &'a mut UiCatalogs,
 }
 
-fn ui_mutation<'a>(
+const fn ui_mutation<'a>(
     client: &'a BackendClient,
     snapshot: &'a Value,
     style: &'a mut String,
@@ -6357,7 +6574,7 @@ fn submit(ui: UiMutation<'_>, history: &mut Vec<String>, history_index: &mut Opt
     // content-addressed store at dispatch, so base64 never rides in the draft.
     if report_action(
         client,
-        &submit_action(&trimmed, view.queue_next_round),
+        &submit_action(&trimmed, SubmitMode::from(view.queue_next_round)),
         view,
     ) {
         record_history(history, history_index, trimmed);
@@ -6750,7 +6967,7 @@ fn active_session_id(snapshot: &Value) -> Option<String> {
 fn handle_wheel(
     snapshot: &Value,
     view: &mut ViewState,
-    up: bool,
+    direction: ScrollDirection,
     modifiers: KeyModifiers,
     width: usize,
     height: usize,
@@ -6767,10 +6984,14 @@ fn handle_wheel(
                 .get("items")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            move_selection(&mut view.plugin_selected, items, if up { -1 } else { 1 });
+            move_selection(
+                &mut view.plugin_selected,
+                items,
+                if direction.is_up() { -1 } else { 1 },
+            );
             return;
         }
-        view.scroll = if up {
+        view.scroll = if direction.is_up() {
             view.scroll.saturating_sub(3)
         } else {
             view.scroll.saturating_add(3)
@@ -6779,7 +7000,7 @@ fn handle_wheel(
     }
     match view.tab {
         Tab::Conversation => {
-            if up {
+            if direction.is_up() {
                 view.scroll_conversation(-3);
             } else {
                 view.scroll_conversation(3);
@@ -6788,11 +7009,15 @@ fn handle_wheel(
         Tab::Repl => {
             if block_jump {
                 let len = crate::views::repl_cells_len(snapshot);
-                move_selection(&mut view.repl_selected, len, if up { -1 } else { 1 });
+                move_selection(
+                    &mut view.repl_selected,
+                    len,
+                    if direction.is_up() { -1 } else { 1 },
+                );
                 view.scroll = crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
             } else {
                 let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
-                view.scroll = if up {
+                view.scroll = if direction.is_up() {
                     view.scroll.saturating_sub(3)
                 } else {
                     view.scroll.saturating_add(3).min(limit)
@@ -6816,14 +7041,14 @@ fn handle_wheel(
                     move_selection(
                         &mut view.context_block_selected,
                         blocks.len(),
-                        if up { -1 } else { 1 },
+                        if direction.is_up() { -1 } else { 1 },
                     );
                     view.scroll =
                         crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
                 }
             } else {
                 let limit = crate::view_blocks::scroll_limit(snapshot, theme, view, area);
-                view.scroll = if up {
+                view.scroll = if direction.is_up() {
                     view.scroll.saturating_sub(3)
                 } else {
                     view.scroll.saturating_add(3).min(limit)
@@ -7026,14 +7251,14 @@ fn scroll_question_modal(
     view: &mut ViewState,
     width: usize,
     height: usize,
-    up: bool,
+    direction: ScrollDirection,
 ) {
     let Some(modal) = crate::render::question_modal_view(snapshot, view, width, height) else {
         return;
     };
     let step = modal.content_rows.saturating_sub(1).max(1);
     let current = view.ask_scroll.min(modal.max_start);
-    view.ask_scroll = if up {
+    view.ask_scroll = if direction.is_up() {
         current.saturating_sub(step)
     } else {
         current.saturating_add(step).min(modal.max_start)
@@ -7323,7 +7548,7 @@ fn refresh_picker_items(
     if view.picker_selected >= view.picker_items.len() {
         view.picker_selected = view.picker_items.len().saturating_sub(1);
     }
-    view.picker_selected = skip_group(view, view.picker_selected, true);
+    view.picker_selected = skip_group(view, view.picker_selected, PickerDirection::Forward);
 }
 
 fn picker_model_items(snapshot: &Value, query: &str) -> Vec<(String, String)> {
@@ -7549,10 +7774,10 @@ fn preview_selected_theme(view: &mut ViewState, catalogs: &UiCatalogs) {
     }
 }
 
-fn close_picker(theme: &str, view: &mut ViewState, catalogs: &UiCatalogs, revert: bool) {
+fn close_picker(theme: &str, view: &mut ViewState, catalogs: &UiCatalogs, revert: PickerRevert) {
     let kind = view.picker.clone().unwrap_or_default();
     if kind == "theme"
-        && revert
+        && revert.is_revert()
         && let Some(original) = view.theme_before_picker.clone()
         && let Ok(resolved) = catalogs.themes.get(&original)
     {
@@ -7563,7 +7788,7 @@ fn close_picker(theme: &str, view: &mut ViewState, catalogs: &UiCatalogs, revert
     reset_picker(view);
 }
 
-fn skip_group(view: &ViewState, mut index: usize, forward: bool) -> usize {
+fn skip_group(view: &ViewState, mut index: usize, forward: PickerDirection) -> usize {
     let len = view.picker_ids.len();
     if len == 0 {
         return 0;
@@ -7576,7 +7801,7 @@ fn skip_group(view: &ViewState, mut index: usize, forward: bool) -> usize {
         if !is_group {
             return index;
         }
-        index = if forward {
+        index = if forward.is_forward() {
             (index + 1) % len
         } else if index == 0 {
             len - 1
@@ -7627,13 +7852,13 @@ fn select_picker(
     catalogs: &mut UiCatalogs,
 ) {
     let kind = view.picker.clone().unwrap_or_default();
-    let selected = skip_group(view, view.picker_selected, true);
+    let selected = skip_group(view, view.picker_selected, PickerDirection::Forward);
     let selected_id = view.picker_ids.get(selected).cloned();
     if selected_id.as_deref() == Some("__group__") {
         return;
     }
     let Some(id) = selected_id else {
-        close_picker(theme, view, catalogs, true);
+        close_picker(theme, view, catalogs, PickerRevert::Revert);
         return;
     };
     match kind.as_str() {
@@ -7690,7 +7915,7 @@ fn handle_picker_key(
     let kind = view.picker.clone().unwrap_or_default();
     match key.code {
         KeyCode::Esc => {
-            close_picker(theme, view, catalogs, true);
+            close_picker(theme, view, catalogs, PickerRevert::Revert);
         }
         KeyCode::Up => {
             if !view.picker_ids.is_empty() {
@@ -7700,7 +7925,7 @@ fn handle_picker_key(
                 } else {
                     view.picker_selected - 1
                 };
-                view.picker_selected = skip_group(view, previous, false);
+                view.picker_selected = skip_group(view, previous, PickerDirection::Backward);
                 if kind == "theme" {
                     preview_selected_theme(view, catalogs);
                 }
@@ -7709,20 +7934,24 @@ fn handle_picker_key(
         KeyCode::Down => {
             if !view.picker_ids.is_empty() {
                 let next = (view.picker_selected + 1) % view.picker_ids.len();
-                view.picker_selected = skip_group(view, next, true);
+                view.picker_selected = skip_group(view, next, PickerDirection::Forward);
                 if kind == "theme" {
                     preview_selected_theme(view, catalogs);
                 }
             }
         }
         KeyCode::Home => {
-            view.picker_selected = skip_group(view, 0, true);
+            view.picker_selected = skip_group(view, 0, PickerDirection::Forward);
             if kind == "theme" {
                 preview_selected_theme(view, catalogs);
             }
         }
         KeyCode::End => {
-            view.picker_selected = skip_group(view, view.picker_ids.len().saturating_sub(1), false);
+            view.picker_selected = skip_group(
+                view,
+                view.picker_ids.len().saturating_sub(1),
+                PickerDirection::Backward,
+            );
             if kind == "theme" {
                 preview_selected_theme(view, catalogs);
             }
@@ -8205,7 +8434,7 @@ fn session_entries(snapshot: &Value, query: &str) -> Vec<(String, String, String
         .collect()
 }
 
-fn provider_index(query: &str, custom: bool) -> Vec<usize> {
+fn provider_index(query: &str, custom: IncludeCustom) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
     let mut out: Vec<usize> = KNOWN_PROVIDERS
         .iter()
@@ -8217,7 +8446,7 @@ fn provider_index(query: &str, custom: bool) -> Vec<usize> {
         })
         .map(|(index, _)| index)
         .collect();
-    if custom {
+    if custom.is_included() {
         out.push(KNOWN_PROVIDERS.len());
     }
     out
@@ -8276,8 +8505,8 @@ fn persist_preferences(catalogs: &UiCatalogs, style: &str, theme: &str, view: &m
     if let Err(error) = catalogs.save_preferences(
         theme,
         style,
-        view.display.transparent_background,
-        view.input.copy_on_select,
+        Transparency::from(view.display.transparent_background),
+        CopyOnSelect::from(view.input.copy_on_select),
         view.currency.as_deref(),
     ) {
         view.error = Some(format!("preferences save failed: {error}"));
@@ -8767,9 +8996,18 @@ fn palette_actions_selection(args: &mut PaletteArgs<'_>) {
                 ));
             }
         }
-        "rewind_conversation" => open_rewind_modal(client, view, false, false),
-        "rewind_conversation_workspace" => open_rewind_modal(client, view, false, true),
-        "fork_conversation" => open_rewind_modal(client, view, true, false),
+        "rewind_conversation" => {
+            open_rewind_modal(client, view, RewindOutcome::Rewind, WorkspaceRestore::Keep);
+        }
+        "rewind_conversation_workspace" => open_rewind_modal(
+            client,
+            view,
+            RewindOutcome::Rewind,
+            WorkspaceRestore::Restore,
+        ),
+        "fork_conversation" => {
+            open_rewind_modal(client, view, RewindOutcome::Fork, WorkspaceRestore::Keep);
+        }
         "undo_rewind" if report_action(client, &json!({"type": "rewind_undo"}), view) => {
             view.selection = None;
             view.jump_to_current();
@@ -9006,7 +9244,7 @@ fn palette_actions_modals(args: &mut PaletteArgs<'_>) {
     }
 }
 
-fn cycle_search(buffer: &CellBuffer, view: &mut ViewState, previous: bool, _unused: bool) {
+fn cycle_search(buffer: &CellBuffer, view: &mut ViewState, previous: SearchStep) {
     if view.search.is_none() {
         return;
     }
@@ -9015,7 +9253,7 @@ fn cycle_search(buffer: &CellBuffer, view: &mut ViewState, previous: bool, _unus
         view.search_selected = 0;
         return;
     }
-    if previous {
+    if previous.is_previous() {
         view.search_selected = if view.search_selected == 0 {
             count - 1
         } else {
@@ -9224,7 +9462,10 @@ pub fn is_interactive_terminal() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{execute_palette, handle_wheel, streaming_animation_active};
+    use super::{
+        RewindOutcome, ScrollDirection, SubmitMode, WorkspaceRestore, execute_palette,
+        handle_wheel, streaming_animation_active,
+    };
     use crate::BackendClient;
     use crate::ViewState;
     use crate::custom::UiCatalogs;
@@ -9240,7 +9481,7 @@ mod tests {
         UiCatalogs::bundled()
             .themes
             .get("ayu-slate")
-            .expect("theme")
+            .unwrap_or_else(|_| panic!("theme"))
             .clone()
     }
 
@@ -9294,28 +9535,28 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            true,
+            ScrollDirection::Up,
             KeyModifiers::NONE,
             80,
             24,
             &theme,
         );
         assert!(view.conversation_detached());
-        let top_before = view.detached_top.expect("anchored top");
+        let top_before = view.detached_top.unwrap_or_else(|| panic!("anchored top"));
         let (buffer, regions) =
             render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
         let jump = regions
             .regions()
             .iter()
             .find(|region| region.id == "conversation.jump_current")
-            .expect("jump button region");
+            .unwrap_or_else(|| panic!("jump button region"));
         assert!(buffer.row_text(jump.rect.y).contains("Jump to current"));
 
         // More output arrives while the reader is detached: the anchored top
         // line stays fixed, and the button advertises the new output.
         snapshot["transcript"]
             .as_array_mut()
-            .expect("transcript")
+            .unwrap_or_else(|| panic!("transcript"))
             .push(json!({
                 "type": "say", "id": "say-new", "say_kind": "markdown",
                 "title": "", "text": "new output".repeat(40)
@@ -9329,7 +9570,7 @@ mod tests {
 
         // Jumping reattaches and hides the button again.
         execute_palette(
-            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            &BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client")),
             "jump_current",
             &snapshot,
             &mut String::from("loom"),
@@ -9366,7 +9607,7 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            true,
+            ScrollDirection::Up,
             KeyModifiers::NONE,
             100,
             30,
@@ -9376,7 +9617,7 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            false,
+            ScrollDirection::Down,
             KeyModifiers::NONE,
             100,
             30,
@@ -9391,7 +9632,7 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            true,
+            ScrollDirection::Up,
             KeyModifiers::SHIFT,
             100,
             30,
@@ -9401,7 +9642,7 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            false,
+            ScrollDirection::Down,
             KeyModifiers::SHIFT,
             100,
             30,
@@ -9413,7 +9654,7 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            true,
+            ScrollDirection::Up,
             KeyModifiers::NONE,
             100,
             30,
@@ -9423,7 +9664,7 @@ mod tests {
         handle_wheel(
             &snapshot,
             &mut view,
-            false,
+            ScrollDirection::Down,
             KeyModifiers::NONE,
             100,
             30,
@@ -9440,12 +9681,12 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |time| time.as_nanos())
         ));
-        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::create_dir_all(&dir).unwrap_or_else(|_| panic!("create temp dir"));
         dir
     }
 
     fn cleanup(dir: &Path) {
-        fs::remove_dir_all(dir).expect("remove temp dir");
+        fs::remove_dir_all(dir).unwrap_or_else(|_| panic!("remove temp dir"));
     }
 
     #[test]
@@ -9454,7 +9695,8 @@ mod tests {
         let path = dir.join("preferences.toml");
         let mut catalogs = UiCatalogs::bundled();
         catalogs.set_preferences_path(Some(path.clone()));
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("loopback client");
+        let client = BackendClient::parse("http://127.0.0.1:1")
+            .unwrap_or_else(|_| panic!("loopback client"));
         let snapshot = json!({});
         let mut style = String::from("loom");
         let mut theme = String::from("ayu-slate");
@@ -9470,8 +9712,8 @@ mod tests {
         );
         assert!(view.display.transparent_background);
         let saved = Preferences::load(&path)
-            .expect("load preferences")
-            .expect("preferences file exists");
+            .unwrap_or_else(|_| panic!("load preferences"))
+            .unwrap_or_else(|| panic!("preferences file exists"));
         assert!(saved.transparent_background);
         assert_eq!(saved.theme.as_deref(), Some("ayu-slate"));
         assert_eq!(saved.style.as_deref(), Some("loom"));
@@ -9486,8 +9728,8 @@ mod tests {
         );
         assert!(!view.display.transparent_background);
         let saved = Preferences::load(&path)
-            .expect("load preferences")
-            .expect("preferences file exists");
+            .unwrap_or_else(|_| panic!("load preferences"))
+            .unwrap_or_else(|| panic!("preferences file exists"));
         assert!(!saved.transparent_background);
         cleanup(&dir);
     }
@@ -9555,7 +9797,7 @@ mod tests {
         assert_eq!(targets[1].0, 2);
         let mut view = ViewState::default();
         execute_palette(
-            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            &BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client")),
             "rewind_conversation",
             &snapshot,
             &mut String::from("loom"),
@@ -9572,7 +9814,7 @@ mod tests {
     fn clipboard_file_offers_read_existing_local_files_only() {
         let dir = temp_dir("file-offer");
         let image = dir.join("shot.png");
-        fs::write(&image, b"PNG-fixture").expect("write fixture");
+        fs::write(&image, b"PNG-fixture").unwrap_or_else(|_| panic!("write fixture"));
         let missing = dir.join("missing.bin");
         let files = super::local_offer_files(&[
             image.display().to_string(),
@@ -9667,7 +9909,8 @@ mod tests {
         };
         let snapshot = snapshot();
         super::handle_modal_key(super::ModalKeyArgs {
-            client: &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            client: &BackendClient::parse("http://127.0.0.1:1")
+                .unwrap_or_else(|_| panic!("client")),
             key: crossterm::event::KeyEvent::new(
                 crossterm::event::KeyCode::Delete,
                 KeyModifiers::NONE,
@@ -9735,7 +9978,7 @@ mod tests {
                 {"type": "say", "text": "new\n\n```rust\nfn main() {}\n```\nend"}
             ]
         });
-        let source = super::last_assistant_source(&snapshot).expect("source");
+        let source = super::last_assistant_source(&snapshot).unwrap_or_else(|| panic!("source"));
         assert!(source.starts_with("new"));
         assert_eq!(
             super::first_code_block(&source),
@@ -9782,7 +10025,7 @@ mod tests {
             KeyModifiers::SHIFT,
             &mut view
         ));
-        selection.focus = view.selection.expect("selection").focus;
+        selection.focus = view.selection.unwrap_or_else(|| panic!("selection")).focus;
         assert_eq!(selection.focus.x, 5);
         assert!(super::extend_selection_with_key(
             &buffer,
@@ -9790,7 +10033,7 @@ mod tests {
             KeyModifiers::SHIFT | KeyModifiers::CONTROL,
             &mut view
         ));
-        let selection = view.selection.expect("selection");
+        let selection = view.selection.unwrap_or_else(|| panic!("selection"));
         assert_eq!(selection.focus.x, 8, "Ctrl+Shift+Right moves by word");
     }
 
@@ -9801,13 +10044,13 @@ mod tests {
             view.queue_next_round,
             "steer at the next model round is the default"
         );
-        let action = super::submit_action("hello", view.queue_next_round);
+        let action = super::submit_action("hello", SubmitMode::from(view.queue_next_round));
         assert_eq!(action["type"], "submit");
         assert_eq!(action["mode"], "next_round");
         super::toggle_queue_mode(&mut view);
         assert!(!view.queue_next_round);
         assert!(view.notice.as_deref().unwrap_or("").contains("next turn"));
-        let action = super::submit_action("hello", view.queue_next_round);
+        let action = super::submit_action("hello", SubmitMode::from(view.queue_next_round));
         assert_eq!(action["mode"], "queue");
         super::toggle_queue_mode(&mut view);
         assert!(view.queue_next_round);
@@ -9817,19 +10060,19 @@ mod tests {
                 .unwrap_or("")
                 .contains("next model round")
         );
-        let action = super::submit_action("hello", view.queue_next_round);
+        let action = super::submit_action("hello", SubmitMode::from(view.queue_next_round));
         assert_eq!(action["mode"], "next_round");
     }
 
     #[test]
     fn rewind_action_carries_the_revision_confirmed_by_the_modal() {
-        let action = super::rewind_action(2, Some("rev-abc"), false);
+        let action = super::rewind_action(2, Some("rev-abc"), WorkspaceRestore::Keep);
         assert_eq!(action["type"], "rewind");
         assert_eq!(action["index"], 2);
         assert_eq!(action["expected_revision"], "rev-abc");
-        let missing = super::rewind_action(0, None, false);
+        let missing = super::rewind_action(0, None, WorkspaceRestore::Keep);
         assert!(missing.get("expected_revision").is_none());
-        let restore = super::rewind_action(3, Some("rev-abc"), true);
+        let restore = super::rewind_action(3, Some("rev-abc"), WorkspaceRestore::Restore);
         assert_eq!(restore["restore_workspace"], true);
         let fork = super::rewind_fork_action(1, Some("rev-abc"));
         assert_eq!(fork["type"], "rewind_fork");
@@ -9850,7 +10093,7 @@ mod tests {
             detached_top: Some(4),
             ..ViewState::default()
         };
-        super::finish_rewind_view(&mut view, false, 3);
+        super::finish_rewind_view(&mut view, RewindOutcome::Rewind, 3);
         assert!(view.selection.is_none());
         assert!(view.follow_live);
         assert!(view.detached_top.is_none());
@@ -9969,7 +10212,7 @@ mod tests {
             viewport_w: 80,
         });
         super::execute_palette(
-            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            &BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client")),
             "select_all_visible",
             &json!({}),
             &mut String::from("loom"),
@@ -9977,7 +10220,9 @@ mod tests {
             &mut view,
             &mut UiCatalogs::bundled(),
         );
-        let selection = view.selection.expect("visible selection");
+        let selection = view
+            .selection
+            .unwrap_or_else(|| panic!("visible selection"));
         assert_eq!(selection.anchor.x, 4);
         assert_eq!(selection.anchor.y, 3);
         assert_eq!(selection.focus.x, 83);
@@ -9987,7 +10232,7 @@ mod tests {
             .set(ConversationMetrics::default());
         view.selection = None;
         super::execute_palette(
-            &BackendClient::parse("http://127.0.0.1:1").expect("client"),
+            &BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client")),
             "select_all_visible",
             &json!({}),
             &mut String::from("loom"),
@@ -10006,13 +10251,15 @@ mod tests {
         let view = ViewState {
             draft: String::from("abcdefghij"),
             cursor: 0,
-            style_spec: crate::style::StyleSpec::builtin("loom").expect("loom"),
+            style_spec: crate::style::StyleSpec::builtin("loom").unwrap_or_else(|| panic!("loom")),
             ..ViewState::default()
         };
-        let rect =
-            crate::render::composer_rect(&view.style_spec, &view, 80, 36).expect("composer rect");
+        let rect = crate::render::composer_rect(&view.style_spec, &view, 80, 36)
+            .unwrap_or_else(|| panic!("composer rect"));
         let (_, cursor) = super::composer_click_position(&view, rect.x + 4 + 3, rect.y + 1, 80, 36)
-            .expect("clicking the visible composer input should resolve a caret position");
+            .unwrap_or_else(|| {
+                panic!("clicking the visible composer input should resolve a caret position")
+            });
         assert_eq!(cursor, 3);
         let (buffer, regions) = crate::render::render_snapshot_view_frame(
             &json!({"status": "idle", "transcript": [], "workspace": {"name": "w", "path": "/tmp"}}),
@@ -10054,7 +10301,8 @@ mod tests {
 
     #[test]
     fn clipboard_paste_replaces_selected_draft_text() {
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let mut view = ViewState {
             draft: String::from("hello world"),
             cursor: 11,
@@ -10077,13 +10325,15 @@ mod tests {
     fn attach_path_modal_reads_local_files_and_rejects_directories() {
         let dir = temp_dir("attach-path");
         let file = dir.join("note.txt");
-        fs::write(&file, b"hello attach").expect("fixture");
-        let (name, bytes) = super::read_attach_path(&file.display().to_string()).expect("read");
+        fs::write(&file, b"hello attach").unwrap_or_else(|_| panic!("fixture"));
+        let (name, bytes) =
+            super::read_attach_path(&file.display().to_string()).unwrap_or_else(|_| panic!("read"));
         assert_eq!(name, "note.txt");
         assert_eq!(bytes, b"hello attach");
         assert!(
             super::read_attach_path(&dir.display().to_string())
-                .expect_err("directory must be rejected")
+                .err()
+                .unwrap_or_else(|| panic!("directory must be rejected"))
                 .contains("not a regular file")
         );
         let view = ViewState {
@@ -10114,7 +10364,8 @@ mod tests {
 
     #[test]
     fn asynchronous_clipboard_payloads_apply_without_blocking_the_loop() {
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let mut view = ViewState::default();
         super::apply_clipboard_paste(
             &client,
@@ -10145,10 +10396,12 @@ mod tests {
     fn remapped_semantic_action_moves_the_draft_cursor() {
         use crate::Keymap;
         use crossterm::event::{KeyCode, KeyModifiers};
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let snapshot = snapshot();
         let buffer = crate::buffer::CellBuffer::new(80, 24);
-        let keymap: Keymap = serde_json::from_str(r#"{"move_word_left":"alt+h"}"#).expect("keymap");
+        let keymap: Keymap = serde_json::from_str(r#"{"move_word_left":"alt+h"}"#)
+            .unwrap_or_else(|_| panic!("keymap"));
         let mut view = ViewState {
             draft: String::from("alpha beta"),
             cursor: 10,
@@ -10217,7 +10470,8 @@ mod tests {
 
     #[test]
     fn repl_cells_are_collapsed_by_default_and_toggle_from_the_region() {
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let snapshot = json!({
             "status": "complete",
             "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
@@ -10248,7 +10502,7 @@ mod tests {
             .regions()
             .iter()
             .find(|region| region.id == "cell:toggle:cell:0")
-            .expect("repl cell toggle region");
+            .unwrap_or_else(|| panic!("repl cell toggle region"));
         let mut style = String::from("loom");
         let mut theme_name = String::from("ayu-slate");
         let keymap = crate::Keymap::default();
@@ -10285,7 +10539,8 @@ mod tests {
 
     #[test]
     fn transcript_repl_cell_toggles_and_session_switch_clears_state() {
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let snapshot = json!({
             "status": "complete",
             "session": {"id": "s1", "title": "s1", "model": "m", "agent": "implementer", "status": "complete"},
@@ -10314,7 +10569,7 @@ mod tests {
             .regions()
             .iter()
             .find(|region| region.id == "cell:toggle:id:cell-1")
-            .expect("transcript cell toggle region");
+            .unwrap_or_else(|| panic!("transcript cell toggle region"));
         let mut style = String::from("loom");
         let mut theme_name = String::from("ayu-slate");
         let keymap = crate::Keymap::default();
@@ -10351,7 +10606,8 @@ mod tests {
 
     #[test]
     fn terminal_run_toggles_and_global_toggle_expands_all_cells() {
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let snapshot = json!({
             "status": "complete",
             "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
@@ -10382,7 +10638,7 @@ mod tests {
             .regions()
             .iter()
             .find(|region| region.id == "cell:toggle:run:main:run1")
-            .expect("terminal run toggle region");
+            .unwrap_or_else(|| panic!("terminal run toggle region"));
         let mut style = String::from("loom");
         let mut theme_name = String::from("ayu-slate");
         let keymap = crate::Keymap::default();
@@ -10447,7 +10703,8 @@ mod tests {
 
     #[test]
     fn plugin_sidebar_panels_collapse_from_their_header_region() {
-        let client = BackendClient::parse("http://127.0.0.1:1").expect("client");
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
         let snapshot = json!({
             "status": "complete",
             "style": "ayu-slate",
@@ -10467,7 +10724,8 @@ mod tests {
             }
         });
         let mut view = ViewState {
-            style_spec: crate::style::StyleSpec::builtin("ayu-slate").expect("style"),
+            style_spec: crate::style::StyleSpec::builtin("ayu-slate")
+                .unwrap_or_else(|| panic!("style")),
             theme_override: Some(theme()),
             ..ViewState::default()
         };
@@ -10483,7 +10741,7 @@ mod tests {
             .regions()
             .iter()
             .find(|region| region.id == "panel:toggle:plugin.activity")
-            .expect("panel toggle region");
+            .unwrap_or_else(|| panic!("panel toggle region"));
         let mut style = String::from("ayu-slate");
         let mut theme_name = String::from("ayu-slate");
         let keymap = crate::Keymap::default();
@@ -10532,7 +10790,8 @@ mod tests {
             "context": {"used": 10, "window": 1000, "percent": 1, "rounds": []}
         });
         let mut view = ViewState {
-            style_spec: crate::style::StyleSpec::builtin("ayu-slate").expect("style"),
+            style_spec: crate::style::StyleSpec::builtin("ayu-slate")
+                .unwrap_or_else(|| panic!("style")),
             theme_override: Some(theme()),
             ..ViewState::default()
         };
@@ -10626,9 +10885,11 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
 
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
-        let address = listener.local_addr().expect("address");
-        listener.set_nonblocking(true).expect("nonblocking");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|_| panic!("listener"));
+        let address = listener.local_addr().unwrap_or_else(|_| panic!("address"));
+        listener
+            .set_nonblocking(true)
+            .unwrap_or_else(|_| panic!("nonblocking"));
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(AtomicUsize::new(0));
         let worker_stop = Arc::clone(&stop);
@@ -10655,9 +10916,10 @@ mod tests {
                 }
             }
         });
-        let client =
-            BackendClient::parse(&format!("http://127.0.0.1:{}", address.port())).expect("client");
-        let fetcher = super::BackgroundStateFetcher::start(client).expect("fetcher");
+        let client = BackendClient::parse(&format!("http://127.0.0.1:{}", address.port()))
+            .unwrap_or_else(|_| panic!("client"));
+        let fetcher =
+            super::BackgroundStateFetcher::start(client).unwrap_or_else(|| panic!("fetcher"));
         let started = Instant::now();
         let mut outcomes = 0usize;
         while started.elapsed() < Duration::from_millis(420) {

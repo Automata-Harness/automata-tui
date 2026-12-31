@@ -1,3 +1,4 @@
+use automata_tui::options::CellDefault;
 use automata_tui::tabs::Tab;
 use automata_tui::{ViewState, render_snapshot_view};
 use serde_json::json;
@@ -79,7 +80,7 @@ fn repl_cell_collapses_whole_body_and_expands() {
     assert!(!collapsed.contains("line_00"), "{collapsed}");
     assert!(!collapsed.contains("tail output marker"), "{collapsed}");
     // Expanding the cell reveals its code and output.
-    view.toggle_cell("cell:0", false);
+    view.toggle_cell("cell:0", CellDefault::Closed);
     let expanded = render(&snapshot, &view);
     assert!(expanded.contains("line_00"), "{expanded}");
     view.scroll = 999;
@@ -148,8 +149,8 @@ fn cached_tab_documents_match_uncached_and_invalidate_on_generation() {
         let mut cached = view(tab);
         cached.render_generation = Some(1);
         if tab == Tab::Repl {
-            fresh.toggle_cell("cell:0", false);
-            cached.toggle_cell("cell:0", false);
+            fresh.toggle_cell("cell:0", CellDefault::Closed);
+            cached.toggle_cell("cell:0", CellDefault::Closed);
         }
         let first = render(&snapshot, &cached);
         let second = render(&snapshot, &cached);
@@ -207,8 +208,8 @@ fn session_tab_marquee_reveals_the_suffix_and_close_mark_on_hover() {
     snapshot["sessions"][0]["title"] = json!(long);
     snapshot["open_sessions"][0]["title"] = json!(long);
     let mut view = view(Tab::Conversation);
-    let cycle =
-        automata_tui::render::session_tab_marquee_cycle(&snapshot, &view, 80).expect("overflow");
+    let cycle = automata_tui::render::session_tab_marquee_cycle(&snapshot, &view, 80)
+        .unwrap_or_else(|| panic!("overflow"));
     assert!(cycle > 20);
     let static_text = render(&snapshot, &view);
     assert!(static_text.contains("Very long active"), "{static_text}");

@@ -289,7 +289,9 @@ mod tests {
         let mut previous = state("s1", 0, 6, (0..6).map(|i| block(i, "old")));
         let mut next = state("s1", 4, 8, (4..8).map(|i| block(i, "new")));
         merge_state_transcript(&mut previous, &mut next);
-        let blocks = next["transcript"].as_array().expect("blocks");
+        let blocks = next["transcript"]
+            .as_array()
+            .unwrap_or_else(|| panic!("blocks"));
         assert_eq!(transcript_start(&next), 0);
         assert_eq!(transcript_total(&next), 8);
         assert_eq!(blocks.len(), 8);
@@ -302,11 +304,23 @@ mod tests {
         let mut previous = state("s1", 0, 6, (0..6).map(|i| block(i, "old")));
         let mut rewound = state("s1", 2, 4, (2..4).map(|i| block(i, "new")));
         merge_state_transcript(&mut previous, &mut rewound);
-        assert_eq!(rewound["transcript"].as_array().expect("blocks").len(), 2);
+        assert_eq!(
+            rewound["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            2
+        );
         assert_eq!(transcript_start(&rewound), 2);
         let mut other = state("s2", 1, 3, (1..3).map(|i| block(i, "new")));
         merge_state_transcript(&mut previous, &mut other);
-        assert_eq!(other["transcript"].as_array().expect("blocks").len(), 2);
+        assert_eq!(
+            other["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -321,9 +335,21 @@ mod tests {
         });
         assert_eq!(prepend_transcript_page(&mut current, page), Some(4));
         assert_eq!(transcript_start(&current), 0);
-        assert_eq!(current["transcript"].as_array().expect("blocks").len(), 8);
-        assert_eq!(block_at_index(&current, 2).expect("block")["text"], "older");
-        assert_eq!(block_at_index(&current, 6).expect("block")["text"], "tail");
+        assert_eq!(
+            current["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            8
+        );
+        assert_eq!(
+            block_at_index(&current, 2).unwrap_or_else(|| panic!("block"))["text"],
+            "older"
+        );
+        assert_eq!(
+            block_at_index(&current, 6).unwrap_or_else(|| panic!("block"))["text"],
+            "tail"
+        );
         assert!(block_at_index(&current, 8).is_none());
     }
 
@@ -349,7 +375,13 @@ mod tests {
             "blocks": (0..4).map(|i| block(i, "older")).collect::<Vec<_>>(),
         });
         assert_eq!(prepend_transcript_page(&mut current, page), None);
-        assert_eq!(current["transcript"].as_array().expect("blocks").len(), 4);
+        assert_eq!(
+            current["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            4
+        );
     }
 
     #[test]
@@ -357,7 +389,9 @@ mod tests {
         let mut current = state("s1", 0, 6, (0..6).map(|i| block(i, "x")));
         assert!(trim_transcript_head(&mut current, 3));
         assert_eq!(transcript_start(&current), 3);
-        let blocks = current["transcript"].as_array().expect("blocks");
+        let blocks = current["transcript"]
+            .as_array()
+            .unwrap_or_else(|| panic!("blocks"));
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["id"], "b-3");
         assert!(!trim_transcript_head(&mut current, 3));
