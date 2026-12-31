@@ -2667,8 +2667,7 @@ fn showcase_plugin_control() -> Value {
     // The fixture projects the bundled Pulse-era design system so every
     // fixture session exercises the same sidebar-free styles as plugin control v2.
     let mut control =
-        serde_json::from_str(include_str!("../../automata-tui/src/bundled_skins.json"))
-            .unwrap_or(Value::Null);
+        serde_json::from_str(include_str!("bundled_skins.json")).unwrap_or(Value::Null);
     if let Some(object) = control.as_object_mut() {
         object.insert(
             String::from("keybindings"),
