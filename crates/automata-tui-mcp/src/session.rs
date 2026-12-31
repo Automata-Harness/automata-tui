@@ -13,7 +13,7 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, nativ
 use serde_json::{Value, json};
 
 use crate::fixture::Fixture;
-use crate::screen::{ScreenSnapshot, diff_snapshots};
+use crate::screen::{CellSnapshot, ScreenSnapshot, diff_snapshots};
 use crate::terminal::{
     EscapeScanner, Query, TerminalCore, TerminalModes, TerminalProfile, escape_visible,
     frame_summary, handle_scanned, timeline_json,
@@ -101,6 +101,651 @@ pub struct TuiSession {
     closed: bool,
 }
 
+struct SessionDirs {
+    state_dir: PathBuf,
+    owns_state_dir: bool,
+    workspace: PathBuf,
+    owns_workspace: bool,
+    initial_daemon_pid: Option<u32>,
+}
+
+fn session_dirs(params: &Value) -> Result<SessionDirs, String> {
+    let caller_state_dir = params
+        .get("state_dir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let owns_state_dir = caller_state_dir.is_none();
+    let state_dir = caller_state_dir.unwrap_or_else(|| unique_temp_dir("automata-tui-mcp-state"));
+    let caller_workspace = params
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let owns_workspace = caller_workspace.is_none();
+    let workspace = caller_workspace.unwrap_or_else(|| unique_temp_dir("automata-tui-mcp-ws"));
+    fs::create_dir_all(&state_dir).map_err(|error| format!("state dir: {error}"))?;
+    fs::create_dir_all(&workspace).map_err(|error| format!("workspace: {error}"))?;
+    let initial_daemon_pid = read_daemon_pid(&state_dir);
+    Ok(SessionDirs {
+        state_dir,
+        owns_state_dir,
+        workspace,
+        owns_workspace,
+        initial_daemon_pid,
+    })
+}
+
+fn start_fixture(params: &Value) -> Result<Option<Arc<Fixture>>, String> {
+    if let Some(scenario) = params.get("fixture").and_then(Value::as_str) {
+        Ok(Some(Arc::new(Fixture::start(scenario)?)))
+    } else if params.get("fixture").and_then(Value::as_bool) == Some(true) {
+        Ok(Some(Arc::new(Fixture::start("showcase")?)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn resolve_program(params: &Value) -> Result<PathBuf, String> {
+    let program = params
+        .get("program")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("AUTOMATA_TUI_BIN").map(PathBuf::from))
+        .unwrap_or_else(default_tui_binary);
+    // Relative program paths are relative to the MCP server's working
+    // directory, not the per-session workspace used as the child's cwd.
+    let program = if program.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&program))
+            .unwrap_or(program)
+    } else {
+        program
+    };
+    if !program.is_file() {
+        return Err(format!("TUI binary {} does not exist", program.display()));
+    }
+    Ok(program)
+}
+
+fn build_command(
+    params: &Value,
+    program: &Path,
+    dirs: &SessionDirs,
+    fixture: Option<&Fixture>,
+) -> CommandBuilder {
+    let mut command = CommandBuilder::new(program);
+    command.env_clear();
+    for name in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "AUTOMATA_HOME",
+        "AUTOMATA_BUNDLED_PLUGINS",
+        "AUTOMATA_PYTHON_PATH",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    let no_color = params
+        .get("no_color")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if no_color {
+        command.env("NO_COLOR", "1");
+    } else {
+        command.env_remove("NO_COLOR");
+    }
+    command.env("AUTOMATA_STATE_DIR", &dirs.state_dir);
+    command.env("AUTOMATA_WORKSPACE", &dirs.workspace);
+    if let Some(env) = params.get("env").and_then(Value::as_object) {
+        for (key, value) in env {
+            if let Some(value) = value.as_str() {
+                command.env(key, value);
+            }
+        }
+    }
+    if let Some(backend) = params.get("backend").and_then(Value::as_str) {
+        command.arg("--backend");
+        command.arg(backend);
+    } else if let Some(fixture) = fixture {
+        command.arg("--backend");
+        command.arg(fixture.url());
+    }
+    for (key, flag) in [
+        ("style", "--style"),
+        ("theme", "--theme"),
+        ("style_file", "--style-file"),
+        ("theme_file", "--theme-file"),
+        ("keymap", "--keymap"),
+    ] {
+        if let Some(value) = params.get(key).and_then(Value::as_str) {
+            command.arg(flag);
+            command.arg(value);
+        }
+    }
+    if let Some(extra) = params.get("args").and_then(Value::as_array) {
+        for arg in extra {
+            if let Some(arg) = arg.as_str() {
+                command.arg(arg);
+            }
+        }
+    }
+    command.cwd(&dirs.workspace);
+    command
+}
+
+struct ReaderState {
+    terminal: Arc<Mutex<TerminalCore>>,
+    journal: Arc<Mutex<IoJournal>>,
+    raw: Arc<Mutex<Vec<u8>>>,
+    total: Arc<AtomicU64>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    done: Arc<AtomicBool>,
+}
+
+fn spawn_reader(
+    mut reader: Box<dyn Read + Send>,
+    state: ReaderState,
+) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name(String::from("automata-tui-mcp-reader"))
+        .spawn(move || {
+            let mut buffer = [0u8; 8192];
+            let mut scanner = EscapeScanner::new();
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => handle_output_chunk(&buffer[..read], &state, &mut scanner),
+                }
+            }
+            state.done.store(true, Ordering::SeqCst);
+        })
+        .map_err(|error| format!("reader thread: {error}"))
+}
+
+fn handle_output_chunk(bytes: &[u8], state: &ReaderState, scanner: &mut EscapeScanner) {
+    let ReaderState {
+        terminal: terminal_thread,
+        journal: journal_thread,
+        raw: raw_thread,
+        total: total_thread,
+        writer: writer_thread,
+        done: _,
+    } = state;
+    let read = bytes.len();
+    total_thread.fetch_add(read as u64, Ordering::SeqCst);
+    if let Ok(mut raw) = raw_thread.lock() {
+        raw.extend_from_slice(bytes);
+        let excess = raw.len().saturating_sub(1_048_576);
+        if excess > 0 {
+            raw.drain(..excess);
+        }
+    }
+    if let Ok(mut journal) = journal_thread.lock() {
+        journal.record("output", json!({"len": read, "data": preview_bytes(bytes)}));
+    }
+    let feed = scanner.feed(bytes);
+    let mut queries: Vec<Query> = Vec::new();
+    if !feed.is_empty() {
+        let protocol = match terminal_thread.lock() {
+            Ok(core) => Arc::clone(&core.protocol),
+            Err(_) => return,
+        };
+        if let Ok(mut proto) = protocol.lock() {
+            for item in &feed {
+                if let Some(query) = handle_scanned(&mut proto, item) {
+                    queries.push(query);
+                }
+            }
+        }
+    }
+    let before_seq = terminal_thread
+        .lock()
+        .map_or(0, |core| core.timeline.latest_seq());
+    if let Ok(mut core) = terminal_thread.lock() {
+        core.process(bytes, "output");
+    }
+    let frames: Vec<(u64, String, u64)> = {
+        let Ok(core) = terminal_thread.lock() else {
+            return;
+        };
+        core.timeline
+            .frames
+            .iter()
+            .filter(|frame| frame.seq > before_seq)
+            .map(|frame| (frame.seq, frame.hash.clone(), frame.at_ms))
+            .collect()
+    };
+    if !frames.is_empty()
+        && let Ok(mut journal) = journal_thread.lock()
+    {
+        for (seq, hash, at_ms) in frames {
+            journal.record(
+                "frame",
+                json!({
+                    "frame_seq": seq,
+                    "hash": hash,
+                    "frame_at_ms": at_ms,
+                }),
+            );
+        }
+    }
+    let mut replies = Vec::new();
+    if !queries.is_empty()
+        && let Ok(core) = terminal_thread.lock()
+    {
+        for query in &queries {
+            core.note_query();
+            if let Some(reply) = core.answer_query(query) {
+                core.note_reply();
+                replies.push(reply);
+            }
+        }
+    }
+    for reply in replies {
+        let bytes_reply = reply.bytes.as_bytes().to_vec();
+        if let Ok(mut writer) = writer_thread.lock() {
+            let _ = writer.write_all(&bytes_reply);
+            let _ = writer.flush();
+        }
+        if let Ok(mut journal) = journal_thread.lock() {
+            journal.record(
+                "reply",
+                json!({
+                    "label": reply.label,
+                    "len": bytes_reply.len(),
+                    "data": reply.bytes,
+                }),
+            );
+        }
+    }
+}
+
+struct MouseGeometry {
+    x: u16,
+    y: u16,
+    to_x: u16,
+    to_y: u16,
+    clicks: u64,
+}
+
+struct MouseEncoding {
+    sgr: bool,
+    pixels: bool,
+}
+
+fn validate_mouse_modes(action: &str, modes: &TerminalModes, force: bool) -> Result<(), String> {
+    if force {
+        return Ok(());
+    }
+    if modes.mouse_mode == "none" {
+        return Err(String::from(
+            "application has not enabled mouse reporting (use force:true for a protocol probe)",
+        ));
+    }
+    if matches!(action, "move" | "hover") && modes.mouse_mode != "any-motion" {
+        return Err(format!(
+            "hover/move requires mouse mode any-motion (1003), active mode is {}",
+            modes.mouse_mode
+        ));
+    }
+    if action == "drag" && !matches!(modes.mouse_mode.as_str(), "button-motion" | "any-motion") {
+        return Err(format!(
+            "drag requires mouse mode button-motion (1002) or any-motion (1003), active mode is {}",
+            modes.mouse_mode
+        ));
+    }
+    Ok(())
+}
+
+fn encode_mouse_event(
+    bytes: &mut Vec<u8>,
+    code: u32,
+    cx: u16,
+    cy: u16,
+    down: bool,
+    modifier_bits: u32,
+    encoding: &MouseEncoding,
+) {
+    let coordinate = |value: u16, vertical: u16| -> u16 {
+        if encoding.pixels {
+            value.saturating_mul(if vertical == 0 { 8 } else { 16 })
+        } else {
+            value
+        }
+    };
+    let px = coordinate(cx, 0);
+    let py = coordinate(cy, 1);
+    if encoding.sgr {
+        let final_char = if down { 'M' } else { 'm' };
+        bytes.extend_from_slice(format!("\x1b[<{code};{px};{py}{final_char}").as_bytes());
+    } else {
+        let code_byte = if down { code } else { 3 + modifier_bits };
+        let column_byte = u8::try_from(px.saturating_add(32).min(255)).unwrap_or(255);
+        let row_byte = u8::try_from(py.saturating_add(32).min(255)).unwrap_or(255);
+        bytes.push(0x1b);
+        bytes.push(b'[');
+        bytes.push(b'M');
+        bytes.push(u8::try_from(code_byte.min(255)).unwrap_or(255));
+        bytes.push(column_byte);
+        bytes.push(row_byte);
+    }
+}
+
+fn build_mouse_drag(
+    bytes: &mut Vec<u8>,
+    base: u32,
+    modifier_bits: u32,
+    geometry: &MouseGeometry,
+    encoding: &MouseEncoding,
+) -> usize {
+    encode_mouse_event(
+        bytes,
+        base + modifier_bits,
+        geometry.x,
+        geometry.y,
+        true,
+        modifier_bits,
+        encoding,
+    );
+    let mut events = 1;
+    let dx = i32::from(geometry.to_x) - i32::from(geometry.x);
+    let dy = i32::from(geometry.to_y) - i32::from(geometry.y);
+    let steps = dx.abs().max(dy.abs()).max(1);
+    for step in 1..=steps {
+        let current_x = u16::try_from(
+            (i32::from(geometry.x) + dx * step / steps).clamp(1, i32::from(u16::MAX)),
+        )
+        .unwrap_or(geometry.x);
+        let current_y = u16::try_from(
+            (i32::from(geometry.y) + dy * step / steps).clamp(1, i32::from(u16::MAX)),
+        )
+        .unwrap_or(geometry.y);
+        encode_mouse_event(
+            bytes,
+            base + modifier_bits + 32,
+            current_x,
+            current_y,
+            true,
+            modifier_bits,
+            encoding,
+        );
+        events += 1;
+    }
+    encode_mouse_event(
+        bytes,
+        base + modifier_bits,
+        geometry.to_x,
+        geometry.to_y,
+        false,
+        modifier_bits,
+        encoding,
+    );
+    events + 1
+}
+
+fn build_mouse_events(
+    action: &str,
+    base: u32,
+    modifier_bits: u32,
+    geometry: &MouseGeometry,
+    encoding: &MouseEncoding,
+) -> Result<(Vec<u8>, usize), String> {
+    let mut bytes = Vec::new();
+    let mut events = 0usize;
+    match action {
+        "click" => {
+            for _ in 0..geometry.clicks {
+                encode_mouse_event(
+                    &mut bytes,
+                    base + modifier_bits,
+                    geometry.x,
+                    geometry.y,
+                    true,
+                    modifier_bits,
+                    encoding,
+                );
+                encode_mouse_event(
+                    &mut bytes,
+                    base + modifier_bits,
+                    geometry.x,
+                    geometry.y,
+                    false,
+                    modifier_bits,
+                    encoding,
+                );
+                events += 2;
+            }
+        }
+        "down" => {
+            encode_mouse_event(
+                &mut bytes,
+                base + modifier_bits,
+                geometry.x,
+                geometry.y,
+                true,
+                modifier_bits,
+                encoding,
+            );
+            events = 1;
+        }
+        "up" => {
+            encode_mouse_event(
+                &mut bytes,
+                base + modifier_bits,
+                geometry.x,
+                geometry.y,
+                false,
+                modifier_bits,
+                encoding,
+            );
+            events = 1;
+        }
+        "move" | "hover" => {
+            encode_mouse_event(
+                &mut bytes,
+                35 + modifier_bits,
+                geometry.x,
+                geometry.y,
+                true,
+                modifier_bits,
+                encoding,
+            );
+            events = 1;
+        }
+        "drag" => {
+            events = build_mouse_drag(&mut bytes, base, modifier_bits, geometry, encoding);
+        }
+        "wheel_up" | "wheel_down" | "wheel_left" | "wheel_right" => {
+            let wheel = match action {
+                "wheel_up" => 64,
+                "wheel_down" => 65,
+                "wheel_left" => 66,
+                _ => 67,
+            };
+            encode_mouse_event(
+                &mut bytes,
+                wheel + modifier_bits,
+                geometry.x,
+                geometry.y,
+                true,
+                modifier_bits,
+                encoding,
+            );
+            events = 1;
+        }
+        other => return Err(format!("unknown mouse action `{other}`")),
+    }
+    Ok((bytes, events))
+}
+
+struct WaitConditions<'a> {
+    text: Option<&'a str>,
+    absent: Option<&'a str>,
+    compiled: Option<regex::Regex>,
+    exit_expected: Option<bool>,
+    running_expected: Option<bool>,
+    cursor_hidden: Option<bool>,
+    cursor_row: Option<u64>,
+    cursor_col: Option<u64>,
+    cursor_style: Option<&'a str>,
+    title: Option<&'a Value>,
+    clipboard: Option<&'a Value>,
+    bells_min: Option<u64>,
+    cell: Option<&'a Value>,
+    mode: Option<&'a serde_json::Map<String, Value>>,
+    frame_gte: Option<u64>,
+    frame_gt: Option<u64>,
+    stable_ms: Option<Duration>,
+    idle_ms: Option<Duration>,
+}
+
+fn wait_conditions(params: &Value) -> Result<WaitConditions<'_>, String> {
+    let regex = params.get("regex").and_then(Value::as_str);
+    let conditions = WaitConditions {
+        text: params.get("text").and_then(Value::as_str),
+        absent: params.get("absent").and_then(Value::as_str),
+        compiled: match regex {
+            Some(pattern) => {
+                Some(regex::Regex::new(pattern).map_err(|error| format!("regex: {error}"))?)
+            }
+            None => None,
+        },
+        exit_expected: params.get("exit").and_then(Value::as_bool),
+        running_expected: params.get("running").and_then(Value::as_bool),
+        cursor_hidden: params.get("cursor_hidden").and_then(Value::as_bool),
+        cursor_row: params.get("cursor_row").and_then(Value::as_u64),
+        cursor_col: params.get("cursor_col").and_then(Value::as_u64),
+        cursor_style: params.get("cursor_style").and_then(Value::as_str),
+        title: params.get("title"),
+        clipboard: params.get("clipboard"),
+        bells_min: params.get("bells_min").and_then(Value::as_u64),
+        cell: params.get("cell"),
+        mode: params.get("mode").and_then(Value::as_object),
+        frame_gte: params.get("frame_gte").and_then(Value::as_u64),
+        frame_gt: params.get("frame_gt").and_then(Value::as_u64),
+        stable_ms: params
+            .get("stable_ms")
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis),
+        idle_ms: params
+            .get("idle_ms")
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis),
+    };
+    let has_condition = conditions.text.is_some()
+        || conditions.absent.is_some()
+        || conditions.compiled.is_some()
+        || conditions.exit_expected.is_some()
+        || conditions.running_expected.is_some()
+        || conditions.cursor_hidden.is_some()
+        || conditions.cursor_row.is_some()
+        || conditions.cursor_col.is_some()
+        || conditions.cursor_style.is_some()
+        || conditions.title.is_some()
+        || conditions.clipboard.is_some()
+        || conditions.bells_min.is_some()
+        || conditions.cell.is_some()
+        || conditions.mode.is_some()
+        || conditions.frame_gte.is_some()
+        || conditions.frame_gt.is_some()
+        || conditions.stable_ms.is_some()
+        || conditions.idle_ms.is_some();
+    if !has_condition {
+        return Err(String::from(
+            "wait needs at least one condition (text/absent/regex/cell/mode/title/clipboard/bells/cursor/frame/stable_ms/idle_ms/exit/running)",
+        ));
+    }
+    Ok(conditions)
+}
+
+fn wait_ready(
+    conditions: &WaitConditions,
+    screen: &ScreenSnapshot,
+    process: &Value,
+    sig_since: Instant,
+    output_since: Instant,
+    sync_active: bool,
+) -> bool {
+    let mut ready = true;
+    if let Some(text) = conditions.text {
+        ready &= screen.text.contains(text);
+    }
+    if let Some(absent) = conditions.absent {
+        ready &= !screen.text.contains(absent);
+    }
+    if let Some(regex) = &conditions.compiled {
+        ready &= regex.is_match(&screen.text);
+    }
+    if let Some(exit) = conditions.exit_expected {
+        ready &= (process["running"] == json!(false)) == exit;
+    }
+    if let Some(running) = conditions.running_expected {
+        ready &= process["running"] == json!(running);
+    }
+    if let Some(hidden) = conditions.cursor_hidden {
+        ready &= screen.cursor_hidden == hidden;
+    }
+    if let Some(row) = conditions.cursor_row {
+        ready &= u64::from(screen.cursor.0) == row;
+    }
+    if let Some(col) = conditions.cursor_col {
+        ready &= u64::from(screen.cursor.1) == col;
+    }
+    if let Some(style) = conditions.cursor_style {
+        ready &= screen.cursor_style == style;
+    }
+    if let Some(expected) = conditions.title {
+        ready &= match expected {
+            Value::Null => screen.title.is_none(),
+            Value::String(value) => screen.title.as_deref() == Some(value.as_str()),
+            _ => false,
+        };
+    }
+    if let Some(expected) = conditions.clipboard {
+        ready &= match expected {
+            Value::Null => screen.clipboard.is_none(),
+            Value::String(value) => screen.clipboard.as_deref() == Some(value.as_str()),
+            _ => false,
+        };
+    }
+    if let Some(minimum) = conditions.bells_min {
+        ready &= screen.bells >= minimum;
+    }
+    if let Some(spec) = conditions.cell {
+        ready &= cell_matches(screen, spec);
+    }
+    if let Some(expected_modes) = conditions.mode {
+        let actual = serde_json::to_value(&screen.modes).unwrap_or(Value::Null);
+        for (key, value) in expected_modes {
+            ready &= actual.get(key) == Some(value);
+        }
+    }
+    if let Some(minimum) = conditions.frame_gte {
+        ready &= screen.frame_seq >= minimum;
+    }
+    if let Some(minimum) = conditions.frame_gt {
+        ready &= screen.frame_seq > minimum;
+    }
+    if let Some(stable) = conditions.stable_ms {
+        ready &= sig_since.elapsed() >= stable;
+    }
+    if let Some(idle) = conditions.idle_ms {
+        ready &= !sync_active && output_since.elapsed() >= idle;
+    }
+    ready
+}
+
 impl TuiSession {
     /// Spawn a new TUI process.
     ///
@@ -124,127 +769,10 @@ impl TuiSession {
             .and_then(|value| u16::try_from(value).ok())
             .unwrap_or(DEFAULT_ROWS)
             .max(5);
-        let caller_state_dir = params
-            .get("state_dir")
-            .and_then(Value::as_str)
-            .map(PathBuf::from);
-        let owns_state_dir = caller_state_dir.is_none();
-        let state_dir =
-            caller_state_dir.unwrap_or_else(|| unique_temp_dir("automata-tui-mcp-state"));
-        let caller_workspace = params
-            .get("workspace")
-            .and_then(Value::as_str)
-            .map(PathBuf::from);
-        let owns_workspace = caller_workspace.is_none();
-        let workspace = caller_workspace.unwrap_or_else(|| unique_temp_dir("automata-tui-mcp-ws"));
-        fs::create_dir_all(&state_dir).map_err(|error| format!("state dir: {error}"))?;
-        fs::create_dir_all(&workspace).map_err(|error| format!("workspace: {error}"))?;
-        let initial_daemon_pid = read_daemon_pid(&state_dir);
-
-        let fixture = if let Some(scenario) = params.get("fixture").and_then(Value::as_str) {
-            Some(Arc::new(Fixture::start(scenario)?))
-        } else if params.get("fixture").and_then(Value::as_bool) == Some(true) {
-            Some(Arc::new(Fixture::start("showcase")?))
-        } else {
-            None
-        };
-
-        let program = params
-            .get("program")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("AUTOMATA_TUI_BIN").map(PathBuf::from))
-            .unwrap_or_else(default_tui_binary);
-        // Relative program paths are relative to the MCP server's working
-        // directory, not the per-session workspace used as the child's cwd.
-        let program = if program.is_relative() {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(&program))
-                .unwrap_or(program)
-        } else {
-            program
-        };
-        if !program.is_file() {
-            return Err(format!("TUI binary {} does not exist", program.display()));
-        }
-
-        let mut command = CommandBuilder::new(&program);
-        command.env_clear();
-        for name in [
-            "PATH",
-            "HOME",
-            "USER",
-            "LOGNAME",
-            "TMPDIR",
-            "LANG",
-            "LC_ALL",
-            "LC_CTYPE",
-            "XDG_RUNTIME_DIR",
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "AUTOMATA_HOME",
-            "AUTOMATA_BUNDLED_PLUGINS",
-            "AUTOMATA_PYTHON_PATH",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        let no_color = params
-            .get("no_color")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if no_color {
-            command.env("NO_COLOR", "1");
-        } else {
-            command.env_remove("NO_COLOR");
-        }
-        command.env("AUTOMATA_STATE_DIR", &state_dir);
-        command.env("AUTOMATA_WORKSPACE", &workspace);
-        if let Some(env) = params.get("env").and_then(Value::as_object) {
-            for (key, value) in env {
-                if let Some(value) = value.as_str() {
-                    command.env(key, value);
-                }
-            }
-        }
-        if let Some(backend) = params.get("backend").and_then(Value::as_str) {
-            command.arg("--backend");
-            command.arg(backend);
-        } else if let Some(fixture) = &fixture {
-            command.arg("--backend");
-            command.arg(fixture.url());
-        }
-        if let Some(style) = params.get("style").and_then(Value::as_str) {
-            command.arg("--style");
-            command.arg(style);
-        }
-        if let Some(theme) = params.get("theme").and_then(Value::as_str) {
-            command.arg("--theme");
-            command.arg(theme);
-        }
-        if let Some(file) = params.get("style_file").and_then(Value::as_str) {
-            command.arg("--style-file");
-            command.arg(file);
-        }
-        if let Some(file) = params.get("theme_file").and_then(Value::as_str) {
-            command.arg("--theme-file");
-            command.arg(file);
-        }
-        if let Some(keymap) = params.get("keymap").and_then(Value::as_str) {
-            command.arg("--keymap");
-            command.arg(keymap);
-        }
-        if let Some(extra) = params.get("args").and_then(Value::as_array) {
-            for arg in extra {
-                if let Some(arg) = arg.as_str() {
-                    command.arg(arg);
-                }
-            }
-        }
-        command.cwd(&workspace);
+        let dirs = session_dirs(params)?;
+        let fixture = start_fixture(params)?;
+        let program = resolve_program(params)?;
+        let command = build_command(params, &program, &dirs, fixture.as_deref());
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -261,7 +789,7 @@ impl TuiSession {
             .map_err(|error| format!("spawn {}: {error}", program.display()))?;
         let pid = child.process_id().unwrap_or(0);
         let killer = child.clone_killer();
-        let mut reader = pair
+        let reader = pair
             .master
             .try_clone_reader()
             .map_err(|error| format!("pty reader: {error}"))?;
@@ -276,121 +804,19 @@ impl TuiSession {
         let raw = Arc::new(Mutex::new(Vec::new()));
         let output_total = Arc::new(AtomicU64::new(0));
         let reader_done = Arc::new(AtomicBool::new(false));
-        let terminal_thread = Arc::clone(&terminal);
-        let journal_thread = Arc::clone(&journal);
-        let raw_thread = Arc::clone(&raw);
-        let total_thread = Arc::clone(&output_total);
-        let writer_thread = Arc::clone(&writer);
-        let done_thread = Arc::clone(&reader_done);
-        let handle = thread::Builder::new()
-            .name(String::from("automata-tui-mcp-reader"))
-            .spawn(move || {
-                let mut buffer = [0u8; 8192];
-                let mut scanner = EscapeScanner::new();
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(read) => {
-                            let bytes = &buffer[..read];
-                            total_thread.fetch_add(read as u64, Ordering::SeqCst);
-                            if let Ok(mut raw) = raw_thread.lock() {
-                                raw.extend_from_slice(bytes);
-                                let excess = raw.len().saturating_sub(1_048_576);
-                                if excess > 0 {
-                                    raw.drain(..excess);
-                                }
-                            }
-                            if let Ok(mut journal) = journal_thread.lock() {
-                                journal.record(
-                                    "output",
-                                    json!({"len": read, "data": preview_bytes(bytes)}),
-                                );
-                            }
-                            let scanned = scanner.feed(bytes);
-                            let mut queries: Vec<Query> = Vec::new();
-                            if !scanned.is_empty() {
-                                let protocol = match terminal_thread.lock() {
-                                    Ok(core) => Arc::clone(&core.protocol),
-                                    Err(_) => continue,
-                                };
-                                if let Ok(mut proto) = protocol.lock() {
-                                    for item in &scanned {
-                                        if let Some(query) = handle_scanned(&mut proto, item) {
-                                            queries.push(query);
-                                        }
-                                    }
-                                }
-                            }
-                            let before_seq = terminal_thread
-                                .lock()
-                                .map(|core| core.timeline.latest_seq())
-                                .unwrap_or(0);
-                            if let Ok(mut core) = terminal_thread.lock() {
-                                core.process(bytes, "output");
-                            }
-                            let frames: Vec<(u64, String, u64)> = {
-                                let Ok(core) = terminal_thread.lock() else {
-                                    continue;
-                                };
-                                core.timeline
-                                    .frames
-                                    .iter()
-                                    .filter(|frame| frame.seq > before_seq)
-                                    .map(|frame| (frame.seq, frame.hash.clone(), frame.at_ms))
-                                    .collect()
-                            };
-                            if !frames.is_empty()
-                                && let Ok(mut journal) = journal_thread.lock()
-                            {
-                                for (seq, hash, at_ms) in frames {
-                                    journal.record(
-                                        "frame",
-                                        json!({
-                                            "frame_seq": seq,
-                                            "hash": hash,
-                                            "frame_at_ms": at_ms,
-                                        }),
-                                    );
-                                }
-                            }
-                            let mut replies = Vec::new();
-                            if !queries.is_empty()
-                                && let Ok(core) = terminal_thread.lock()
-                            {
-                                for query in &queries {
-                                    core.note_query();
-                                    if let Some(reply) = core.answer_query(query) {
-                                        core.note_reply();
-                                        replies.push(reply);
-                                    }
-                                }
-                            }
-                            for reply in replies {
-                                let bytes_reply = reply.bytes.as_bytes().to_vec();
-                                if let Ok(mut writer) = writer_thread.lock() {
-                                    let _ = writer.write_all(&bytes_reply);
-                                    let _ = writer.flush();
-                                }
-                                if let Ok(mut journal) = journal_thread.lock() {
-                                    journal.record(
-                                        "reply",
-                                        json!({
-                                            "label": reply.label,
-                                            "len": bytes_reply.len(),
-                                            "data": reply.bytes,
-                                        }),
-                                    );
-                                }
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-                done_thread.store(true, Ordering::SeqCst);
-            })
-            .map_err(|error| format!("reader thread: {error}"))?;
+        let handle = spawn_reader(
+            reader,
+            ReaderState {
+                terminal: Arc::clone(&terminal),
+                journal: Arc::clone(&journal),
+                raw: Arc::clone(&raw),
+                total: Arc::clone(&output_total),
+                writer: Arc::clone(&writer),
+                done: Arc::clone(&reader_done),
+            },
+        )?;
 
-        let id = format!("tui-{}", pid);
+        let id = format!("tui-{pid}");
         Ok(Self {
             id,
             pid,
@@ -405,11 +831,11 @@ impl TuiSession {
             reader_done,
             reader: Some(handle),
             fixture,
-            state_dir,
-            workspace,
-            owns_state_dir,
-            owns_workspace,
-            initial_daemon_pid,
+            state_dir: dirs.state_dir,
+            workspace: dirs.workspace,
+            owns_state_dir: dirs.owns_state_dir,
+            owns_workspace: dirs.owns_workspace,
+            initial_daemon_pid: dirs.initial_daemon_pid,
             trace: Vec::new(),
             closed: false,
         })
@@ -720,37 +1146,41 @@ impl TuiSession {
         });
         let mut matches = Vec::new();
         for (row, line) in screen.lines.iter().enumerate() {
-            let spans: Vec<(usize, usize)> = if let Some(compiled) = &compiled {
-                compiled
-                    .find_iter(line)
-                    .map(|found| (found.start(), found.end()))
-                    .collect()
-            } else if let Some(needle) = &needle {
-                let haystack = if case_sensitive {
-                    line.clone()
-                } else {
-                    line.to_lowercase()
-                };
-                let mut found = Vec::new();
-                let mut offset = 0;
-                while let Some(pos) = haystack[offset..].find(needle) {
-                    let start = offset + pos;
-                    let end = start + needle.len();
-                    found.push((start, end));
-                    offset = end.max(start + 1);
-                }
-                found
-            } else {
-                Vec::new()
-            };
+            let spans: Vec<(usize, usize)> = compiled.as_ref().map_or_else(
+                || {
+                    let Some(needle) = &needle else {
+                        return Vec::new();
+                    };
+                    let haystack = if case_sensitive {
+                        line.clone()
+                    } else {
+                        line.to_lowercase()
+                    };
+                    let mut found = Vec::new();
+                    let mut offset = 0;
+                    while let Some(pos) = haystack[offset..].find(needle) {
+                        let start = offset + pos;
+                        let end = start + needle.len();
+                        found.push((start, end));
+                        offset = end.max(start + 1);
+                    }
+                    found
+                },
+                |compiled| {
+                    compiled
+                        .find_iter(line)
+                        .map(|found| (found.start(), found.end()))
+                        .collect()
+                },
+            );
             for (start_byte, end_byte) in spans {
                 if start_byte > line.len() || end_byte > line.len() {
                     continue;
                 }
                 let prefix = &line[..start_byte];
-                let matched = &line[start_byte..end_byte];
+                let matched_text = &line[start_byte..end_byte];
                 let col: usize = prefix.chars().map(|ch| ch.width().unwrap_or(0)).sum();
-                let width: usize = matched
+                let width: usize = matched_text
                     .chars()
                     .map(|ch| ch.width().unwrap_or(0))
                     .sum::<usize>()
@@ -760,11 +1190,11 @@ impl TuiSession {
                     json!({
                         "fg": cell.fg,
                         "bg": cell.bg,
-                        "bold": cell.bold,
-                        "dim": cell.dim,
-                        "italic": cell.italic,
-                        "underline": cell.underline,
-                        "inverse": cell.inverse,
+                        "bold": cell.emphasis.bold,
+                        "dim": cell.emphasis.dim,
+                        "italic": cell.visual.italic,
+                        "underline": cell.visual.underline,
+                        "inverse": cell.visual.inverse,
                     })
                 });
                 matches.push(json!({
@@ -774,7 +1204,7 @@ impl TuiSession {
                     "y": row + 1,
                     "width": width,
                     "height": 1,
-                    "text": matched,
+                    "text": matched_text,
                     "style": style,
                 }));
             }
@@ -863,27 +1293,7 @@ impl TuiSession {
             .get("force")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if !force {
-            if modes.mouse_mode == "none" {
-                return Err(String::from(
-                    "application has not enabled mouse reporting (use force:true for a protocol probe)",
-                ));
-            }
-            if matches!(action, "move" | "hover") && modes.mouse_mode != "any-motion" {
-                return Err(format!(
-                    "hover/move requires mouse mode any-motion (1003), active mode is {}",
-                    modes.mouse_mode
-                ));
-            }
-            if action == "drag"
-                && !matches!(modes.mouse_mode.as_str(), "button-motion" | "any-motion")
-            {
-                return Err(format!(
-                    "drag requires mouse mode button-motion (1002) or any-motion (1003), active mode is {}",
-                    modes.mouse_mode
-                ));
-            }
-        }
+        validate_mouse_modes(action, &modes, force)?;
         let (x, y, locator) = self.resolve_pointer(params)?;
         let to_x = u16::try_from(
             params
@@ -916,98 +1326,21 @@ impl TuiSession {
             other => return Err(format!("unknown mouse button `{other}`")),
         };
         let modifier_bits = u32::from(shift) * 4 + u32::from(alt) * 8 + u32::from(ctrl) * 16;
-        let encoding = if modes.mouse_encoding == "sgr" || modes.sgr_pixels {
-            "sgr"
-        } else {
-            "legacy"
+        let sgr = modes.mouse_encoding == "sgr" || modes.input.sgr_pixels;
+        let encoding = if sgr { "sgr" } else { "legacy" };
+        let geometry = MouseGeometry {
+            x,
+            y,
+            to_x,
+            to_y,
+            clicks,
         };
-        let pixels = modes.sgr_pixels;
-        let coordinate = |value: u16, vertical: u16| -> u16 {
-            if pixels {
-                value.saturating_mul(if vertical == 0 { 8 } else { 16 })
-            } else {
-                value
-            }
+        let mouse_encoding = MouseEncoding {
+            sgr,
+            pixels: modes.input.sgr_pixels,
         };
-        let emit = |bytes: &mut Vec<u8>, code: u32, cx: u16, cy: u16, down: bool| {
-            let px = coordinate(cx, 0);
-            let py = coordinate(cy, 1);
-            if encoding == "sgr" {
-                let final_char = if down { 'M' } else { 'm' };
-                bytes.extend_from_slice(format!("[<{code};{px};{py}{final_char}").as_bytes());
-            } else {
-                let code_byte = if down { code } else { 3 + modifier_bits };
-                let cx_byte = u8::try_from(px.saturating_add(32).min(255)).unwrap_or(255);
-                let cy_byte = u8::try_from(py.saturating_add(32).min(255)).unwrap_or(255);
-                bytes.push(0x1b);
-                bytes.push(b'[');
-                bytes.push(b'M');
-                bytes.push(u8::try_from(code_byte.min(255)).unwrap_or(255));
-                bytes.push(cx_byte);
-                bytes.push(cy_byte);
-            }
-        };
-        let mut bytes = Vec::new();
-        let mut events = 0usize;
-        match action {
-            "click" => {
-                for _ in 0..clicks {
-                    emit(&mut bytes, base + modifier_bits, x, y, true);
-                    emit(&mut bytes, base + modifier_bits, x, y, false);
-                    events += 2;
-                }
-            }
-            "down" => {
-                emit(&mut bytes, base + modifier_bits, x, y, true);
-                events = 1;
-            }
-            "up" => {
-                emit(&mut bytes, base + modifier_bits, x, y, false);
-                events = 1;
-            }
-            "move" | "hover" => {
-                emit(&mut bytes, 35 + modifier_bits, x, y, true);
-                events = 1;
-            }
-            "drag" => {
-                emit(&mut bytes, base + modifier_bits, x, y, true);
-                events += 1;
-                let dx = i32::from(to_x) - i32::from(x);
-                let dy = i32::from(to_y) - i32::from(y);
-                let steps = dx.abs().max(dy.abs()).max(1);
-                for step in 1..=steps {
-                    let current_x = u16::try_from(
-                        (i32::from(x) + dx * step / steps).clamp(1, i32::from(u16::MAX)),
-                    )
-                    .unwrap_or(x);
-                    let current_y = u16::try_from(
-                        (i32::from(y) + dy * step / steps).clamp(1, i32::from(u16::MAX)),
-                    )
-                    .unwrap_or(y);
-                    emit(
-                        &mut bytes,
-                        base + modifier_bits + 32,
-                        current_x,
-                        current_y,
-                        true,
-                    );
-                    events += 1;
-                }
-                emit(&mut bytes, base + modifier_bits, to_x, to_y, false);
-                events += 1;
-            }
-            "wheel_up" | "wheel_down" | "wheel_left" | "wheel_right" => {
-                let wheel = match action {
-                    "wheel_up" => 64,
-                    "wheel_down" => 65,
-                    "wheel_left" => 66,
-                    _ => 67,
-                };
-                emit(&mut bytes, wheel + modifier_bits, x, y, true);
-                events = 1;
-            }
-            other => return Err(format!("unknown mouse action `{other}`")),
-        }
+        let (bytes, events) =
+            build_mouse_events(action, base, modifier_bits, &geometry, &mouse_encoding)?;
         self.send_raw(&bytes)?;
         let settle = self.settle_after(params, before_frame, before_output);
         self.trace.push(json!({"op": "mouse", "params": params}));
@@ -1043,7 +1376,7 @@ impl TuiSession {
             .get("force")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if !modes.focus_events && !force {
+        if !modes.input.focus_events && !force {
             return Err(String::from(
                 "application has not enabled focus reporting (DECSET 1004); use force:true for a protocol probe",
             ));
@@ -1076,21 +1409,29 @@ impl TuiSession {
     /// Returns a message when the operation is unknown.
     pub fn clipboard(&self, params: &Value) -> Result<Value, String> {
         let op = params.get("op").and_then(Value::as_str).unwrap_or("get");
-        let terminal = self
-            .terminal
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if op == "set" {
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
-            if let Ok(mut state) = terminal.protocol.lock() {
-                state.clipboard = Some(text.to_owned());
+            {
+                let terminal = self
+                    .terminal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Ok(mut state) = terminal.protocol.lock() {
+                    state.clipboard = Some(text.to_owned());
+                }
             }
             if let Ok(mut journal) = self.journal.lock() {
                 journal.record("clipboard", json!({"op": "set", "text": text}));
             }
         } else if op == "clear" {
-            if let Ok(mut state) = terminal.protocol.lock() {
-                state.clipboard = None;
+            {
+                let terminal = self
+                    .terminal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Ok(mut state) = terminal.protocol.lock() {
+                    state.clipboard = None;
+                }
             }
             if let Ok(mut journal) = self.journal.lock() {
                 journal.record("clipboard", json!({"op": "clear"}));
@@ -1098,13 +1439,20 @@ impl TuiSession {
         } else if op != "get" {
             return Err(format!("unknown clipboard op `{op}`"));
         }
-        let state = terminal
-            .protocol
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let clipboard = {
+            let terminal = self
+                .terminal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = terminal
+                .protocol
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.clipboard.clone()
+        };
         Ok(json!({
             "ok": true,
-            "clipboard": state.clipboard,
+            "clipboard": clipboard,
             "op": op,
         }))
     }
@@ -1162,7 +1510,7 @@ impl TuiSession {
             "SIGCONT" | "CONT" | "18" => Signal::SIGCONT,
             other => return Err(format!("unknown signal `{other}`")),
         };
-        kill(Pid::from_raw(self.pid as i32), signal)
+        kill(Pid::from_raw(self.pid.cast_signed()), signal)
             .map_err(|error| format!("signal {name}: {error}"))?;
         if let Ok(mut journal) = self.journal.lock() {
             journal.record("signal", json!({"signal": name}));
@@ -1187,59 +1535,7 @@ impl TuiSession {
                 .unwrap_or(5000),
         );
         let deadline = Instant::now() + timeout;
-        let text = params.get("text").and_then(Value::as_str);
-        let absent = params.get("absent").and_then(Value::as_str);
-        let regex = params.get("regex").and_then(Value::as_str);
-        let exit_expected = params.get("exit").and_then(Value::as_bool);
-        let running_expected = params.get("running").and_then(Value::as_bool);
-        let cursor_hidden = params.get("cursor_hidden").and_then(Value::as_bool);
-        let cursor_row = params.get("cursor_row").and_then(Value::as_u64);
-        let cursor_col = params.get("cursor_col").and_then(Value::as_u64);
-        let cursor_style = params.get("cursor_style").and_then(Value::as_str);
-        let title = params.get("title");
-        let clipboard = params.get("clipboard");
-        let bells_min = params.get("bells_min").and_then(Value::as_u64);
-        let cell = params.get("cell");
-        let mode = params.get("mode").and_then(Value::as_object);
-        let frame_gte = params.get("frame_gte").and_then(Value::as_u64);
-        let frame_gt = params.get("frame_gt").and_then(Value::as_u64);
-        let stable_ms = params
-            .get("stable_ms")
-            .and_then(Value::as_u64)
-            .map(Duration::from_millis);
-        let idle_ms = params
-            .get("idle_ms")
-            .and_then(Value::as_u64)
-            .map(Duration::from_millis);
-        let has_condition = text.is_some()
-            || absent.is_some()
-            || regex.is_some()
-            || exit_expected.is_some()
-            || running_expected.is_some()
-            || cursor_hidden.is_some()
-            || cursor_row.is_some()
-            || cursor_col.is_some()
-            || cursor_style.is_some()
-            || title.is_some()
-            || clipboard.is_some()
-            || bells_min.is_some()
-            || cell.is_some()
-            || mode.is_some()
-            || frame_gte.is_some()
-            || frame_gt.is_some()
-            || stable_ms.is_some()
-            || idle_ms.is_some();
-        if !has_condition {
-            return Err(String::from(
-                "wait needs at least one condition (text/absent/regex/cell/mode/title/clipboard/bells/cursor/frame/stable_ms/idle_ms/exit/running)",
-            ));
-        }
-        let compiled = match regex {
-            Some(pattern) => {
-                Some(regex::Regex::new(pattern).map_err(|error| format!("regex: {error}"))?)
-            }
-            None => None,
-        };
+        let conditions = wait_conditions(params)?;
         let mut last_sig = String::new();
         let mut sig_since = Instant::now();
         let mut last_output = self.output_total();
@@ -1266,74 +1562,16 @@ impl TuiSession {
                 last_sig = signature;
                 sig_since = Instant::now();
             }
-            let mut ready = true;
-            if let Some(text) = text {
-                ready &= screen.text.contains(text);
-            }
-            if let Some(absent) = absent {
-                ready &= !screen.text.contains(absent);
-            }
-            if let Some(regex) = &compiled {
-                ready &= regex.is_match(&screen.text);
-            }
-            if let Some(exit) = exit_expected {
-                ready &= (process["running"] == json!(false)) == exit;
-            }
-            if let Some(running) = running_expected {
-                ready &= process["running"] == json!(running);
-            }
-            if let Some(hidden) = cursor_hidden {
-                ready &= screen.cursor_hidden == hidden;
-            }
-            if let Some(row) = cursor_row {
-                ready &= u64::from(screen.cursor.0) == row;
-            }
-            if let Some(col) = cursor_col {
-                ready &= u64::from(screen.cursor.1) == col;
-            }
-            if let Some(style) = cursor_style {
-                ready &= screen.cursor_style == style;
-            }
-            if let Some(expected) = title {
-                ready &= match expected {
-                    Value::Null => screen.title.is_none(),
-                    Value::String(value) => screen.title.as_deref() == Some(value.as_str()),
-                    _ => false,
-                };
-            }
-            if let Some(expected) = clipboard {
-                ready &= match expected {
-                    Value::Null => screen.clipboard.is_none(),
-                    Value::String(value) => screen.clipboard.as_deref() == Some(value.as_str()),
-                    _ => false,
-                };
-            }
-            if let Some(minimum) = bells_min {
-                ready &= screen.bells >= minimum;
-            }
-            if let Some(spec) = cell {
-                ready &= cell_matches(&screen, spec);
-            }
-            if let Some(expected_modes) = mode {
-                let actual = serde_json::to_value(&screen.modes).unwrap_or(Value::Null);
-                for (key, value) in expected_modes {
-                    ready &= actual.get(key) == Some(value);
-                }
-            }
-            if let Some(minimum) = frame_gte {
-                ready &= screen.frame_seq >= minimum;
-            }
-            if let Some(minimum) = frame_gt {
-                ready &= screen.frame_seq > minimum;
-            }
-            if let Some(stable) = stable_ms {
-                ready &= sig_since.elapsed() >= stable;
-            }
-            if let Some(idle) = idle_ms {
-                let sync_active = self.terminal.lock().is_ok_and(|core| core.sync_active());
-                ready &= !sync_active && output_since.elapsed() >= idle;
-            }
-            if ready {
+            let sync_active = conditions.idle_ms.is_some()
+                && self.terminal.lock().is_ok_and(|core| core.sync_active());
+            if wait_ready(
+                &conditions,
+                &screen,
+                &process,
+                sig_since,
+                output_since,
+                sync_active,
+            ) {
                 return Ok(json!({
                     "ok": true,
                     "waited_ms": timeout.saturating_sub(deadline.saturating_duration_since(Instant::now())).as_millis(),
@@ -1367,15 +1605,35 @@ impl TuiSession {
     /// Return state metadata including protocol modes and counters.
     #[must_use]
     pub fn state_json(&self) -> Value {
-        let terminal = self
+        let screen = {
+            let terminal = self
+                .terminal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            terminal.screen()
+        };
+        let protocol = {
+            let terminal = self
+                .terminal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let protocol = terminal
+                .protocol
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            json!({
+                "icon_name": protocol.icon_name,
+                "visual_bell_count": protocol.visual_bell_count,
+                "unhandled": protocol.unhandled,
+                "unhandled_count": protocol.unhandled_count,
+                "query_count": protocol.query_count,
+                "reply_count": protocol.reply_count,
+            })
+        };
+        let sync_active = self
             .terminal
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let screen = terminal.screen();
-        let protocol = terminal
-            .protocol
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .is_ok_and(|terminal| terminal.sync_active());
         let raw = self.raw_output();
         let raw_has_clear = raw.windows(4).any(|window| window == b"\x1b[2J");
         let raw_has_newline = raw.contains(&b'\n');
@@ -1393,18 +1651,18 @@ impl TuiSession {
             "scrollback": screen.scrollback,
             "modes": screen.modes,
             "title": screen.title,
-            "icon_name": protocol.icon_name,
+            "icon_name": protocol["icon_name"],
             "clipboard": screen.clipboard,
             "bells": screen.bells,
-            "visual_bells": protocol.visual_bell_count,
+            "visual_bells": protocol["visual_bell_count"],
             "links": screen.links,
-            "unhandled": protocol.unhandled,
-            "unhandled_count": protocol.unhandled_count,
-            "query_count": protocol.query_count,
-            "reply_count": protocol.reply_count,
+            "unhandled": protocol["unhandled"],
+            "unhandled_count": protocol["unhandled_count"],
+            "query_count": protocol["query_count"],
+            "reply_count": protocol["reply_count"],
             "frame_seq": screen.frame_seq,
             "frame_hash": screen.frame_hash,
-            "sync_active": terminal.sync_active(),
+            "sync_active": sync_active,
             "raw_len": raw.len(),
             "raw_total": self.output_total(),
             "raw_has_clear": raw_has_clear,
@@ -1427,15 +1685,17 @@ impl TuiSession {
                 .frames
                 .iter()
                 .find(|frame| frame.seq == seq);
-            return match frame {
-                Some(frame) => json!({"ok": true, "frame": frame_summary(frame, true)}),
-                None => json!({
-                    "ok": false,
-                    "error": format!("frame {seq} is not in the retained timeline"),
-                    "latest_seq": terminal.timeline.latest_seq(),
-                    "total": terminal.timeline.total,
-                }),
-            };
+            return frame.map_or_else(
+                || {
+                    json!({
+                        "ok": false,
+                        "error": format!("frame {seq} is not in the retained timeline"),
+                        "latest_seq": terminal.timeline.latest_seq(),
+                        "total": terminal.timeline.total,
+                    })
+                },
+                |frame| json!({"ok": true, "frame": frame_summary(frame, true)}),
+            );
         }
         let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
         let limit = usize::try_from(params.get("limit").and_then(Value::as_u64).unwrap_or(64))
@@ -1443,6 +1703,7 @@ impl TuiSession {
             .clamp(1, 256);
         let full = params.get("full").and_then(Value::as_bool).unwrap_or(false);
         let mut value = timeline_json(&terminal.timeline, since, limit, full);
+        drop(terminal);
         if let Some(object) = value.as_object_mut() {
             object.insert(String::from("ok"), json!(true));
         }
@@ -1547,7 +1808,7 @@ impl TuiSession {
         {
             use nix::sys::signal::{Signal, kill};
             use nix::unistd::Pid;
-            let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
+            let _ = kill(Pid::from_raw(pid.cast_signed()), Signal::SIGTERM);
             let deadline = Instant::now() + Duration::from_millis(500);
             while Instant::now() < deadline {
                 if !Path::new(&format!("/proc/{pid}")).exists() {
@@ -1556,7 +1817,7 @@ impl TuiSession {
                 thread::sleep(Duration::from_millis(15));
             }
             if Path::new(&format!("/proc/{pid}")).exists() {
-                let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
+                let _ = kill(Pid::from_raw(pid.cast_signed()), Signal::SIGKILL);
             }
         }
         // Only remove directories this session created. Caller-supplied
@@ -1610,32 +1871,43 @@ fn default_tui_binary() -> PathBuf {
         return sibling;
     }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest
-        .parent()
-        .and_then(Path::parent)
-        .map(|root| root.join("target/debug/automata-tui"))
-        .unwrap_or_else(|| PathBuf::from("target/debug/automata-tui"))
+    manifest.parent().and_then(Path::parent).map_or_else(
+        || PathBuf::from("target/debug/automata-tui"),
+        |root| root.join("target/debug/automata-tui"),
+    )
 }
 
-fn screen_from_json(value: &Value) -> ScreenSnapshot {
-    let lines: Vec<String> = value
+fn screen_lines(value: &Value) -> Vec<String> {
+    value
         .get("lines")
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default();
-    let cols = value.get("cols").and_then(Value::as_u64).unwrap_or(120) as usize;
-    let rows = value.get("rows").and_then(Value::as_u64).unwrap_or(36) as usize;
+}
+
+fn screen_cells(value: &Value) -> Vec<Vec<CellSnapshot>> {
+    value
+        .get("cells")
+        .cloned()
+        .and_then(|cells| serde_json::from_value(cells).ok())
+        .unwrap_or_default()
+}
+
+fn screen_from_json(value: &Value) -> ScreenSnapshot {
+    let lines = screen_lines(value);
+    let cols =
+        usize::try_from(value.get("cols").and_then(Value::as_u64).unwrap_or(120)).unwrap_or(120);
+    let rows =
+        usize::try_from(value.get("rows").and_then(Value::as_u64).unwrap_or(36)).unwrap_or(36);
     let text = value
         .get("text")
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| lines.join("\n"));
+        .map_or_else(|| lines.join("\n"), str::to_owned);
     let cursor = value.get("cursor");
     ScreenSnapshot {
         cols,
@@ -1648,14 +1920,20 @@ fn screen_from_json(value: &Value) -> ScreenSnapshot {
             .unwrap_or("")
             .to_owned(),
         cursor: (
-            cursor
-                .and_then(|c| c.get("row"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u16,
-            cursor
-                .and_then(|c| c.get("col"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u16,
+            u16::try_from(
+                cursor
+                    .and_then(|c| c.get("row"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            )
+            .unwrap_or(u16::MAX),
+            u16::try_from(
+                cursor
+                    .and_then(|c| c.get("col"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            )
+            .unwrap_or(u16::MAX),
         ),
         cursor_hidden: cursor
             .and_then(|c| c.get("hidden"))
@@ -1665,12 +1943,9 @@ fn screen_from_json(value: &Value) -> ScreenSnapshot {
             .get("alternate_screen")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        scrollback: value.get("scrollback").and_then(Value::as_u64).unwrap_or(0) as usize,
-        cells: value
-            .get("cells")
-            .cloned()
-            .and_then(|cells| serde_json::from_value(cells).ok())
-            .unwrap_or_default(),
+        scrollback: usize::try_from(value.get("scrollback").and_then(Value::as_u64).unwrap_or(0))
+            .unwrap_or(usize::MAX),
+        cells: screen_cells(value),
         cursor_style: value
             .get("cursor_style")
             .and_then(Value::as_str)
@@ -1692,14 +1967,13 @@ fn screen_from_json(value: &Value) -> ScreenSnapshot {
         links: value
             .get("links")
             .and_then(Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         modes: value
             .get("modes")
             .cloned()
@@ -1708,8 +1982,10 @@ fn screen_from_json(value: &Value) -> ScreenSnapshot {
         rows_wrapped: value
             .get("rows_wrapped")
             .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_bool).collect())
-            .unwrap_or_else(|| vec![false; rows]),
+            .map_or_else(
+                || vec![false; rows],
+                |items| items.iter().filter_map(Value::as_bool).collect(),
+            ),
         frame_seq: value.get("frame_seq").and_then(Value::as_u64).unwrap_or(0),
         frame_hash: value
             .get("frame_hash")
@@ -1725,15 +2001,6 @@ fn function_key(number: u32, mods: u32) -> Vec<u8> {
     } else {
         format!("\x1b[{number}~").into_bytes()
     }
-}
-
-#[allow(clippy::fn_params_excessive_bools)]
-fn modifier_param(shift: bool, alt: bool, ctrl: bool, super_key: bool, meta: bool) -> u32 {
-    1 + u32::from(shift)
-        + u32::from(alt) * 2
-        + u32::from(ctrl) * 4
-        + u32::from(super_key) * 8
-        + u32::from(meta) * 16
 }
 
 fn encode_key(spec: &str, action: &str, modes: &TerminalModes) -> Result<Option<Vec<u8>>, String> {
@@ -1764,47 +2031,35 @@ fn encode_key(spec: &str, action: &str, modes: &TerminalModes) -> Result<Option<
         trimmed
     };
     let key = key_raw.to_ascii_lowercase();
+    let modifier_bits = || {
+        u32::from(shift)
+            + u32::from(alt) * 2
+            + u32::from(ctrl) * 4
+            + u32::from(super_key) * 8
+            + u32::from(meta) * 16
+    };
     let kitty = modes.kitty_keyboard_flags > 0;
-    let event_type = match action.as_str() {
+    let event_type: u32 = match action.as_str() {
         "repeat" => 2,
         "up" => 3,
         _ => 1,
     };
+    let modifiers = 1 + modifier_bits();
     if kitty {
-        if key.chars().count() == 1 {
-            let mut ch = key_raw.chars().next().unwrap_or(' ');
-            if shift && ch.is_ascii_lowercase() {
-                ch = ch.to_ascii_uppercase();
-            }
-            let cp = ch as u32;
-            let mods = modifier_param(shift, alt, ctrl, super_key, meta);
-            let include_event = modes.kitty_keyboard_flags & 2 != 0 || event_type != 1;
-            let seq = if !include_event && modes.kitty_keyboard_flags & 1 == 0 {
-                if alt {
-                    format!("\x1b{ch}")
-                } else {
-                    ch.to_string()
-                }
-            } else if include_event {
-                format!("\x1b[{cp};{mods}:{event_type}u")
-            } else {
-                format!("\x1b[{cp};{mods}u")
-            };
-            return Ok(Some(seq.into_bytes()));
+        if let Some(bytes) = encode_kitty_single(
+            key_raw,
+            &key,
+            modifiers,
+            event_type,
+            alt,
+            shift,
+            modes.kitty_keyboard_flags,
+        ) {
+            return Ok(Some(bytes));
         }
     } else if action == "up" {
         return Ok(None);
     }
-    let mods = modifier_param(shift, alt, ctrl, super_key, meta);
-    let arrow_suffix = |final_char: &str| -> Vec<u8> {
-        if mods > 1 {
-            format!("\x1b[1;{mods}{final_char}").into_bytes()
-        } else if modes.application_cursor {
-            format!("\x1bO{final_char}").into_bytes()
-        } else {
-            format!("\x1b[{final_char}").into_bytes()
-        }
-    };
     let mut bytes = if ctrl && key == "tab" {
         if shift {
             b"\x1b[9;6u".to_vec()
@@ -1827,93 +2082,14 @@ fn encode_key(spec: &str, action: &str, modes: &TerminalModes) -> Result<Option<
             }
         }
     } else {
-        match key.as_str() {
-            "enter" | "return" => vec![b'\r'],
-            "esc" | "escape" => vec![0x1b],
-            "backspace" | "bs" => vec![0x7f],
-            "tab" => {
-                if shift {
-                    b"\x1b[Z".to_vec()
-                } else {
-                    vec![b'\t']
-                }
-            }
-            "space" => vec![b' '],
-            "delete" | "del" => {
-                if mods > 1 {
-                    format!("\x1b[3;{mods}~").into_bytes()
-                } else {
-                    b"\x1b[3~".to_vec()
-                }
-            }
-            "insert" | "ins" => {
-                if mods > 1 {
-                    format!("\x1b[2;{mods}~").into_bytes()
-                } else {
-                    b"\x1b[2~".to_vec()
-                }
-            }
-            "up" => arrow_suffix("A"),
-            "down" => arrow_suffix("B"),
-            "right" => arrow_suffix("C"),
-            "left" => arrow_suffix("D"),
-            "home" => arrow_suffix("H"),
-            "end" => arrow_suffix("F"),
-            "pageup" | "pgup" | "page-up" => {
-                if mods > 1 {
-                    format!("\x1b[5;{mods}~").into_bytes()
-                } else {
-                    b"\x1b[5~".to_vec()
-                }
-            }
-            "pagedown" | "pgdn" | "page-down" => {
-                if mods > 1 {
-                    format!("\x1b[6;{mods}~").into_bytes()
-                } else {
-                    b"\x1b[6~".to_vec()
-                }
-            }
-            "f1" => if mods > 1 {
-                format!("\x1b[1;{mods}P")
-            } else {
-                String::from("\x1bOP")
-            }
-            .into_bytes(),
-            "f2" => if mods > 1 {
-                format!("\x1b[1;{mods}Q")
-            } else {
-                String::from("\x1bOQ")
-            }
-            .into_bytes(),
-            "f3" => if mods > 1 {
-                format!("\x1b[1;{mods}R")
-            } else {
-                String::from("\x1bOR")
-            }
-            .into_bytes(),
-            "f4" => if mods > 1 {
-                format!("\x1b[1;{mods}S")
-            } else {
-                String::from("\x1bOS")
-            }
-            .into_bytes(),
-            "f5" => function_key(15, mods),
-            "f6" => function_key(17, mods),
-            "f7" => function_key(18, mods),
-            "f8" => function_key(19, mods),
-            "f9" => function_key(20, mods),
-            "f10" => function_key(21, mods),
-            "f11" => function_key(23, mods),
-            "f12" => function_key(24, mods),
-            other if other.chars().count() == 1 => {
-                let mut ch = key_raw.chars().next().unwrap_or(' ');
-                if shift && ch.is_ascii_lowercase() {
-                    ch = ch.to_ascii_uppercase();
-                }
-                ch.to_string().into_bytes()
-            }
-            other => return Err(format!("unknown key `{other}` in `{spec}`")),
-        }
+        encode_named_key(
+            key_raw,
+            &key,
+            modifiers,
+            shift,
+            spec,
+            modes.application_cursor,
+        )?
     };
     if alt && !bytes.starts_with(&[0x1b]) {
         let mut prefixed = vec![0x1b];
@@ -1924,6 +2100,144 @@ fn encode_key(spec: &str, action: &str, modes: &TerminalModes) -> Result<Option<
         return Ok(None);
     }
     Ok(Some(bytes))
+}
+
+fn encode_kitty_single(
+    key_raw: &str,
+    key: &str,
+    modifiers: u32,
+    event_type: u32,
+    alt: bool,
+    shift: bool,
+    flags: u32,
+) -> Option<Vec<u8>> {
+    if key.chars().count() != 1 {
+        return None;
+    }
+    let mut ch = key_raw.chars().next().unwrap_or(' ');
+    if shift && ch.is_ascii_lowercase() {
+        ch = ch.to_ascii_uppercase();
+    }
+    let cp = ch as u32;
+    let include_event = flags & 2 != 0 || event_type != 1;
+    let seq = if !include_event && flags & 1 == 0 {
+        if alt {
+            format!("\x1b{ch}")
+        } else {
+            ch.to_string()
+        }
+    } else if include_event {
+        format!("\x1b[{cp};{modifiers}:{event_type}u")
+    } else {
+        format!("\x1b[{cp};{modifiers}u")
+    };
+    Some(seq.into_bytes())
+}
+
+fn encode_named_key(
+    key_raw: &str,
+    key: &str,
+    modifiers: u32,
+    shift: bool,
+    spec: &str,
+    application_cursor: bool,
+) -> Result<Vec<u8>, String> {
+    let arrow_suffix = |final_char: &str| -> Vec<u8> {
+        if modifiers > 1 {
+            format!("\x1b[1;{modifiers}{final_char}").into_bytes()
+        } else if application_cursor {
+            format!("\x1bO{final_char}").into_bytes()
+        } else {
+            format!("\x1b[{final_char}").into_bytes()
+        }
+    };
+    Ok(match key {
+        "enter" | "return" => vec![b'\r'],
+        "esc" | "escape" => vec![0x1b],
+        "backspace" | "bs" => vec![0x7f],
+        "tab" => {
+            if shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                vec![b'\t']
+            }
+        }
+        "space" => vec![b' '],
+        "delete" | "del" => {
+            if modifiers > 1 {
+                format!("\x1b[3;{modifiers}~").into_bytes()
+            } else {
+                b"\x1b[3~".to_vec()
+            }
+        }
+        "insert" | "ins" => {
+            if modifiers > 1 {
+                format!("\x1b[2;{modifiers}~").into_bytes()
+            } else {
+                b"\x1b[2~".to_vec()
+            }
+        }
+        "up" => arrow_suffix("A"),
+        "down" => arrow_suffix("B"),
+        "right" => arrow_suffix("C"),
+        "left" => arrow_suffix("D"),
+        "home" => arrow_suffix("H"),
+        "end" => arrow_suffix("F"),
+        "pageup" | "pgup" | "page-up" => {
+            if modifiers > 1 {
+                format!("\x1b[5;{modifiers}~").into_bytes()
+            } else {
+                b"\x1b[5~".to_vec()
+            }
+        }
+        "pagedown" | "pgdn" | "page-down" => {
+            if modifiers > 1 {
+                format!("\x1b[6;{modifiers}~").into_bytes()
+            } else {
+                b"\x1b[6~".to_vec()
+            }
+        }
+        "f1" => if modifiers > 1 {
+            format!("\x1b[1;{modifiers}P")
+        } else {
+            String::from("\x1bOP")
+        }
+        .into_bytes(),
+        "f2" => if modifiers > 1 {
+            format!("\x1b[1;{modifiers}Q")
+        } else {
+            String::from("\x1bOQ")
+        }
+        .into_bytes(),
+        "f3" => if modifiers > 1 {
+            format!("\x1b[1;{modifiers}R")
+        } else {
+            String::from("\x1bOR")
+        }
+        .into_bytes(),
+        "f4" => if modifiers > 1 {
+            format!("\x1b[1;{modifiers}S")
+        } else {
+            String::from("\x1bOS")
+        }
+        .into_bytes(),
+        "f5" => function_key(15, modifiers),
+        "f6" => function_key(17, modifiers),
+        "f7" => function_key(18, modifiers),
+        "f8" => function_key(19, modifiers),
+        "f9" => function_key(20, modifiers),
+        "f10" => function_key(21, modifiers),
+        "f11" => function_key(23, modifiers),
+        "f12" => function_key(24, modifiers),
+        other if other.chars().count() == 1 => {
+            let mut ch = key_raw.chars().next().unwrap_or(' ');
+            if shift && ch.is_ascii_lowercase() {
+                ch = ch.to_ascii_uppercase();
+            }
+            ch.to_string().into_bytes()
+        }
+        other => return Err(format!("unknown key `{other}` in `{spec}`")),
+    })
 }
 
 /// Shape check helper for tests.
@@ -1973,30 +2287,30 @@ fn cell_matches(screen: &ScreenSnapshot, spec: &Value) -> bool {
     let Some(cell) = screen.cells.get(row).and_then(|cells| cells.get(col)) else {
         return false;
     };
-    if let Some(ch) = object.get("ch").and_then(Value::as_str) {
-        if cell.ch != ch {
-            return false;
-        }
+    if let Some(ch) = object.get("ch").and_then(Value::as_str)
+        && cell.ch != ch
+    {
+        return false;
     }
-    if let Some(fg) = object.get("fg").and_then(parse_color_value) {
-        if cell.fg != fg {
-            return false;
-        }
+    if let Some(fg) = object.get("fg").and_then(parse_color_value)
+        && cell.fg != fg
+    {
+        return false;
     }
-    if let Some(bg) = object.get("bg").and_then(parse_color_value) {
-        if cell.bg != bg {
-            return false;
-        }
+    if let Some(bg) = object.get("bg").and_then(parse_color_value)
+        && cell.bg != bg
+    {
+        return false;
     }
     for key in ["bold", "dim", "italic", "underline", "inverse", "wide"] {
         if let Some(expected) = object.get(key).and_then(Value::as_bool) {
             let actual = match key {
-                "bold" => cell.bold,
-                "dim" => cell.dim,
-                "italic" => cell.italic,
-                "underline" => cell.underline,
-                "inverse" => cell.inverse,
-                _ => cell.wide,
+                "bold" => cell.emphasis.bold,
+                "dim" => cell.emphasis.dim,
+                "italic" => cell.visual.italic,
+                "underline" => cell.visual.underline,
+                "inverse" => cell.visual.inverse,
+                _ => cell.layout.wide,
             };
             if actual != expected {
                 return false;
