@@ -131,6 +131,8 @@ jobs:
         run: |
           cargo install --locked cargo-machete --version 0.10.1
           cargo install --locked cargo-deny --version 0.22.3
+      - name: Create the shared scratch root
+        run: mkdir -p /tmp/opencode
       - name: Run repository gates (same script as local)
         run: bash scripts/ci/gates.sh
 
