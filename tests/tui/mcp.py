@@ -3095,6 +3095,17 @@ def _():
                     and first_ids[-1] == first_new["session"]["id"],
                     f"first new tab must append right: {first_ids}",
                 )
+                # Wait for the TUI itself to render the new tab before renaming;
+                # polling the daemon directly can race the TUI's own snapshot.
+                screen_deadline = time.time() + 8.0
+                while time.time() < screen_deadline:
+                    if client.screen(sid)["text"].count("New session") >= 2:
+                        break
+                    time.sleep(0.06)
+                else:
+                    raise AssertionError(
+                        f"TUI did not render the new tab: {client.screen(sid)['text'][:400]}"
+                    )
                 assert_clean()
                 rename_active("Alpha")
                 client.wait(sid, text="Alpha")
