@@ -12,3 +12,6 @@ command = "bash scripts/gates/config.sh"
 [[job]]
 name = "gates"
 command = "bash scripts/ci/gates.sh"
+[[job]]
+name = "linear-history"
+command = "python3 scripts/ci/check_linear_history.py"
