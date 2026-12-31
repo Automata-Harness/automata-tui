@@ -1,11 +1,4 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
-  extends: ['config:best-practices', 'group:allNonMajor'],
-  dependencyDashboard: true,
-  lockFileMaintenance: { enabled: true, schedule: ['before 6am on monday'] },
-  packageRules: [
-    { matchUpdateTypes: ['digest', 'pin'], automerge: false },
-    { matchManagers: ['github-actions'], groupName: 'github-actions' },
-    { matchManagers: ['cargo'], groupName: 'cargo' },
-  ],
+  extends: ['local>renovate-preset.json5'],
 }
