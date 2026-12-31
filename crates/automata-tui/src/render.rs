@@ -1042,18 +1042,15 @@ impl ThemeEditorState {
             if parts.next().is_some() {
                 return Err(String::from("expected: #foreground [BIUDR] [#highlight]"));
             }
-            self.theme.syntax_styles.insert(
-                key.to_owned(),
-                automata_ui::SyntaxStyle {
-                    fg: colour.to_owned(),
-                    bg,
-                    bold: flags.contains('B') || flags.contains('b'),
-                    italic: flags.contains('I') || flags.contains('i'),
-                    underline: flags.contains('U') || flags.contains('u'),
-                    dim: flags.contains('D') || flags.contains('d'),
-                    reverse: flags.contains('R') || flags.contains('r'),
-                },
-            );
+            let mut style = self.theme.syntax_style(key);
+            colour.clone_into(&mut style.fg);
+            style.bg = bg;
+            style.bold = flags.contains('B') || flags.contains('b');
+            style.italic = flags.contains('I') || flags.contains('i');
+            style.underline = flags.contains('U') || flags.contains('u');
+            style.dim = flags.contains('D') || flags.contains('d');
+            style.reverse = flags.contains('R') || flags.contains('r');
+            self.theme.syntax_styles.insert(key.to_owned(), style);
         } else {
             automata_ui::colour::rgb_from_hex(trimmed)
                 .map_err(|error| format!("invalid colour: {error}"))?;

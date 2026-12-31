@@ -1545,18 +1545,15 @@ keyword = "#ff00aa"
         theme.name = String::from("my-exact-theme");
         theme.label = String::from("My Exact Theme");
         theme.tokens.bg = String::from("#112233");
-        theme.syntax_styles.insert(
-            String::from("keyword"),
-            automata_ui::SyntaxStyle {
-                fg: String::from("#ff00aa"),
-                bg: Some(String::from("#221133")),
-                bold: true,
-                italic: true,
-                underline: false,
-                dim: false,
-                reverse: false,
-            },
-        );
+        let mut keyword = theme.syntax_style("keyword");
+        keyword.fg = String::from("#ff00aa");
+        keyword.bg = Some(String::from("#221133"));
+        keyword.bold = true;
+        keyword.italic = true;
+        keyword.underline = false;
+        keyword.dim = false;
+        keyword.reverse = false;
+        theme.syntax_styles.insert(String::from("keyword"), keyword);
         let path = catalogs.save_theme(&theme).expect("save theme");
         assert!(path.is_file());
         let names = catalogs.load_skin_file(&path).expect("load saved theme");

@@ -1285,9 +1285,9 @@ mod tests {
         let call = theme.syntax_style("function.call");
         let definition = theme.syntax_style("function.definition");
         assert_ne!(
-            (call.fg, call.bold, call.italic, call.underline),
+            (call.fg.as_str(), call.bold, call.italic, call.underline),
             (
-                definition.fg,
+                definition.fg.as_str(),
                 definition.bold,
                 definition.italic,
                 definition.underline
