@@ -10771,7 +10771,7 @@ fn render_dock_footer(
         let scroll_prefix = if effective_scroll > 0 {
             format!("{queue_prefix}↑{effective_scroll}   ")
         } else {
-            queue_prefix.clone()
+            queue_prefix
         };
         let stream_suffix = if status == "streaming" {
             format!("   streaming {}s", view.stream_elapsed)
@@ -13666,7 +13666,7 @@ mod selection_tests {
         let (second, _) =
             super::render_snapshot_view_frame(&snapshot, 80, 24, "loom", "ayu-slate", &view);
         assert_eq!(first.as_text(), second.as_text());
-        let mut changed = snapshot.clone();
+        let mut changed = snapshot;
         changed["transcript"][0]["text"] = serde_json::json!("hello final text");
         let (third, _) =
             super::render_snapshot_view_frame(&changed, 80, 24, "loom", "ayu-slate", &view);
@@ -13734,7 +13734,7 @@ mod selection_tests {
             },
         };
         assert!(selected_text(&buffer, selection).contains("alpha"));
-        let mut streamed = snapshot.clone();
+        let mut streamed = snapshot;
         streamed["transcript"][0]["text"] =
             serde_json::json!("alpha βeta 東京 🙂 appended streaming text");
         let (streamed_buffer, _) =

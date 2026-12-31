@@ -533,7 +533,7 @@ mod tests {
         assert!(matches!(tabs[1].kind, PluginTabKind::Mcp));
         assert_eq!(tabs[2].label, "Goal");
         assert_eq!(tabs[4].label, "Notes");
-        let mut with_todo = base.clone();
+        let mut with_todo = base;
         with_todo["plugin_control"]["sidebar"][1]["items"] =
             json!([{"id": "t1", "label": "Do it", "state": "active"}]);
         let tabs = plugin_tabs(&with_todo);

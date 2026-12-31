@@ -42,7 +42,6 @@
     clippy::nonminimal_bool,
     clippy::option_if_let_else,
     clippy::or_fun_call,
-    clippy::redundant_clone,
     clippy::semicolon_if_nothing_returned,
     clippy::significant_drop_in_scrutinee,
     clippy::significant_drop_tightening,
@@ -240,7 +239,7 @@ fn main() -> std::process::ExitCode {
     if let Some(root) = workspace_root.as_ref() {
         skin_dirs.push(root.join(".automata").join("skins"));
     }
-    catalogs.set_sources(style_file.clone(), theme_file.clone(), skin_dirs.clone());
+    catalogs.set_sources(style_file, theme_file, skin_dirs.clone());
     let preferences_path = config_root.as_ref().map(|root| path_in_config_root(root));
     let mut preferences = Preferences::default();
     let mut preferences_warning = None;
@@ -320,7 +319,7 @@ fn main() -> std::process::ExitCode {
         .join("daemon.log");
     {
         let supervisor_client = client.clone();
-        let supervisor_options = options.clone();
+        let supervisor_options = options;
         let supervisor_status = Arc::clone(&daemon_status);
         let _ = std::thread::Builder::new()
             .name(String::from("automata-tui-daemon-supervisor"))
@@ -472,7 +471,7 @@ fn main() -> std::process::ExitCode {
         view.region_overlay = catalogs.region_overlay.clone();
         view.transparent_background = preferences.transparent_background;
         view.copy_on_select = preferences.copy_on_select;
-        view.currency = preferences.currency.clone();
+        view.currency = preferences.currency;
         let buffer = render_snapshot_view(&snapshot, width, height, &style, &resolved_theme, &view);
         if profile != automata_ui::ColourProfile::Mono {
             let base_bg = if view.transparent_background {
@@ -550,7 +549,7 @@ fn main() -> std::process::ExitCode {
         apply_default_theme,
         preferences.transparent_background,
         preferences.copy_on_select,
-        preferences.currency.clone(),
+        preferences.currency,
         preferences_warning,
         repl_style,
         &instance,

@@ -5128,7 +5128,7 @@ fn handle_slash_key(
                 view.slash_dismissed = true;
                 return true;
             }
-            let trimmed = entry.name.clone();
+            let trimmed = entry.name;
             if run_slash_command(client, snapshot, style, theme, view, catalogs, &trimmed, "") {
                 accept_slash_submission(view, history, history_index, trimmed);
             }
@@ -5477,7 +5477,7 @@ fn match_plugin_key(
         for spec in keys {
             let binding = crate::keymap::KeyBinding::from(spec);
             if binding.matches(key.code, key.modifiers) {
-                return Some(PluginKeyTarget::Action(id.clone()));
+                return Some(PluginKeyTarget::Action(id));
             }
         }
     }
@@ -5491,7 +5491,7 @@ fn match_plugin_key(
         for spec in keys {
             let binding = crate::keymap::KeyBinding::from(spec);
             if binding.matches(key.code, key.modifiers) {
-                return Some(PluginKeyTarget::Command(id.clone()));
+                return Some(PluginKeyTarget::Command(id));
             }
         }
     }
@@ -6719,13 +6719,13 @@ fn open_theme_editor(source: &str, theme: &str, view: &mut ViewState, catalogs: 
     } else {
         format!("{source}-custom")
     };
-    draft.name = name.clone();
+    draft.name = name;
     draft.label = format!("{} Custom", draft.label);
     let original = theme.to_owned();
     view.theme_before_picker = Some(theme.to_owned());
     view.theme_editor = Some(crate::ThemeEditorState {
         theme: draft.clone(),
-        original: original.clone(),
+        original,
         role_index: 0,
         editing: false,
         input: String::new(),
@@ -8502,7 +8502,7 @@ mod tests {
             },
         );
         assert!((0..buffer.height()).any(|y| buffer.row_text(y).contains("Draft attachments")));
-        let digest = first.clone();
+        let digest = first;
         let mut metadata = std::collections::BTreeMap::new();
         metadata.insert(
             digest.clone(),
