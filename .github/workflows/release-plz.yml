@@ -1,0 +1,35 @@
+name: Release-plz
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-plz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        id: app
+        with:
+          app-id: ${{ secrets.AUTOMATA_APP_ID }}
+          private-key: ${{ secrets.AUTOMATA_APP_PRIVATE_KEY }}
+          owner: Automata-Harness
+      - name: Run release-plz release-pr
+        uses: release-plz/action@657f8e1af14ddd2a742c9aa156dcf4074329f273 # v0.5.150
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}

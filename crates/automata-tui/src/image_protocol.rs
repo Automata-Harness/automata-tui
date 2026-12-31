@@ -1,15 +1,18 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Terminal graphics protocol detection and encoders for inline images.
 //!
 //! The TUI cell grid stays the primary surface. When the terminal supports a
 //! pixel protocol, an image preview is emitted after the cell diff as a
 //! protocol overlay; unsupported terminals keep the bounded block preview.
 
+use std::fmt::Write as _;
+
 /// One supported inline image protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphicsProtocol {
     /// No graphics output; the cell preview is the only rendering.
     None,
-    /// Kitty graphics protocol (also Ghostty, WezTerm, Rio).
+    /// Kitty graphics protocol (also Ghostty, `WezTerm`, Rio).
     Kitty,
     /// iTerm2 inline images (OSC 1337 File).
     Iterm2,
@@ -81,7 +84,6 @@ impl GraphicsProtocol {
 
     fn parse_env(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "auto" => None,
             "none" | "off" => Some(Self::None),
             "kitty" => Some(Self::Kitty),
             "iterm2" | "iterm" => Some(Self::Iterm2),
@@ -94,7 +96,7 @@ impl GraphicsProtocol {
 
 /// Whether the protocol draws pixels itself.
 #[must_use]
-pub fn is_pixel(protocol: GraphicsProtocol) -> bool {
+pub const fn is_pixel(protocol: GraphicsProtocol) -> bool {
     matches!(
         protocol,
         GraphicsProtocol::Kitty | GraphicsProtocol::Iterm2 | GraphicsProtocol::Sixel
@@ -152,9 +154,9 @@ pub fn kitty_png(image_id: u32, cols: u32, rows: u32, png: &[u8]) -> String {
         let last = index + 1 == chunks.len();
         out.push_str("\x1b_G");
         if index == 0 {
-            out.push_str(&format!("a=T,f=100,i={image_id},c={cols},r={rows},q=2,"));
+            let _ = write!(out, "a=T,f=100,i={image_id},c={cols},r={rows},q=2,");
         }
-        out.push_str(&format!("m={};", if last { 0 } else { 1 }));
+        let _ = write!(out, "m={};", i32::from(!last));
         out.push_str(chunk);
         out.push_str("\x1b\\");
     }
@@ -188,7 +190,7 @@ pub fn sixel_rgba(width: u32, height: u32, rgba: &[u8]) -> String {
     // 16 gray levels from black to white.
     for level in 0..16u32 {
         let value = level * 17;
-        out.push_str(&format!("#{level};2;{value};{value};{value}"));
+        let _ = write!(out, "#{level};2;{value};{value};{value}");
     }
     let pixels = |x: u32, y: u32| -> u32 {
         let offset = ((y * width + x) * 4) as usize;
@@ -203,7 +205,7 @@ pub fn sixel_rgba(width: u32, height: u32, rgba: &[u8]) -> String {
     let mut y = 0u32;
     while y < height {
         for level in 0..16u32 {
-            out.push_str(&format!("#{level}"));
+            let _ = write!(out, "#{level}");
             let mut any = false;
             let mut x = 0u32;
             while x < width {
@@ -273,7 +275,7 @@ mod tests {
         bytes[12..16].copy_from_slice(b"IHDR");
         bytes[16..20].copy_from_slice(&800u32.to_be_bytes());
         bytes[20..24].copy_from_slice(&600u32.to_be_bytes());
-        let (width, height, png) = to_png(&bytes).expect("readable PNG header");
+        let (width, height, png) = to_png(&bytes).unwrap_or_else(|| panic!("readable PNG header"));
         assert_eq!((width, height), (800, 600));
         assert_eq!(png, bytes);
         assert!(to_png(b"not a png").is_none());

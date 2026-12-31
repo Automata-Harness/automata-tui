@@ -1,5 +1,7 @@
 //! Renderers for the non-conversation TUI views.
 
+use std::fmt::Write as _;
+
 use automata_ui::Theme;
 use serde_json::Value;
 
@@ -113,8 +115,8 @@ pub(crate) fn fence_aware_lines(source: &str, theme: &Theme, width: usize) -> Ve
     };
     for line in source.lines() {
         if let Some(rest) = line.trim_start().strip_prefix("```") {
+            flush_prose(&mut out, &mut prose);
             if let Some((lang, code)) = fence.take() {
-                flush_prose(&mut out, &mut prose);
                 let code = code.trim_end_matches('\n');
                 for spans in highlighted_fence_lines(code, &lang, theme, width) {
                     let text = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
@@ -124,7 +126,6 @@ pub(crate) fn fence_aware_lines(source: &str, theme: &Theme, width: usize) -> Ve
                     });
                 }
             } else {
-                flush_prose(&mut out, &mut prose);
                 fence = Some((rest.trim().to_owned(), String::new()));
             }
         } else if let Some((_, code)) = fence.as_mut() {
@@ -147,83 +148,6 @@ pub(crate) fn fence_aware_lines(source: &str, theme: &Theme, width: usize) -> Ve
         }
     }
     flush_prose(&mut out, &mut prose);
-    out
-}
-
-/// Like [`fence_aware_lines`] but stops producing output after `limit` lines,
-/// so a short preview does not highlight the whole prompt fragment.
-pub(crate) fn fence_aware_lines_limited(
-    source: &str,
-    theme: &Theme,
-    width: usize,
-    limit: usize,
-) -> Vec<FenceAwareLine> {
-    let mut out = Vec::new();
-    let mut prose = String::new();
-    let mut fence: Option<(String, String)> = None;
-    let flush_prose = |out: &mut Vec<FenceAwareLine>, prose: &mut String, limit: usize| {
-        let body = prose.trim_end_matches('\n');
-        if !body.is_empty() {
-            for line in wrap(body, width) {
-                if out.len() >= limit {
-                    break;
-                }
-                out.push(FenceAwareLine {
-                    text: line,
-                    spans: None,
-                });
-            }
-        }
-        prose.clear();
-    };
-    let flush_fence = |out: &mut Vec<FenceAwareLine>, lang: &str, code: &str, limit: usize| {
-        if out.len() >= limit {
-            return;
-        }
-        let code = code.trim_end_matches('\n');
-        for spans in highlighted_fence_lines(code, lang, theme, width) {
-            if out.len() >= limit {
-                break;
-            }
-            let text = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
-            out.push(FenceAwareLine {
-                text,
-                spans: Some(spans),
-            });
-        }
-    };
-    for line in source.lines() {
-        if out.len() >= limit {
-            break;
-        }
-        if let Some(rest) = line.trim_start().strip_prefix("```") {
-            if let Some((lang, code)) = fence.take() {
-                flush_prose(&mut out, &mut prose, limit);
-                flush_fence(&mut out, &lang, &code, limit);
-            } else {
-                flush_prose(&mut out, &mut prose, limit);
-                fence = Some((rest.trim().to_owned(), String::new()));
-            }
-        } else if let Some((_, code)) = fence.as_mut() {
-            if out.len() >= limit {
-                break;
-            }
-            code.push_str(line);
-            code.push('\n');
-        } else {
-            prose.push_str(line);
-            prose.push('\n');
-        }
-    }
-    if out.len() < limit
-        && let Some((lang, code)) = fence
-    {
-        flush_prose(&mut out, &mut prose, limit);
-        flush_fence(&mut out, &lang, &code, limit);
-    }
-    if out.len() < limit {
-        flush_prose(&mut out, &mut prose, limit);
-    }
     out
 }
 
@@ -324,7 +248,7 @@ pub fn render_tab_view(
         Tab::Conversation => {}
         Tab::Repl => render_repl(buffer, snapshot, theme, view, area, regions),
         Tab::System => {
-            crate::view_blocks::render_context(buffer, snapshot, theme, view, area, regions)
+            crate::view_blocks::render_context(buffer, snapshot, theme, view, area, regions);
         }
         Tab::Symbols => render_symbols(buffer, snapshot, theme, view, area, regions),
         Tab::Subagents => render_subagents(buffer, snapshot, theme, view, area),
@@ -357,7 +281,7 @@ pub(crate) fn repl_cells_len(snapshot: &Value) -> usize {
         .get("repl")
         .and_then(|repl| repl.get("count"))
         .and_then(Value::as_u64)
-        .map_or(0, |value| value as usize)
+        .map_or(0, |value| usize::try_from(value).unwrap_or(usize::MAX))
 }
 
 pub(crate) fn repl_cells(snapshot: &Value) -> Vec<&Value> {
@@ -371,13 +295,12 @@ pub(crate) fn repl_cells(snapshot: &Value) -> Vec<&Value> {
     snapshot
         .get("transcript")
         .and_then(Value::as_array)
-        .map(|blocks| {
+        .map_or_default(|blocks| {
             blocks
                 .iter()
                 .filter(|block| text(block, "type") == "cell")
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn render_repl(
@@ -434,7 +357,7 @@ pub(crate) fn symbols_for_terminal<'a>(snapshot: &'a Value, terminal: &str) -> V
     let mut rows: Vec<&Value> = snapshot
         .get("symbols")
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter(|item| {
@@ -444,8 +367,7 @@ pub(crate) fn symbols_for_terminal<'a>(snapshot: &'a Value, terminal: &str) -> V
                         == terminal
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     rows.sort_by(|left, right| text(left, "name").cmp(text(right, "name")));
     rows
 }
@@ -486,17 +408,17 @@ fn format_symbol_date(ms: u64) -> String {
         return String::from("-");
     }
     let secs = ms / 1000;
-    let days = (secs / 86_400) as i64;
+    let days = (secs / 86_400).cast_signed();
     let rem = secs % 86_400;
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
+    let doe = (z - era * 146_097).cast_unsigned();
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe as i64 + era * 400 + i64::from(month <= 2);
+    let year = yoe.cast_signed() + era * 400 + i64::from(month <= 2);
     let hour = rem / 3600;
     let minute = (rem % 3600) / 60;
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
@@ -574,38 +496,26 @@ fn symbol_detail_lines(
     lines
 }
 
-fn render_symbols(
+struct SymbolChipArgs<'a> {
+    terminals: &'a [String],
+    all_symbols: &'a [Value],
+    selected: usize,
+}
+
+fn render_symbol_chips(
     buffer: &mut CellBuffer,
-    snapshot: &Value,
     theme: &Theme,
-    view: &ViewState,
     area: Rect,
+    chip_y: usize,
+    args: &SymbolChipArgs<'_>,
     regions: &mut crate::render::HitMap,
-) {
-    let body_y = heading(
-        buffer,
-        theme,
-        area,
-        "Symbols",
-        "Symbols from REPL cells. Enter or v inspects the held value; ^ collapses it.",
-        None,
-    );
-    let status_y = area.bottom().saturating_sub(1);
-    let terminals = symbol_terminals(snapshot);
-    let terminal_idx = view
-        .symbols_terminal_selected
-        .min(terminals.len().saturating_sub(1));
-    let terminal = &terminals[terminal_idx];
-    let all_symbols = snapshot
-        .get("symbols")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
+) -> usize {
     let mut x = 0usize;
     let mut row = 0usize;
     let max_w = area.w.saturating_sub(2).max(12);
-    let chip_y = body_y;
-    for (index, id) in terminals.iter().enumerate() {
-        let count = all_symbols
+    for (index, id) in args.terminals.iter().enumerate() {
+        let count = args
+            .all_symbols
             .iter()
             .filter(|item| {
                 item.get("terminal_id")
@@ -621,7 +531,7 @@ fn render_symbols(
             row += 1;
             x = 0;
         }
-        let active = index == terminal_idx;
+        let active = index == args.selected;
         let bg = if active {
             solid(theme, "selection", "text")
         } else {
@@ -650,31 +560,29 @@ fn render_symbols(
         );
         x += chip_w + 1;
     }
-    let outline_h = row + 1;
-    let mut y = chip_y + outline_h + 1;
-    if y < status_y {
-        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
-        y += 1;
-    }
-    let symbols = symbols_for_terminal(snapshot, terminal);
-    if symbols.is_empty() {
-        empty_state(
-            buffer,
-            theme,
-            Rect::new(area.x, y, area.w, status_y.saturating_sub(y)),
-            &format!("No symbols in terminal {terminal} yet"),
-            "Names, functions and classes appear automatically after a REPL cell binds them.",
-        );
-        return;
-    }
-    let selected = selected_index(view.symbols_selected, symbols.len());
-    let inner_w = area.w.saturating_sub(2).max(24);
+    row + 1
+}
+
+fn symbol_shown_name(inner_w: usize) -> usize {
     let name_w = (inner_w * 32 / 100).clamp(12, 34);
     let kind_w = 10usize;
     let size_w = 10usize;
     let date_w = 16usize;
     let fixed = 2 + kind_w + size_w + date_w + 3;
-    let shown_name = name_w.min(inner_w.saturating_sub(fixed).max(8));
+    name_w.min(inner_w.saturating_sub(fixed).max(8))
+}
+
+fn render_symbol_table_head(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    area: Rect,
+    mut y: usize,
+    status_y: usize,
+    shown_name: usize,
+) -> usize {
+    let kind_w = 10usize;
+    let size_w = 10usize;
+    let date_w = 16usize;
     let head = format!(
         "  {:<shown_name$}  {:<kind_w$}  {:>size_w$}  {:<date_w$}  {}",
         "NAME",
@@ -700,35 +608,46 @@ fn render_symbols(
         rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
         y += 1;
     }
-    let selected_symbol = symbols[selected];
-    let selected_key = symbol_inspect_key(terminal, selected_symbol);
-    let selected_expanded = view.expanded_symbols.contains(&selected_key);
-    let detail_lines = if selected_expanded {
-        symbol_detail_lines(snapshot, selected_symbol, theme, area.w)
-    } else {
-        Vec::new()
-    };
-    let detail_h = if detail_lines.is_empty() {
-        0
-    } else {
-        (detail_lines.len() + 2).min(area.h / 2)
-    };
-    let list_h = status_y.saturating_sub(y).saturating_sub(detail_h).max(1);
-    let offset = selected
-        .saturating_sub(list_h.saturating_sub(1))
-        .min(symbols.len().saturating_sub(list_h));
-    for (index, symbol) in symbols
+    y
+}
+
+struct SymbolListArgs<'a> {
+    symbols: &'a [&'a Value],
+    selected: usize,
+    offset: usize,
+    list_h: usize,
+    y: usize,
+    status_y: usize,
+    terminal: &'a str,
+    shown_name: usize,
+}
+
+fn render_symbol_list_rows(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    view: &ViewState,
+    area: Rect,
+    args: &SymbolListArgs<'_>,
+    regions: &mut crate::render::HitMap,
+) -> usize {
+    let kind_w = 10usize;
+    let size_w = 10usize;
+    let date_w = 16usize;
+    let shown_name = args.shown_name;
+    let mut y = args.y;
+    for (index, symbol) in args
+        .symbols
         .iter()
         .copied()
         .enumerate()
-        .skip(offset)
-        .take(list_h)
+        .skip(args.offset)
+        .take(args.list_h)
     {
-        if y >= status_y {
+        if y >= args.status_y {
             break;
         }
-        let is_selected = index == selected;
-        let key = symbol_inspect_key(terminal, symbol);
+        let is_selected = index == args.selected;
+        let key = symbol_inspect_key(args.terminal, symbol);
         let expanded = view.expanded_symbols.contains(&key);
         let row_bg = if is_selected {
             solid(theme, "selection", "text")
@@ -737,11 +656,7 @@ fn render_symbols(
         };
         fill(buffer, Rect::new(area.x, y, area.w, 1), row_bg);
         let marker = if expanded {
-            if is_selected {
-                "\u{25be} "
-            } else {
-                "\u{25be} "
-            }
+            "\u{25be} "
         } else if is_selected {
             "\u{25b8} "
         } else {
@@ -793,34 +708,38 @@ fn render_symbols(
         );
         y += 1;
     }
-    if detail_h > 0 && y < status_y {
-        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
-        y += 1;
-        let max_lines = status_y.saturating_sub(y);
-        let signature = text(selected_symbol, "signature");
-        for (line_index, (line, style)) in detail_lines.into_iter().take(max_lines).enumerate() {
-            if y >= status_y {
-                break;
-            }
-            if line_index == 0 && !signature.is_empty() && line == signature {
-                let spans = highlighted_code_lines_for(
-                    signature,
-                    Language::Python,
-                    theme,
-                    area.w.saturating_sub(4),
-                );
-                if let Some(spans) = spans.first() {
-                    write_spans(buffer, area.x + 2, y, spans, area.w.saturating_sub(4));
-                } else {
-                    write(
-                        buffer,
-                        area.x + 2,
-                        y,
-                        &line,
-                        area.w.saturating_sub(4),
-                        style,
-                    );
-                }
+    y
+}
+
+fn render_symbol_detail(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    area: Rect,
+    selected_symbol: &Value,
+    detail_lines: Vec<(String, Style)>,
+    mut y: usize,
+    status_y: usize,
+) -> usize {
+    if detail_lines.is_empty() || y >= status_y {
+        return y;
+    }
+    rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+    y += 1;
+    let max_lines = status_y.saturating_sub(y);
+    let signature = text(selected_symbol, "signature");
+    for (line_index, (line, style)) in detail_lines.into_iter().take(max_lines).enumerate() {
+        if y >= status_y {
+            break;
+        }
+        if line_index == 0 && !signature.is_empty() && line == signature {
+            let spans = highlighted_code_lines_for(
+                signature,
+                Language::Python,
+                theme,
+                area.w.saturating_sub(4),
+            );
+            if let Some(spans) = spans.first() {
+                write_spans(buffer, area.x + 2, y, spans, area.w.saturating_sub(4));
             } else {
                 write(
                     buffer,
@@ -831,13 +750,31 @@ fn render_symbols(
                     style,
                 );
             }
-            y += 1;
+        } else {
+            write(
+                buffer,
+                area.x + 2,
+                y,
+                &line,
+                area.w.saturating_sub(4),
+                style,
+            );
         }
+        y += 1;
     }
-    let indicator = format!(
+    y
+}
+
+fn symbol_status_indicator(
+    terminal_idx: usize,
+    terminals_len: usize,
+    selected: usize,
+    symbols: &[&Value],
+) -> String {
+    format!(
         "terminal {}/{} \u{00b7} {}/{} symbols \u{00b7} {} total ",
         terminal_idx + 1,
-        terminals.len(),
+        terminals_len,
         selected + 1,
         symbols.len(),
         format_symbol_size(
@@ -846,6 +783,48 @@ fn render_symbols(
                 .filter_map(|symbol| symbol.get("size").and_then(Value::as_u64))
                 .sum()
         )
+    )
+}
+
+fn symbol_list_layout(
+    detail_lines: &[(String, Style)],
+    area_h: usize,
+    y: usize,
+    status_y: usize,
+    selected: usize,
+    symbols_len: usize,
+) -> (usize, usize) {
+    let detail_h = if detail_lines.is_empty() {
+        0
+    } else {
+        (detail_lines.len() + 2).min(area_h / 2)
+    };
+    let list_h = status_y.saturating_sub(y).saturating_sub(detail_h).max(1);
+    let offset = selected
+        .saturating_sub(list_h.saturating_sub(1))
+        .min(symbols_len.saturating_sub(list_h));
+    (list_h, offset)
+}
+
+struct SymbolIndicatorArgs<'a> {
+    terminal_idx: usize,
+    terminals_len: usize,
+    selected: usize,
+    symbols: &'a [&'a Value],
+}
+
+fn render_symbol_indicator(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    area: Rect,
+    status_y: usize,
+    args: &SymbolIndicatorArgs<'_>,
+) {
+    let indicator = symbol_status_indicator(
+        args.terminal_idx,
+        args.terminals_len,
+        args.selected,
+        args.symbols,
     );
     if status_y < area.bottom() {
         write_right(
@@ -859,11 +838,427 @@ fn render_symbols(
     }
 }
 
+fn render_symbols(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    area: Rect,
+    regions: &mut crate::render::HitMap,
+) {
+    let body_y = heading(
+        buffer,
+        theme,
+        area,
+        "Symbols",
+        "Symbols from REPL cells. Enter or v inspects the held value; ^ collapses it.",
+        None,
+    );
+    let status_y = area.bottom().saturating_sub(1);
+    let terminals = symbol_terminals(snapshot);
+    let terminal_idx = view
+        .symbols_terminal_selected
+        .min(terminals.len().saturating_sub(1));
+    let terminal = &terminals[terminal_idx];
+    let all_symbols = snapshot
+        .get("symbols")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let outline_h = render_symbol_chips(
+        buffer,
+        theme,
+        area,
+        body_y,
+        &SymbolChipArgs {
+            terminals: &terminals,
+            all_symbols,
+            selected: terminal_idx,
+        },
+        regions,
+    );
+    let mut y = body_y + outline_h + 1;
+    if y < status_y {
+        rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
+        y += 1;
+    }
+    let symbols = symbols_for_terminal(snapshot, terminal);
+    if symbols.is_empty() {
+        empty_state(
+            buffer,
+            theme,
+            Rect::new(area.x, y, area.w, status_y.saturating_sub(y)),
+            &format!("No symbols in terminal {terminal} yet"),
+            "Names, functions and classes appear automatically after a REPL cell binds them.",
+        );
+        return;
+    }
+    let selected = selected_index(view.symbols_selected, symbols.len());
+    let inner_w = area.w.saturating_sub(2).max(24);
+    let shown_name = symbol_shown_name(inner_w);
+    y = render_symbol_table_head(buffer, theme, area, y, status_y, shown_name);
+    let selected_symbol = symbols[selected];
+    let selected_key = symbol_inspect_key(terminal, selected_symbol);
+    let selected_expanded = view.expanded_symbols.contains(&selected_key);
+    let detail_lines = if selected_expanded {
+        symbol_detail_lines(snapshot, selected_symbol, theme, area.w)
+    } else {
+        Vec::new()
+    };
+    let (list_h, offset) =
+        symbol_list_layout(&detail_lines, area.h, y, status_y, selected, symbols.len());
+    y = render_symbol_list_rows(
+        buffer,
+        theme,
+        view,
+        area,
+        &SymbolListArgs {
+            symbols: &symbols,
+            selected,
+            offset,
+            list_h,
+            y,
+            status_y,
+            terminal,
+            shown_name,
+        },
+        regions,
+    );
+    let _ = render_symbol_detail(
+        buffer,
+        theme,
+        area,
+        selected_symbol,
+        detail_lines,
+        y,
+        status_y,
+    );
+    render_symbol_indicator(
+        buffer,
+        theme,
+        area,
+        status_y,
+        &SymbolIndicatorArgs {
+            terminal_idx,
+            terminals_len: terminals.len(),
+            selected,
+            symbols: &symbols,
+        },
+    );
+}
 fn subagent_tokens(agent: &Value) -> String {
     match agent.get("tokens") {
         Some(Value::Number(value)) => thousands(value.as_u64().unwrap_or(0)),
         Some(Value::String(text)) if !text.is_empty() => text.clone(),
         _ => String::from("0"),
+    }
+}
+
+struct SubagentCard<'a> {
+    snapshot: &'a Value,
+    agent: &'a Value,
+    theme: &'a Theme,
+    view: &'a ViewState,
+    body: Rect,
+    is_selected: bool,
+    y: usize,
+    card_h: usize,
+}
+
+fn render_subagent_card_header(buffer: &mut CellBuffer, card: &SubagentCard<'_>, status: &str) {
+    let body = card.body;
+    let y = card.y;
+    let theme = card.theme;
+    let border = if card.is_selected {
+        fg(theme, "accent")
+    } else {
+        fg(theme, "border")
+    };
+    let marker = if card.is_selected { "\u{25b8}" } else { " " };
+    let role = if text(card.agent, "role").is_empty() {
+        "implementer"
+    } else {
+        text(card.agent, "role")
+    };
+    let name = if !text(card.agent, "name").is_empty() {
+        text(card.agent, "name")
+    } else if !text(card.agent, "id").is_empty() {
+        text(card.agent, "id")
+    } else {
+        "child"
+    };
+    let head = format!("{marker} {role} \u{00b7} {}", clip(name, 28));
+    write(
+        buffer,
+        body.x + 1,
+        y,
+        &head,
+        body.w.saturating_sub(28),
+        fg(theme, "text").bold(),
+    );
+    let elapsed = text(card.agent, "elapsed");
+    let status_label = if elapsed.is_empty() {
+        format!("[ \u{25cf} {status} ]")
+    } else {
+        format!("[ \u{25cf} {status} \u{00b7} {elapsed} ]")
+    };
+    write_right(
+        buffer,
+        body.x + 2,
+        y,
+        body.w.saturating_sub(4),
+        &status_label,
+        state_style(theme, status),
+    );
+    rule(buffer, body.x, y + 1, body.w, '\u{2500}', border);
+}
+
+fn subagent_meta_line(snapshot: &Value, agent: &Value, view: &ViewState) -> String {
+    let model = if text(agent, "model").is_empty() {
+        "-"
+    } else {
+        text(agent, "model")
+    };
+    let effort = text(agent, "effort");
+    let cost_label = crate::render::subagent_cost_label(agent, view.currency.as_deref());
+    let model_hint = (model != "-").then_some(model);
+    let context = agent.get("context").or_else(|| {
+        (agent.get("used").is_some() || agent.get("context_window").is_some()).then_some(agent)
+    });
+    let context_summary = context
+        .and_then(|context| crate::render::context_usage_summary(snapshot, context, model_hint));
+    let mut meta = format!("model  {model} \u{00b7} tokens {}", subagent_tokens(agent));
+    if let Some(summary) = context_summary {
+        let _ = write!(meta, " \u{00b7} ctx {summary}");
+    }
+    let _ = write!(meta, " \u{00b7} cost {cost_label}");
+    if !effort.is_empty() {
+        let _ = write!(meta, " \u{00b7} effort {effort}");
+    }
+    if let Some(tools) = agent.get("tools").and_then(Value::as_array)
+        && !tools.is_empty()
+    {
+        let names = tools
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(meta, " \u{00b7} tools {names}");
+    }
+    meta
+}
+
+fn render_subagent_task(
+    buffer: &mut CellBuffer,
+    card: &SubagentCard<'_>,
+    row: &mut usize,
+    inner_w: usize,
+) {
+    let task = if text(card.agent, "task").is_empty() {
+        "(no task recorded)"
+    } else {
+        text(card.agent, "task")
+    };
+    for line in wrap(task, inner_w) {
+        if *row >= card.y + card.card_h {
+            break;
+        }
+        write(
+            buffer,
+            card.body.x + 2,
+            *row,
+            &format!("task   {line}"),
+            inner_w,
+            fg(card.theme, "text"),
+        );
+        *row += 1;
+    }
+}
+
+fn render_subagent_meta(
+    buffer: &mut CellBuffer,
+    card: &SubagentCard<'_>,
+    row: &mut usize,
+    inner_w: usize,
+) {
+    if *row >= card.y + card.card_h {
+        return;
+    }
+    let meta = subagent_meta_line(card.snapshot, card.agent, card.view);
+    write(
+        buffer,
+        card.body.x + 2,
+        *row,
+        &clip(&meta, inner_w),
+        inner_w,
+        fg(card.theme, "muted"),
+    );
+    *row += 1;
+}
+
+fn render_subagent_trace(
+    buffer: &mut CellBuffer,
+    card: &SubagentCard<'_>,
+    row: &mut usize,
+    inner_w: usize,
+) {
+    let body = card.body;
+    let theme = card.theme;
+    let agent = card.agent;
+    if *row < card.y + card.card_h {
+        write(
+            buffer,
+            body.x + 2,
+            *row,
+            "trace:",
+            inner_w,
+            fg(theme, "accent").bold(),
+        );
+        *row += 1;
+    }
+    let trace = agent.get("trace").and_then(Value::as_array);
+    if let Some(trace) = trace {
+        for entry in trace {
+            if *row + 1 >= card.y + card.card_h {
+                break;
+            }
+            let text_line = format!("  \u{00b7} {entry}");
+            write(
+                buffer,
+                body.x + 2,
+                *row,
+                &clip(&text_line, inner_w),
+                inner_w,
+                fg(theme, "text"),
+            );
+            *row += 1;
+        }
+    } else {
+        let fallback = format!("  \u{00b7} {}", text(agent, "last_event"));
+        write(
+            buffer,
+            body.x + 2,
+            *row,
+            &clip(&fallback, inner_w),
+            inner_w,
+            fg(theme, "muted"),
+        );
+        *row += 1;
+    }
+    let summary = text(agent, "result");
+    if !summary.is_empty() && *row < card.y + card.card_h {
+        for line in wrap(summary, inner_w) {
+            if *row >= card.y + card.card_h {
+                break;
+            }
+            write(
+                buffer,
+                body.x + 2,
+                *row,
+                &format!("  {line}"),
+                inner_w,
+                fg(theme, "success"),
+            );
+            *row += 1;
+        }
+    }
+}
+
+fn render_subagent_folded(
+    buffer: &mut CellBuffer,
+    card: &SubagentCard<'_>,
+    status: &str,
+    row: &mut usize,
+    inner_w: usize,
+) {
+    let body = card.body;
+    let theme = card.theme;
+    let agent = card.agent;
+    if let Some(progress) = agent.get("progress") {
+        let done = number(progress, "done");
+        let total = number(progress, "total");
+        let pct = (done * 100).checked_div(total).unwrap_or(0);
+        let filled = usize::try_from(pct)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(24)
+            / 100;
+        let filled = filled.min(24);
+        let bar = format!(
+            "  {}{}  {done} of {total} probes",
+            "\u{2588}".repeat(filled),
+            "\u{2591}".repeat(24 - filled)
+        );
+        if *row < card.y + card.card_h {
+            write(buffer, body.x + 2, *row, &bar, inner_w, fg(theme, "accent"));
+            *row += 1;
+        }
+    }
+    let finding = text(agent, "finding");
+    if !finding.is_empty() && *row < card.y + card.card_h {
+        write(
+            buffer,
+            body.x + 2,
+            *row,
+            &format!("finding {}", clip(finding, inner_w.saturating_sub(8))),
+            inner_w,
+            fg(theme, "warning"),
+        );
+        *row += 1;
+    }
+    let result = if text(agent, "result").is_empty() {
+        text(agent, "last_event")
+    } else {
+        text(agent, "result")
+    };
+    if !result.is_empty() && *row < card.y + card.card_h {
+        for line in wrap(&format!("result  {result}"), inner_w) {
+            if *row >= card.y + card.card_h {
+                break;
+            }
+            let style_color = if status == "failed" || status == "error" {
+                fg(theme, "danger")
+            } else {
+                fg(theme, "success")
+            };
+            write(buffer, body.x + 2, *row, &line, inner_w, style_color);
+            *row += 1;
+        }
+    }
+    if card.is_selected && *row < card.y + card.card_h {
+        write_right(
+            buffer,
+            body.x + 2,
+            *row,
+            body.w.saturating_sub(4),
+            "[ Open trace ]  [ Stop ]",
+            fg(theme, "accent").bold(),
+        );
+    }
+}
+
+fn render_subagent_card(buffer: &mut CellBuffer, card: &SubagentCard<'_>) {
+    let body = card.body;
+    let y = card.y;
+    let status = if text(card.agent, "status").is_empty() {
+        text(card.agent, "state")
+    } else {
+        text(card.agent, "status")
+    };
+    let status = if status.is_empty() { "unknown" } else { status };
+    fill(
+        buffer,
+        Rect::new(body.x, y, body.w, card.card_h),
+        solid(card.theme, "surface", "text"),
+    );
+    render_subagent_card_header(buffer, card, status);
+    let mut row = y + 2;
+    let inner_w = body.w.saturating_sub(4);
+    render_subagent_task(buffer, card, &mut row, inner_w);
+    render_subagent_meta(buffer, card, &mut row, inner_w);
+    let trace_open = card.is_selected && card.view.detail.subagent_trace;
+    if trace_open {
+        render_subagent_trace(buffer, card, &mut row, inner_w);
+    } else {
+        render_subagent_folded(buffer, card, status, &mut row, inner_w);
     }
 }
 
@@ -907,253 +1302,31 @@ fn render_subagents(
             break;
         }
         let is_selected = index == selected;
-        let status = if !text(agent, "status").is_empty() {
-            text(agent, "status")
-        } else {
-            text(agent, "state")
-        };
-        let status = if status.is_empty() { "unknown" } else { status };
-        let trace_open = is_selected && view.subagent_trace;
+        let trace_open = is_selected && view.detail.subagent_trace;
         let card_h = if trace_open {
             (bottom - y).min(16)
         } else {
             (bottom - y).min(8)
         };
-        fill(
+        render_subagent_card(
             buffer,
-            Rect::new(body.x, y, body.w, card_h),
-            solid(theme, "surface", "text"),
+            &SubagentCard {
+                snapshot,
+                agent,
+                theme,
+                view,
+                body,
+                is_selected,
+                y,
+                card_h,
+            },
         );
-        let border = if is_selected {
-            fg(theme, "accent")
-        } else {
-            fg(theme, "border")
-        };
-        let marker = if is_selected { "\u{25b8}" } else { " " };
-        let role = if text(agent, "role").is_empty() {
-            "implementer"
-        } else {
-            text(agent, "role")
-        };
-        let name = if !text(agent, "name").is_empty() {
-            text(agent, "name")
-        } else if !text(agent, "id").is_empty() {
-            text(agent, "id")
-        } else {
-            "child"
-        };
-        let head = format!("{marker} {role} \u{00b7} {}", clip(name, 28));
-        write(
-            buffer,
-            body.x + 1,
-            y,
-            &head,
-            body.w.saturating_sub(28),
-            fg(theme, "text").bold(),
-        );
-        let elapsed = text(agent, "elapsed");
-        let status_label = if elapsed.is_empty() {
-            format!("[ \u{25cf} {status} ]")
-        } else {
-            format!("[ \u{25cf} {status} \u{00b7} {elapsed} ]")
-        };
-        write_right(
-            buffer,
-            body.x + 2,
-            y,
-            body.w.saturating_sub(4),
-            &status_label,
-            state_style(theme, status),
-        );
-        rule(buffer, body.x, y + 1, body.w, '\u{2500}', border);
-        let mut row = y + 2;
-        let inner_w = body.w.saturating_sub(4);
-        let task = if text(agent, "task").is_empty() {
-            "(no task recorded)"
-        } else {
-            text(agent, "task")
-        };
-        for line in wrap(task, inner_w) {
-            if row >= y + card_h {
-                break;
-            }
-            write(
-                buffer,
-                body.x + 2,
-                row,
-                &format!("task   {line}"),
-                inner_w,
-                fg(theme, "text"),
-            );
-            row += 1;
-        }
-        if row < y + card_h {
-            let model = if text(agent, "model").is_empty() {
-                "-"
-            } else {
-                text(agent, "model")
-            };
-            let effort = text(agent, "effort");
-            let cost_label = crate::render::subagent_cost_label(agent, view.currency.as_deref());
-            let model_hint = (model != "-").then_some(model);
-            let context = agent.get("context").or_else(|| {
-                (agent.get("used").is_some() || agent.get("context_window").is_some())
-                    .then_some(agent)
-            });
-            let context_summary = context.and_then(|context| {
-                crate::render::context_usage_summary(snapshot, context, model_hint)
-            });
-            let mut meta = format!("model  {model} \u{00b7} tokens {}", subagent_tokens(agent));
-            if let Some(summary) = context_summary {
-                meta.push_str(&format!(" \u{00b7} ctx {summary}"));
-            }
-            meta.push_str(&format!(" \u{00b7} cost {cost_label}"));
-            if !effort.is_empty() {
-                meta.push_str(&format!(" \u{00b7} effort {effort}"));
-            }
-            if let Some(tools) = agent.get("tools").and_then(Value::as_array)
-                && !tools.is_empty()
-            {
-                let names = tools
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                meta.push_str(&format!(" \u{00b7} tools {names}"));
-            }
-            write(
-                buffer,
-                body.x + 2,
-                row,
-                &clip(&meta, inner_w),
-                inner_w,
-                fg(theme, "muted"),
-            );
-            row += 1;
-        }
-        if trace_open {
-            if row < y + card_h {
-                write(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    "trace:",
-                    inner_w,
-                    fg(theme, "accent").bold(),
-                );
-                row += 1;
-            }
-            let trace = agent.get("trace").and_then(Value::as_array);
-            if let Some(trace) = trace {
-                for entry in trace {
-                    if row + 1 >= y + card_h {
-                        break;
-                    }
-                    let text_line = format!("  \u{00b7} {entry}");
-                    write(
-                        buffer,
-                        body.x + 2,
-                        row,
-                        &clip(&text_line, inner_w),
-                        inner_w,
-                        fg(theme, "text"),
-                    );
-                    row += 1;
-                }
-            } else {
-                let fallback = format!("  \u{00b7} {}", text(agent, "last_event"));
-                write(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    &clip(&fallback, inner_w),
-                    inner_w,
-                    fg(theme, "muted"),
-                );
-                row += 1;
-            }
-            let summary = text(agent, "result");
-            if !summary.is_empty() && row < y + card_h {
-                for line in wrap(summary, inner_w) {
-                    if row >= y + card_h {
-                        break;
-                    }
-                    write(
-                        buffer,
-                        body.x + 2,
-                        row,
-                        &format!("  {line}"),
-                        inner_w,
-                        fg(theme, "success"),
-                    );
-                    row += 1;
-                }
-            }
-        } else {
-            if let Some(progress) = agent.get("progress") {
-                let done = number(progress, "done");
-                let total = number(progress, "total");
-                let pct = if total > 0 { done * 100 / total } else { 0 };
-                let filled = (pct as usize * 24 / 100).min(24);
-                let bar = format!(
-                    "  {}{}  {done} of {total} probes",
-                    "\u{2588}".repeat(filled),
-                    "\u{2591}".repeat(24 - filled)
-                );
-                if row < y + card_h {
-                    write(buffer, body.x + 2, row, &bar, inner_w, fg(theme, "accent"));
-                    row += 1;
-                }
-            }
-            let finding = text(agent, "finding");
-            if !finding.is_empty() && row < y + card_h {
-                write(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    &format!("finding {}", clip(finding, inner_w.saturating_sub(8))),
-                    inner_w,
-                    fg(theme, "warning"),
-                );
-                row += 1;
-            }
-            let result = if !text(agent, "result").is_empty() {
-                text(agent, "result")
-            } else {
-                text(agent, "last_event")
-            };
-            if !result.is_empty() && row < y + card_h {
-                for line in wrap(&format!("result  {result}"), inner_w) {
-                    if row >= y + card_h {
-                        break;
-                    }
-                    let style_color = if status == "failed" || status == "error" {
-                        fg(theme, "danger")
-                    } else {
-                        fg(theme, "success")
-                    };
-                    write(buffer, body.x + 2, row, &line, inner_w, style_color);
-                    row += 1;
-                }
-            }
-            if is_selected && row < y + card_h {
-                write_right(
-                    buffer,
-                    body.x + 2,
-                    row,
-                    body.w.saturating_sub(4),
-                    "[ Open trace ]  [ Stop ]",
-                    fg(theme, "accent").bold(),
-                );
-            }
-        }
         y += card_h;
         if y < bottom {
             y += 1;
         }
     }
 }
-
 fn draw_scrolling_lines(
     buffer: &mut CellBuffer,
     theme: &Theme,
@@ -1296,34 +1469,166 @@ fn integration_lines(snapshot: &Value, section: &str, theme: &Theme) -> Vec<(Str
             lines.push((format!("  {description}"), fg(theme, "muted")));
         }
     }
-    if section == "mcp" {
-        if let Some(rejected) = snapshot
+    if section == "mcp"
+        && let Some(rejected) = snapshot
             .get("integrations")
             .and_then(|integrations| integrations.get("mcp_rejected"))
             .and_then(Value::as_array)
-        {
-            for item in rejected {
-                let name = item
-                    .get("name")
-                    .or_else(|| item.get("id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("mcp");
-                let reason = item
-                    .get("reason")
-                    .or_else(|| item.get("error"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("rejected");
-                lines.push((format!("! {name} \u{00b7} {reason}"), fg(theme, "warning")));
-            }
+    {
+        for item in rejected {
+            let name = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("mcp");
+            let reason = item
+                .get("reason")
+                .or_else(|| item.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("rejected");
+            lines.push((format!("! {name} \u{00b7} {reason}"), fg(theme, "warning")));
         }
     }
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
+fn panel_detail_lines(
+    detail: Option<&Value>,
+    theme: &Theme,
+    area_w: usize,
+) -> Vec<(String, Style)> {
+    let mut detail_lines: Vec<(String, Style)> = Vec::new();
+    let wrap_w = area_w.saturating_sub(6).max(8);
+    if let Some(detail) = detail {
+        let title = text(detail, "title");
+        if !title.is_empty() {
+            detail_lines.push((title.to_owned(), fg(theme, "text").bold()));
+        }
+        let subtitle = text(detail, "subtitle");
+        if !subtitle.is_empty() {
+            detail_lines.push((subtitle.to_owned(), fg(theme, "muted")));
+        }
+        if let Some(sections) = detail.get("sections").and_then(Value::as_array) {
+            for section in sections {
+                let label = text(section, "label");
+                if !label.is_empty() {
+                    detail_lines.push((format!("{label}:"), fg(theme, "accent").bold()));
+                }
+                let body = text(section, "text");
+                if !body.is_empty() {
+                    for raw in body.lines() {
+                        for wrapped in wrap(raw, wrap_w) {
+                            detail_lines.push((format!("  {wrapped}"), fg(theme, "text")));
+                        }
+                    }
+                }
+                if let Some(entries) = section.get("items").and_then(Value::as_array) {
+                    for entry in entries {
+                        let entry_text = match entry {
+                            Value::String(text) => text.clone(),
+                            _ => text(entry, "text").to_owned(),
+                        };
+                        if entry_text.is_empty() {
+                            continue;
+                        }
+                        let ok = entry.get("ok").and_then(Value::as_bool);
+                        let marker = if label.eq_ignore_ascii_case("Evidence") {
+                            match ok {
+                                Some(true) => "\u{2713}",
+                                Some(false) => "\u{2717}",
+                                None => "\u{2022}",
+                            }
+                        } else {
+                            "\u{2022}"
+                        };
+                        for wrapped in wrap(&format!("  {marker} {entry_text}"), wrap_w) {
+                            detail_lines.push((
+                                wrapped,
+                                if marker == "\u{2717}" {
+                                    fg(theme, "danger")
+                                } else {
+                                    fg(theme, "text")
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if detail_lines.is_empty() {
+        detail_lines.push((
+            String::from("No detail recorded for this entry."),
+            fg(theme, "muted"),
+        ));
+    }
+    detail_lines
+}
+
+struct PanelListArgs<'a> {
+    items: &'a [Value],
+    selected: usize,
+    offset: usize,
+    list_top: usize,
+    list_h: usize,
+}
+
+fn render_panel_items(
+    buffer: &mut CellBuffer,
+    theme: &Theme,
+    area: Rect,
+    args: &PanelListArgs<'_>,
+    regions: &mut crate::render::HitMap,
+) {
+    for (index, item) in args
+        .items
+        .iter()
+        .enumerate()
+        .skip(args.offset)
+        .take(args.list_h)
+    {
+        let y = args.list_top + (index - args.offset);
+        let is_selected = index == args.selected;
+        if is_selected {
+            fill(
+                buffer,
+                Rect::new(area.x, y, area.w, 1),
+                solid(theme, "selection", "text"),
+            );
+        }
+        let label = match item {
+            Value::String(label) => label.as_str(),
+            _ => text(item, "label"),
+        };
+        let state = item.get("state").and_then(Value::as_str).unwrap_or("");
+        let marker = if is_selected { "\u{25b8}" } else { " " };
+        let glyph = if state.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", sidebar_state_glyph(state))
+        };
+        let line = format!("{marker} {glyph}{label}");
+        write(
+            buffer,
+            area.x + 1,
+            y,
+            &clip_ellipsis(&line, area.w.saturating_sub(2)),
+            area.w.saturating_sub(2),
+            if is_selected {
+                fg(theme, "text").bold()
+            } else {
+                fg(theme, "text")
+            },
+        );
+        regions.push(
+            format!("plugin:item:{index}"),
+            Rect::new(area.x, y, area.w, 1),
+        );
+    }
+}
+
 fn render_panel_tab(
     buffer: &mut CellBuffer,
-    _snapshot: &Value,
     theme: &Theme,
     view: &ViewState,
     tab: &crate::tabs::PluginTab,
@@ -1370,74 +1675,7 @@ fn render_panel_tab(
         );
     }
     let selected = view.plugin_selected.min(items.len().saturating_sub(1));
-    let detail = items[selected].get("detail");
-    let mut detail_lines: Vec<(String, Style)> = Vec::new();
-    if let Some(detail) = detail {
-        let title = text(detail, "title");
-        if !title.is_empty() {
-            detail_lines.push((title.to_owned(), fg(theme, "text").bold()));
-        }
-        let subtitle = text(detail, "subtitle");
-        if !subtitle.is_empty() {
-            detail_lines.push((subtitle.to_owned(), fg(theme, "muted")));
-        }
-        if let Some(sections) = detail.get("sections").and_then(Value::as_array) {
-            for section in sections {
-                let label = text(section, "label");
-                if !label.is_empty() {
-                    detail_lines.push((format!("{label}:"), fg(theme, "accent").bold()));
-                }
-                let body = text(section, "text");
-                if !body.is_empty() {
-                    for raw in body.lines() {
-                        for wrapped in wrap(raw, area.w.saturating_sub(6).max(8)) {
-                            detail_lines.push((format!("  {wrapped}"), fg(theme, "text")));
-                        }
-                    }
-                }
-                if let Some(entries) = section.get("items").and_then(Value::as_array) {
-                    for entry in entries {
-                        let entry_text = match entry {
-                            Value::String(text) => text.clone(),
-                            _ => text(entry, "text").to_owned(),
-                        };
-                        if entry_text.is_empty() {
-                            continue;
-                        }
-                        let ok = entry.get("ok").and_then(Value::as_bool);
-                        let marker = if label.eq_ignore_ascii_case("Evidence") {
-                            match ok {
-                                Some(true) => "\u{2713}",
-                                Some(false) => "\u{2717}",
-                                None => "\u{2022}",
-                            }
-                        } else {
-                            "\u{2022}"
-                        };
-                        for wrapped in wrap(
-                            &format!("  {marker} {entry_text}"),
-                            area.w.saturating_sub(6).max(8),
-                        ) {
-                            detail_lines.push((
-                                wrapped,
-                                if marker == "\u{2717}" {
-                                    fg(theme, "danger")
-                                } else {
-                                    fg(theme, "text")
-                                },
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if detail_lines.is_empty() {
-        detail_lines.push((
-            String::from("No detail recorded for this entry."),
-            fg(theme, "muted"),
-        ));
-    }
+    let detail_lines = panel_detail_lines(items[selected].get("detail"), theme, area.w);
     let list_top = body_y + header_h;
     let available = status_y.saturating_sub(list_top);
     let detail_h = (detail_lines.len() + 2)
@@ -1447,45 +1685,19 @@ fn render_panel_tab(
     let offset = selected
         .saturating_sub(list_h.saturating_sub(1))
         .min(items.len().saturating_sub(list_h));
-    for (index, item) in items.iter().enumerate().skip(offset).take(list_h) {
-        let y = list_top + (index - offset);
-        let is_selected = index == selected;
-        if is_selected {
-            fill(
-                buffer,
-                Rect::new(area.x, y, area.w, 1),
-                solid(theme, "selection", "text"),
-            );
-        }
-        let label = match item {
-            Value::String(label) => label.as_str(),
-            _ => text(item, "label"),
-        };
-        let state = item.get("state").and_then(Value::as_str).unwrap_or("");
-        let marker = if is_selected { "\u{25b8}" } else { " " };
-        let glyph = if state.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", sidebar_state_glyph(state))
-        };
-        let line = format!("{marker} {glyph}{label}");
-        write(
-            buffer,
-            area.x + 1,
-            y,
-            &clip_ellipsis(&line, area.w.saturating_sub(2)),
-            area.w.saturating_sub(2),
-            if is_selected {
-                fg(theme, "text").bold()
-            } else {
-                fg(theme, "text")
-            },
-        );
-        regions.push(
-            format!("plugin:item:{index}"),
-            Rect::new(area.x, y, area.w, 1),
-        );
-    }
+    render_panel_items(
+        buffer,
+        theme,
+        area,
+        &PanelListArgs {
+            items,
+            selected,
+            offset,
+            list_top,
+            list_h,
+        },
+        regions,
+    );
     let mut y = list_top + list_h;
     if y < status_y {
         rule(buffer, area.x, y, area.w, '\u{2500}', fg(theme, "border"));
@@ -1515,25 +1727,7 @@ fn render_panel_tab(
         fg(theme, "muted"),
     );
 }
-
-fn render_plugins_tab(
-    buffer: &mut CellBuffer,
-    snapshot: &Value,
-    theme: &Theme,
-    view: &ViewState,
-    tab: &crate::tabs::PluginTab,
-    area: Rect,
-) {
-    let body_y = heading(
-        buffer,
-        theme,
-        area,
-        &tab.label,
-        "Plugin activity, registered plugins, integration rows and UI panes.",
-        None,
-    );
-    let status_y = area.bottom().saturating_sub(1);
-    let width_cols = area.w.saturating_sub(4).max(12);
+fn plugin_activity_lines(snapshot: &Value, theme: &Theme) -> Vec<(String, Style)> {
     let mut lines: Vec<(String, Style)> = Vec::new();
     if let Some(label) = snapshot
         .get("plugin_control")
@@ -1564,6 +1758,15 @@ fn render_plugins_tab(
             }
         }
     }
+    lines
+}
+
+fn plugin_registry_lines(
+    snapshot: &Value,
+    theme: &Theme,
+    width_cols: usize,
+) -> Vec<(String, Style)> {
+    let mut lines = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for (source, key) in [("integrations", "plugins"), ("snapshot", "plugins")] {
         let items = if source == "integrations" {
@@ -1599,6 +1802,11 @@ fn render_plugins_tab(
             }
         }
     }
+    lines
+}
+
+fn plugin_scene_lines(snapshot: &Value, theme: &Theme, width_cols: usize) -> Vec<(String, Style)> {
+    let mut lines = Vec::new();
     if let Some(nodes) = snapshot
         .get("plugin_pane")
         .and_then(|pane| pane.get("scene"))
@@ -1619,53 +1827,88 @@ fn render_plugins_tab(
             }
         }
     }
-    if let Some(raw) = snapshot
-        .get("plugin_pane")
-        .and_then(|pane| pane.get("custom_pane"))
-    {
-        match automata_ui::custom_pane::parse_custom_pane(raw) {
-            Ok(spec) => {
-                lines.push((spec.title.clone(), fg(theme, "accent").bold()));
-                match &spec.render {
-                    automata_ui::custom_pane::PaneRender::Canvas(canvas) => {
-                        for row in &canvas.rows {
-                            lines.push((row.clone(), fg(theme, "text")));
-                        }
+    lines
+}
+
+fn custom_pane_lines(raw: &Value, theme: &Theme, width_cols: usize) -> Vec<(String, Style)> {
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    match automata_ui::custom_pane::parse_custom_pane(raw) {
+        Ok(spec) => {
+            lines.push((spec.title.clone(), fg(theme, "accent").bold()));
+            match &spec.render {
+                automata_ui::custom_pane::PaneRender::Canvas(canvas) => {
+                    for row in &canvas.rows {
+                        lines.push((row.clone(), fg(theme, "text")));
                     }
-                    automata_ui::custom_pane::PaneRender::Scene(scene) => {
-                        let width = usize::from(spec.max_width).min(width_cols).max(1);
-                        let height = usize::from(spec.max_height).max(1);
-                        let mut rows = vec![vec![' '; width]; height];
-                        for primitive in &scene.primitives {
-                            if let automata_ui::custom_pane::PanePrimitive::Text { x, y, text } =
-                                primitive
-                            {
-                                let tx = usize::from(*x);
-                                let ty = usize::from(*y);
-                                if ty < height {
-                                    for (offset, ch) in text.chars().enumerate() {
-                                        if tx + offset < width {
-                                            rows[ty][tx + offset] = ch;
-                                        }
+                }
+                automata_ui::custom_pane::PaneRender::Scene(scene) => {
+                    let width = usize::from(spec.max_width).min(width_cols).max(1);
+                    let height = usize::from(spec.max_height).max(1);
+                    let mut rows = vec![vec![' '; width]; height];
+                    for primitive in &scene.primitives {
+                        if let automata_ui::custom_pane::PanePrimitive::Text { x, y, text } =
+                            primitive
+                        {
+                            let tx = usize::from(*x);
+                            let ty = usize::from(*y);
+                            if ty < height {
+                                for (offset, ch) in text.chars().enumerate() {
+                                    if tx + offset < width {
+                                        rows[ty][tx + offset] = ch;
                                     }
                                 }
                             }
                         }
-                        for row in rows {
-                            let line: String = row.into_iter().collect();
-                            if !line.trim().is_empty() {
-                                lines.push((line.trim_end().to_owned(), fg(theme, "text")));
-                            }
+                    }
+                    for row in rows {
+                        let line: String = row.into_iter().collect();
+                        if !line.trim().is_empty() {
+                            lines.push((line.trim_end().to_owned(), fg(theme, "text")));
                         }
                     }
-                    automata_ui::custom_pane::PaneRender::Html(_) => {
-                        lines.push((spec.fallback_text().to_owned(), fg(theme, "muted")));
-                    }
+                }
+                automata_ui::custom_pane::PaneRender::Html(_) => {
+                    lines.push((spec.fallback_text().to_owned(), fg(theme, "muted")));
                 }
             }
-            Err(_) => lines.push((String::from("Custom pane unavailable"), fg(theme, "muted"))),
         }
+        Err(_) => lines.push((String::from("Custom pane unavailable"), fg(theme, "muted"))),
     }
+    lines
+}
+
+fn plugin_pane_lines(snapshot: &Value, theme: &Theme, width_cols: usize) -> Vec<(String, Style)> {
+    let mut lines = plugin_scene_lines(snapshot, theme, width_cols);
+    if let Some(raw) = snapshot
+        .get("plugin_pane")
+        .and_then(|pane| pane.get("custom_pane"))
+    {
+        lines.extend(custom_pane_lines(raw, theme, width_cols));
+    }
+    lines
+}
+
+fn render_plugins_tab(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    theme: &Theme,
+    view: &ViewState,
+    tab: &crate::tabs::PluginTab,
+    area: Rect,
+) {
+    let body_y = heading(
+        buffer,
+        theme,
+        area,
+        &tab.label,
+        "Plugin activity, registered plugins, integration rows and UI panes.",
+        None,
+    );
+    let status_y = area.bottom().saturating_sub(1);
+    let width_cols = area.w.saturating_sub(4).max(12);
+    let mut lines = plugin_activity_lines(snapshot, theme);
+    lines.extend(plugin_registry_lines(snapshot, theme, width_cols));
+    lines.extend(plugin_pane_lines(snapshot, theme, width_cols));
     if lines.is_empty() {
         lines.push((
             String::from("No plugins reported for this session."),
@@ -1693,7 +1936,6 @@ fn render_plugins_tab(
         fg(theme, "muted"),
     );
 }
-
 fn render_integration_tab(
     buffer: &mut CellBuffer,
     snapshot: &Value,
@@ -1702,7 +1944,6 @@ fn render_integration_tab(
     tab: &crate::tabs::PluginTab,
     section: &str,
     area: Rect,
-    regions: &mut crate::render::HitMap,
 ) {
     let subtitle = match section {
         "mcp" => "MCP servers available to this session. Up/Down scrolls the list.",
@@ -1758,7 +1999,6 @@ fn render_integration_tab(
         &indicator,
         fg(theme, "muted"),
     );
-    let _ = regions;
 }
 
 fn render_plugin_tab(
@@ -1787,96 +2027,23 @@ fn render_plugin_tab(
             render_plugins_tab(buffer, snapshot, theme, view, &tab, area);
         }
         crate::tabs::PluginTabKind::Mcp => {
-            render_integration_tab(buffer, snapshot, theme, view, &tab, "mcp", area, regions);
+            render_integration_tab(buffer, snapshot, theme, view, &tab, "mcp", area);
         }
         crate::tabs::PluginTabKind::ReplTools => {
-            render_integration_tab(
-                buffer,
-                snapshot,
-                theme,
-                view,
-                &tab,
-                "repl_tools",
-                area,
-                regions,
-            );
+            render_integration_tab(buffer, snapshot, theme, view, &tab, "repl_tools", area);
         }
         crate::tabs::PluginTabKind::Addons => {
-            render_integration_tab(buffer, snapshot, theme, view, &tab, "addons", area, regions);
+            render_integration_tab(buffer, snapshot, theme, view, &tab, "addons", area);
         }
         crate::tabs::PluginTabKind::Panel(panel) => {
-            render_panel_tab(buffer, snapshot, theme, view, &tab, panel, area, regions);
+            render_panel_tab(buffer, theme, view, &tab, panel, area, regions);
         }
     }
-}
-
-pub(crate) fn debug_raw_pretty(snapshot: &Value) -> String {
-    if let Some(value) = snapshot.get("debug_raw") {
-        return serde_json::to_string_pretty(value).unwrap_or_else(|_| String::from("{}"));
-    }
-    let Some(object) = snapshot.as_object() else {
-        return serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| String::from("{}"));
-    };
-    const PREFERRED: &[&str] = &[
-        "session",
-        "status",
-        "style",
-        "theme",
-        "workspace",
-        "context",
-        "repl",
-        "instructions",
-        "symbols",
-        "subagents",
-        "transcript",
-        "sessions",
-        "plugin_control",
-        "changed_files",
-        "recent",
-        "run",
-        "effort",
-        "plugins",
-        "plugin_pane",
-        "error",
-        "epoch",
-        "revision",
-    ];
-    let mut keys: Vec<&str> = Vec::new();
-    for key in PREFERRED {
-        if object.contains_key(*key) {
-            keys.push(key);
-        }
-    }
-    for key in object.keys() {
-        if !PREFERRED.contains(&key.as_str()) {
-            keys.push(key.as_str());
-        }
-    }
-    let mut out = String::from("{\n");
-    for (index, key) in keys.iter().enumerate() {
-        let value = &object[*key];
-        let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
-        out.push_str("  \"");
-        out.push_str(key);
-        out.push_str("\": ");
-        for (line_index, line) in pretty.lines().enumerate() {
-            if line_index > 0 {
-                out.push('\n');
-                out.push_str("  ");
-            }
-            out.push_str(line);
-        }
-        if index + 1 < keys.len() {
-            out.push(',');
-        }
-        out.push('\n');
-    }
-    out.push('}');
-    out
 }
 
 /// Footer key hints for each non-conversation view.
-pub fn tab_footer_hint(tab: Tab) -> &'static str {
+#[must_use]
+pub const fn tab_footer_hint(tab: Tab) -> &'static str {
     match tab {
         Tab::Conversation => "F1 help   Ctrl-P commands   Enter send",
         Tab::Repl => {

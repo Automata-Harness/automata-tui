@@ -3,19 +3,14 @@
 use serde_json::Value;
 
 /// One core view in the TUI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Tab {
+    #[default]
     Conversation,
     Repl,
     System,
     Symbols,
     Subagents,
-}
-
-impl Default for Tab {
-    fn default() -> Self {
-        Self::Conversation
-    }
 }
 
 /// A resolved tab target: either a core view or a plugin-contributed tab id.
@@ -27,23 +22,23 @@ pub enum TabTarget {
 
 impl Tab {
     /// All core views in navigation order.
-    pub const ALL: [Tab; 5] = [
-        Tab::Conversation,
-        Tab::Repl,
-        Tab::System,
-        Tab::Symbols,
-        Tab::Subagents,
+    pub const ALL: [Self; 5] = [
+        Self::Conversation,
+        Self::Repl,
+        Self::System,
+        Self::Symbols,
+        Self::Subagents,
     ];
 
     /// Zero-based position in the core tab strip.
     #[must_use]
-    pub fn index(self) -> usize {
+    pub const fn index(self) -> usize {
         match self {
-            Tab::Conversation => 0,
-            Tab::Repl => 1,
-            Tab::System => 2,
-            Tab::Symbols => 3,
-            Tab::Subagents => 4,
+            Self::Conversation => 0,
+            Self::Repl => 1,
+            Self::System => 2,
+            Self::Symbols => 3,
+            Self::Subagents => 4,
         }
     }
 
@@ -57,25 +52,25 @@ impl Tab {
 
     /// Stable label in the tab strip and palette.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Tab::Conversation => "Conversation",
-            Tab::Repl => "Terminals",
-            Tab::System => "System",
-            Tab::Symbols => "Symbols",
-            Tab::Subagents => "Subagents",
+            Self::Conversation => "Conversation",
+            Self::Repl => "Terminals",
+            Self::System => "System",
+            Self::Symbols => "Symbols",
+            Self::Subagents => "Subagents",
         }
     }
 
     /// Uppercase label for instrument-style headers.
     #[must_use]
-    pub fn upper(self) -> &'static str {
+    pub const fn upper(self) -> &'static str {
         match self {
-            Tab::Conversation => "CONVERSATION",
-            Tab::Repl => "TERMINALS",
-            Tab::System => "SYSTEM",
-            Tab::Symbols => "SYMBOLS",
-            Tab::Subagents => "SUBAGENTS",
+            Self::Conversation => "CONVERSATION",
+            Self::Repl => "TERMINALS",
+            Self::System => "SYSTEM",
+            Self::Symbols => "SYMBOLS",
+            Self::Subagents => "SUBAGENTS",
         }
     }
 
@@ -84,10 +79,10 @@ impl Tab {
     pub fn from_name(name: &str) -> Option<Self> {
         let normal = name.to_ascii_lowercase().replace(['_', '-', ' '], "");
         if normal == "repl" || normal == "terminals" {
-            return Some(Tab::Repl);
+            return Some(Self::Repl);
         }
         if normal == "instructions" || normal == "context" || normal == "system" {
-            return Some(Tab::System);
+            return Some(Self::System);
         }
         Self::ALL.into_iter().find(|tab| {
             let label = tab
@@ -100,13 +95,13 @@ impl Tab {
 
     /// Next core view wrapping at the end.
     #[must_use]
-    pub fn next(self) -> Self {
+    pub const fn next(self) -> Self {
         Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
 
     /// Previous core view wrapping at the start.
     #[must_use]
-    pub fn previous(self) -> Self {
+    pub const fn previous(self) -> Self {
         Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
@@ -114,11 +109,11 @@ impl Tab {
     #[must_use]
     pub fn count(self, snapshot: &Value) -> Option<usize> {
         let count = match self {
-            Tab::Conversation => return None,
-            Tab::Repl => terminal_count(snapshot),
-            Tab::System => crate::view_blocks::system_prompt_count(snapshot),
-            Tab::Symbols => array_len(snapshot, "symbols"),
-            Tab::Subagents => array_len(snapshot, "subagents"),
+            Self::Conversation => return None,
+            Self::Repl => terminal_count(snapshot),
+            Self::System => crate::view_blocks::system_prompt_count(snapshot),
+            Self::Symbols => array_len(snapshot, "symbols"),
+            Self::Subagents => array_len(snapshot, "subagents"),
         };
         (count > 0).then_some(count)
     }
@@ -134,7 +129,7 @@ fn terminal_count(snapshot: &Value) -> usize {
         .get("repl")
         .and_then(|repl| repl.get("count"))
         .and_then(Value::as_u64)
-        .map(|value| value as usize)
+        .and_then(|value| usize::try_from(value).ok())
         .or_else(|| {
             snapshot
                 .get("transcript")
@@ -167,7 +162,7 @@ pub enum PluginTabKind {
     ReplTools,
     /// Addons from integrations.
     Addons,
-    /// A plugin sidebar panel or explicit plugin_control.tabs entry.
+    /// A plugin sidebar panel or explicit `plugin_control.tabs` entry.
     Panel(Value),
 }
 
@@ -282,6 +277,13 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
     });
 
     let mut seen: Vec<String> = tabs.iter().map(|tab| tab.id.clone()).collect();
+    push_sidebar_panel_tabs(&mut tabs, &mut seen, snapshot);
+    push_integration_tabs(&mut tabs, &mut seen, snapshot);
+    push_custom_plugin_tabs(&mut tabs, &mut seen, snapshot);
+    tabs
+}
+
+fn push_sidebar_panel_tabs(tabs: &mut Vec<PluginTab>, seen: &mut Vec<String>, snapshot: &Value) {
     if let Some(panels) = snapshot
         .get("plugin_control")
         .and_then(|control| control.get("sidebar"))
@@ -308,12 +310,12 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             if items == 0 && !always {
                 continue;
             }
-            let id = plugin_tab_id(&raw_id);
+            let id = plugin_tab_id(raw_id);
             if seen.iter().any(|existing| existing == &id) {
                 continue;
             }
             seen.push(id.clone());
-            let label = normalize_panel_label(&raw_id, text(panel, "title"));
+            let label = normalize_panel_label(raw_id, text(panel, "title"));
             tabs.push(PluginTab {
                 id,
                 label,
@@ -322,7 +324,9 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             });
         }
     }
+}
 
+fn push_integration_tabs(tabs: &mut Vec<PluginTab>, seen: &mut Vec<String>, snapshot: &Value) {
     for (section, id, label, kind) in [
         (
             "repl_tools",
@@ -344,7 +348,9 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             kind,
         });
     }
+}
 
+fn push_custom_plugin_tabs(tabs: &mut Vec<PluginTab>, seen: &mut Vec<String>, snapshot: &Value) {
     if let Some(custom) = snapshot
         .get("plugin_control")
         .and_then(|control| control.get("tabs"))
@@ -377,7 +383,7 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             if items == 0 && body.trim().is_empty() && !always {
                 continue;
             }
-            let id = plugin_tab_id(&raw_id);
+            let id = plugin_tab_id(raw_id);
             if seen.iter().any(|existing| existing == &id) {
                 continue;
             }
@@ -390,7 +396,7 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
                     value
                 }
             };
-            let label = normalize_panel_label(&raw_id, title);
+            let label = normalize_panel_label(raw_id, title);
             tabs.push(PluginTab {
                 id,
                 label,
@@ -399,7 +405,6 @@ pub fn plugin_tabs(snapshot: &Value) -> Vec<PluginTab> {
             });
         }
     }
-    tabs
 }
 
 /// One rendered tab in the dynamic strip: five core views plus plugin tabs.
@@ -533,11 +538,14 @@ mod tests {
         assert!(matches!(tabs[1].kind, PluginTabKind::Mcp));
         assert_eq!(tabs[2].label, "Goal");
         assert_eq!(tabs[4].label, "Notes");
-        let mut with_todo = base.clone();
+        let mut with_todo = base;
         with_todo["plugin_control"]["sidebar"][1]["items"] =
             json!([{"id": "t1", "label": "Do it", "state": "active"}]);
         let tabs = plugin_tabs(&with_todo);
-        let todo = tabs.iter().find(|tab| tab.id == "todo").expect("todo tab");
+        let todo = tabs
+            .iter()
+            .find(|tab| tab.id == "todo")
+            .unwrap_or_else(|| panic!("todo tab"));
         assert_eq!(todo.label, "Todolist");
         assert_eq!(todo.count, Some(1));
         assert_eq!(

@@ -50,14 +50,14 @@ pub fn run() -> Result<(), String> {
                 }
                 Err(error) => Err(error),
             },
-            "snapshot" => match state.as_ref() {
-                Some(session) => snapshot(session, &params),
-                None => Err(String::from("open a backend first")),
-            },
-            "act" => match state.as_mut() {
-                Some(session) => act(session, &params),
-                None => Err(String::from("open a backend first")),
-            },
+            "snapshot" => state.as_ref().map_or_else(
+                || Err(String::from("open a backend first")),
+                |session| snapshot(session, &params),
+            ),
+            "act" => state.as_mut().map_or_else(
+                || Err(String::from("open a backend first")),
+                |session| act(session, &params),
+            ),
             "close" => {
                 print(&json!({"id": id, "result": {"ok": true}}))?;
                 break;
@@ -109,18 +109,23 @@ fn open(params: &Value) -> Result<(SessionState, Value), String> {
     let state = client.state().map_err(|error| error.to_string())?;
     let session = SessionState {
         client,
-        width: params.get("width").and_then(Value::as_u64).unwrap_or(120) as usize,
-        height: params.get("height").and_then(Value::as_u64).unwrap_or(36) as usize,
+        width: params
+            .get("width")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(120),
+        height: params
+            .get("height")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(36),
         style: params
             .get("style")
             .and_then(Value::as_str)
             .unwrap_or("pulse")
             .to_owned(),
-        theme: params
-            .get("theme")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
+        theme: params.get("theme").and_then(Value::as_str).map_or_else(
+            || {
                 state.get("theme").and_then(Value::as_str).map_or_else(
                     || {
                         style_theme(
@@ -133,7 +138,9 @@ fn open(params: &Value) -> Result<(SessionState, Value), String> {
                     },
                     str::to_owned,
                 )
-            }),
+            },
+            str::to_owned,
+        ),
         modal: params
             .get("modal")
             .and_then(Value::as_str)

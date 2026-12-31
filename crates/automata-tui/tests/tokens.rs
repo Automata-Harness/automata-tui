@@ -14,10 +14,12 @@ use automata_ui::tokens::{
 fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
     let catalog = ThemeCatalog::bundled();
     for name in ["ayu-dark", "ayu-light", "tokyo-night"] {
-        let theme = catalog.get(name).expect("bundled theme");
+        let theme = catalog
+            .get(name)
+            .unwrap_or_else(|_| panic!("bundled theme"));
         let snap = snapshot(theme);
         for role in TOKEN_ROLE_NAMES {
-            let expected = Colour::hex(theme.tokens.role(role).expect("role"));
+            let expected = Colour::hex(theme.tokens.role(role).unwrap_or_else(|| panic!("role")));
             assert_eq!(colour(theme, role), expected, "{name} role {role}");
             assert_eq!(
                 snap.roles.get(role).map(String::as_str),
@@ -34,13 +36,16 @@ fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
                 "{name} status {}",
                 tone.as_str()
             );
-            assert!(style.bold);
+            assert!(style.is_bold());
             let badge = badge_style(theme, tone);
             assert_eq!(badge.fg, Some(Colour::hex(&expected.colour)));
             assert_eq!(
                 badge.bg,
                 Some(Colour::hex(
-                    theme.tokens.role("surface-raised").expect("raised")
+                    theme
+                        .tokens
+                        .role("surface-raised")
+                        .unwrap_or_else(|| panic!("raised"))
                 ))
             );
         }
@@ -48,7 +53,7 @@ fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
             let style = ansi_style(theme, ansi);
             let expected = &snap.ansi[ansi.as_str()];
             assert_eq!(style.fg, Some(Colour::hex(&expected.colour)));
-            assert_eq!(style.bold, expected.bold);
+            assert_eq!(style.is_bold(), expected.bold);
         }
         for kind in SemanticCellKind::ALL {
             let style = semantic_cell_style(theme, kind);
@@ -64,7 +69,7 @@ fn tui_painter_matches_shared_tokens_for_default_and_alternate_themes() {
         }
         let focus = focus_style(theme);
         assert_eq!(focus.fg, Some(Colour::hex(&snap.focus.colour)));
-        assert!(focus.bold);
+        assert!(focus.is_bold());
         assert_eq!(snap.focus.width_px, 2);
     }
 }
@@ -74,8 +79,11 @@ fn tui_bundled_catalog_preserves_shared_theme_roles() {
     let base = ThemeCatalog::bundled();
     let catalogs = UiCatalogs::bundled();
     for name in ["ayu-dark", "ayu-light", "ayu-slate", "paper-editorial"] {
-        let expected = base.get(name).expect("base theme");
-        let actual = catalogs.themes.get(name).expect("tui theme");
+        let expected = base.get(name).unwrap_or_else(|_| panic!("base theme"));
+        let actual = catalogs
+            .themes
+            .get(name)
+            .unwrap_or_else(|_| panic!("tui theme"));
         assert_eq!(actual.tokens, expected.tokens, "{name} token parity");
         assert_eq!(
             snapshot(actual).roles,
@@ -88,7 +96,9 @@ fn tui_bundled_catalog_preserves_shared_theme_roles() {
 #[test]
 fn tui_primitive_golden_frame_is_deterministic_and_uses_shared_styles() {
     let catalog = ThemeCatalog::bundled();
-    let theme = catalog.get("ayu-dark").expect("ayu-dark");
+    let theme = catalog
+        .get("ayu-dark")
+        .unwrap_or_else(|_| panic!("ayu-dark"));
     let mut buffer = automata_tui::CellBuffer::new(96, 8);
     let mut x = 0;
     for tone in StatusTone::ALL {

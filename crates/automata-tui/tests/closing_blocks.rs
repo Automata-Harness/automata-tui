@@ -1,14 +1,8 @@
-#![allow(
-    clippy::expect_used,
-    clippy::field_reassign_with_default,
-    clippy::needless_pass_by_value
-)]
-
 //! A structured closing renders as prose and lists in the transcript.
 
 use automata_tui::{ViewState, render_snapshot_view};
 
-fn snapshot(transcript: serde_json::Value) -> serde_json::Value {
+fn snapshot(transcript: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "status": "complete",
         "style": "ayu-slate",
@@ -23,7 +17,8 @@ fn snapshot(transcript: serde_json::Value) -> serde_json::Value {
 
 fn render(value: &serde_json::Value) -> String {
     let mut view = ViewState::default();
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate")
+        .unwrap_or_else(|| panic!("bundled ayu-slate style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
@@ -34,7 +29,7 @@ fn render(value: &serde_json::Value) -> String {
 
 #[test]
 fn a_closing_renders_its_summary_and_both_lists() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "closing", "id": "closing-1",
          "summary": "Fixed the parser and added regression coverage.",
          "suggestions": ["the census should own the dev-dependencies"],
@@ -67,7 +62,7 @@ fn a_closing_renders_its_summary_and_both_lists() {
 
 #[test]
 fn an_empty_suggestion_list_does_not_render_a_heading() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "closing", "id": "closing-1", "summary": "Done.",
          "suggestions": [], "questions": []}
     ]));

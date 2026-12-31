@@ -17,7 +17,7 @@ pub const MAX_PREVIEW_EDGE: u32 = 1024;
 /// Maximum source pixels decoded for a preview.
 pub const MAX_PREVIEW_PIXELS: u64 = 1_000_000;
 
-fn ramp(level: usize) -> char {
+const fn ramp(level: usize) -> char {
     match level {
         0 => ' ',
         1 => '░',
@@ -99,6 +99,11 @@ pub fn preview_lines(meta: &serde_json::Value, bytes: &[u8]) -> Vec<String> {
     lines
 }
 
+fn rgb_luminance(r: u8, g: u8, b: u8) -> u8 {
+    let weighted = u16::from(r) * 30 + u16::from(g) * 59 + u16::from(b) * 11;
+    u8::try_from(weighted / 100).unwrap_or(u8::MAX)
+}
+
 /// Decode a PNG into a bounded grayscale block-character thumbnail.
 ///
 /// # Errors
@@ -133,17 +138,11 @@ pub fn png_thumbnail(bytes: &[u8]) -> Result<(u32, u32, Vec<String>), String> {
         match frame.color_type {
             png::ColorType::Rgb => {
                 let offset = index * 3;
-                ((u16::from(pixels[offset]) * 30
-                    + u16::from(pixels[offset + 1]) * 59
-                    + u16::from(pixels[offset + 2]) * 11)
-                    / 100) as u8
+                rgb_luminance(pixels[offset], pixels[offset + 1], pixels[offset + 2])
             }
             png::ColorType::Rgba => {
                 let offset = index * 4;
-                ((u16::from(pixels[offset]) * 30
-                    + u16::from(pixels[offset + 1]) * 59
-                    + u16::from(pixels[offset + 2]) * 11)
-                    / 100) as u8
+                rgb_luminance(pixels[offset], pixels[offset + 1], pixels[offset + 2])
             }
             png::ColorType::Grayscale => pixels[index],
             png::ColorType::GrayscaleAlpha => pixels[index * 2],
@@ -223,10 +222,7 @@ fn raster_thumbnail(
     let pixels = rgba.as_raw();
     let luminance = |index: usize| -> u8 {
         let offset = index * 4;
-        ((u16::from(pixels[offset]) * 30
-            + u16::from(pixels[offset + 1]) * 59
-            + u16::from(pixels[offset + 2]) * 11)
-            / 100) as u8
+        rgb_luminance(pixels[offset], pixels[offset + 1], pixels[offset + 2])
     };
     let rows = preview_rows(width, height, luminance);
     Ok((width, height, rows))
@@ -300,12 +296,14 @@ fn preview_rows(width: u32, height: u32, luminance: impl Fn(usize) -> u8) -> Vec
             let mut samples = 0u64;
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let index = (y * u64::from(width) + x) as usize;
+                    let Some(index) = usize::try_from(y * u64::from(width) + x).ok() else {
+                        continue;
+                    };
                     total += u64::from(luminance(index));
                     samples += 1;
                 }
             }
-            let average = if samples == 0 { 0 } else { total / samples };
+            let average = total.checked_div(samples).unwrap_or(0);
             let level = ((average * 4 + 127) / 255).min(4) as usize;
             line.push(ramp(level));
         }
@@ -324,7 +322,7 @@ mod tests {
             let mut encoder = png::Encoder::new(&mut out, width, height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().expect("header");
+            let mut writer = encoder.write_header().unwrap_or_else(|_| panic!("header"));
             let mut pixels = Vec::with_capacity((width * height * 4) as usize);
             for y in 0..height {
                 for x in 0..width {
@@ -332,7 +330,9 @@ mod tests {
                     pixels.extend_from_slice(&[value, value, value, 255]);
                 }
             }
-            writer.write_image_data(&pixels).expect("pixels");
+            writer
+                .write_image_data(&pixels)
+                .unwrap_or_else(|_| panic!("pixels"));
         }
         out
     }
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn png_preview_is_bounded_and_cell_safe() {
         let bytes = tiny_png(4, 2);
-        let (width, height, rows) = png_thumbnail(&bytes).expect("thumbnail");
+        let (width, height, rows) = png_thumbnail(&bytes).unwrap_or_else(|_| panic!("thumbnail"));
         assert_eq!((width, height), (4, 2));
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.chars().count() == 4));
@@ -365,7 +365,9 @@ mod tests {
     #[test]
     fn oversized_png_is_refused_before_decode() {
         let bytes = tiny_png(super::MAX_PREVIEW_EDGE + 1, 1);
-        let error = png_thumbnail(&bytes).expect_err("oversized png must be refused");
+        let error = png_thumbnail(&bytes)
+            .err()
+            .unwrap_or_else(|| panic!("oversized png must be refused"));
         assert!(error.contains("exceeds preview bounds"), "{error}");
     }
 
@@ -418,7 +420,7 @@ mod tests {
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
             .encode(&rgb, 4, 2, image::ExtendedColorType::Rgb8)
-            .expect("jpeg encode");
+            .unwrap_or_else(|_| panic!("jpeg encode"));
         let meta = serde_json::json!({
             "name": "shot.jpg", "kind": "image", "mime": "image/jpeg",
             "bytes": jpeg.len(), "width": 4, "height": 2
@@ -433,7 +435,7 @@ mod tests {
             .collect();
         image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
             .encode(&rgba, 4, 2, image::ExtendedColorType::Rgba8)
-            .expect("webp encode");
+            .unwrap_or_else(|_| panic!("webp encode"));
         let meta = serde_json::json!({
             "name": "shot.webp", "kind": "image", "mime": "image/webp",
             "bytes": webp.len(), "width": 4, "height": 2
@@ -472,10 +474,10 @@ mod tests {
                 &path,
             ])
             .status()
-            .expect("ffmpeg fixture");
+            .unwrap_or_else(|_| panic!("ffmpeg fixture"));
         assert!(status.success(), "ffmpeg generated fixture");
-        let video = std::fs::read(&path).expect("read fixture");
-        std::fs::remove_file(&path).expect("remove fixture");
+        let video = std::fs::read(&path).unwrap_or_else(|_| panic!("read fixture"));
+        std::fs::remove_file(&path).unwrap_or_else(|_| panic!("remove fixture"));
         let meta = serde_json::json!({
             "name": "clip.mp4", "kind": "video", "mime": "video/mp4",
             "bytes": video.len(), "duration_ms": 200

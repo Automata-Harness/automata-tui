@@ -5,6 +5,7 @@ use automata_ui::tokens::{self, AnsiColour, ButtonVariant, SemanticCellKind, Sta
 
 use crate::buffer::{CellBuffer, Colour, Style};
 use crate::highlighter::{self, Language, SyntaxRole};
+use crate::options::Transparency;
 
 /// A rectangular cell area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,22 +18,22 @@ pub struct Rect {
 
 impl Rect {
     #[must_use]
-    pub fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
         Self { x, y, w, h }
     }
 
     #[must_use]
-    pub fn right(&self) -> usize {
+    pub const fn right(&self) -> usize {
         self.x + self.w
     }
 
     #[must_use]
-    pub fn bottom(&self) -> usize {
+    pub const fn bottom(&self) -> usize {
         self.y + self.h
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.w == 0 || self.h == 0
     }
 }
@@ -108,8 +109,13 @@ pub fn solid(theme: &Theme, bg_role: &str, fg_role: &str) -> Style {
 /// Widgets that stay opaque (session tabs, modals, selection rows) keep
 /// `solid` regardless of the preference.
 #[must_use]
-pub fn widget_surface(theme: &Theme, transparent: bool, bg_role: &str, fg_role: &str) -> Style {
-    if transparent {
+pub fn widget_surface(
+    theme: &Theme,
+    transparency: Transparency,
+    bg_role: &str,
+    fg_role: &str,
+) -> Style {
+    if transparency.is_transparent() {
         fg(theme, fg_role)
     } else {
         solid(theme, bg_role, fg_role)
@@ -283,7 +289,7 @@ pub fn write_row_ends(
 /// Characters that can host a soft break inside an overlong word (paths,
 /// URLs, hyphenated or dotted identifiers) without splitting a plain word.
 #[must_use]
-pub fn is_soft_wrap_break(ch: char) -> bool {
+pub const fn is_soft_wrap_break(ch: char) -> bool {
     matches!(
         ch,
         '/' | '\\'
@@ -399,11 +405,21 @@ pub fn syntax_style(theme: &Theme, role: SyntaxRole) -> Style {
     if let Some(bg) = &resolved.bg {
         style.bg = Some(Colour::hex(bg));
     }
-    style.bold = resolved.bold;
-    style.dim = resolved.dim;
-    style.italic = resolved.italic;
-    style.underline = resolved.underline;
-    style.reverse = resolved.reverse;
+    if resolved.bold {
+        style = style.bold();
+    }
+    if resolved.dim {
+        style = style.dim();
+    }
+    if resolved.italic {
+        style = style.italic();
+    }
+    if resolved.underline {
+        style = style.underline();
+    }
+    if resolved.reverse {
+        style = style.reverse();
+    }
     style
 }
 
@@ -517,6 +533,92 @@ fn tint(theme: &Theme, other: &str, amount: f64) -> Colour {
     ))
 }
 
+struct DiffTints {
+    add: Colour,
+    remove: Colour,
+    context: Colour,
+}
+
+struct DiffFlushContext<'a> {
+    theme: &'a Theme,
+    default_language: Option<Language>,
+    max_width: usize,
+    tints: DiffTints,
+}
+
+fn flush_diff_lines(
+    out: &mut Vec<DiffLine>,
+    filename: &str,
+    old_lines: &[String],
+    new_lines: &[String],
+    display: &[(char, usize)],
+    context: &DiffFlushContext<'_>,
+) {
+    if display.is_empty() {
+        return;
+    }
+    let theme = context.theme;
+    let language = Language::detect(filename).or(context.default_language);
+    let old_source = old_lines.join("\n");
+    let new_source = new_lines.join("\n");
+    let old_hl = language.map_or_else(
+        || highlighter::highlight_fallback(&old_source),
+        |lang| highlighter::highlight(&old_source, lang),
+    );
+    let new_hl = language.map_or_else(
+        || highlighter::highlight_fallback(&new_source),
+        |lang| highlighter::highlight(&new_source, lang),
+    );
+    for (kind, index) in display {
+        let source = match kind {
+            '-' => old_hl.get(*index),
+            '+' => new_hl.get(*index),
+            _ => new_hl.get(*index).or_else(|| old_hl.get(*index)),
+        };
+        let mut spans = Vec::new();
+        let bg_colour = match kind {
+            '+' => Some(context.tints.add),
+            '-' => Some(context.tints.remove),
+            _ => Some(context.tints.context),
+        };
+        let gutter_base = match kind {
+            '+' => fg(theme, "diff-add").bold(),
+            '-' => fg(theme, "diff-remove").bold(),
+            _ => fg(theme, "muted"),
+        };
+        let gutter = Style {
+            fg: gutter_base.fg,
+            bg: bg_colour,
+            attrs: gutter_base.attrs,
+        };
+        spans.push((format!("{kind} "), gutter));
+        let mut used = 2usize;
+        if let Some(line) = source {
+            for (text, role) in line {
+                let mut style =
+                    role.map_or_else(|| fg(theme, "text"), |role| syntax_style(theme, role));
+                style.bg = bg_colour;
+                let chunk_w = width(text);
+                if used + chunk_w > context.max_width {
+                    let remaining = context.max_width.saturating_sub(used);
+                    let clipped = clip(text, remaining);
+                    if !clipped.is_empty() {
+                        spans.push((clipped, style));
+                    }
+                    break;
+                }
+                used += chunk_w;
+                spans.push((text.clone(), style));
+            }
+        }
+        out.push(DiffLine {
+            gutter: *kind,
+            spans,
+            background: bg_colour,
+        });
+    }
+}
+
 /// Parse a unified diff and syntax-highlight both sides per hunk/file.
 ///
 /// Old and new sides are parsed separately so multi-line constructs retain
@@ -535,83 +637,23 @@ pub fn highlighted_diff_lines(
     let mut old_lines: Vec<String> = Vec::new();
     let mut new_lines: Vec<String> = Vec::new();
     let mut display: Vec<(char, usize)> = Vec::new();
-    let tint_add = tint(theme, &theme.tokens.diff_add, 0.16);
-    let tint_remove = tint(theme, &theme.tokens.diff_remove, 0.16);
-    let tint_context = Colour::hex(&theme.tokens.surface);
-
-    let flush = |out: &mut Vec<DiffLine>,
-                 filename: &str,
-                 old_lines: &[String],
-                 new_lines: &[String],
-                 display: &[(char, usize)]| {
-        if display.is_empty() {
-            return;
-        }
-        let language = Language::detect(filename).or(default_language);
-        let old_source = old_lines.join("\n");
-        let new_source = new_lines.join("\n");
-        let old_hl = language.map_or_else(
-            || highlighter::highlight_fallback(&old_source),
-            |lang| highlighter::highlight(&old_source, lang),
-        );
-        let new_hl = language.map_or_else(
-            || highlighter::highlight_fallback(&new_source),
-            |lang| highlighter::highlight(&new_source, lang),
-        );
-        for (kind, index) in display {
-            let source = match kind {
-                '-' => old_hl.get(*index),
-                '+' => new_hl.get(*index),
-                _ => new_hl.get(*index).or_else(|| old_hl.get(*index)),
-            };
-            let mut spans = Vec::new();
-            let bg_colour = match kind {
-                '+' => Some(tint_add),
-                '-' => Some(tint_remove),
-                _ => Some(tint_context),
-            };
-            let gutter_base = match kind {
-                '+' => fg(theme, "diff-add").bold(),
-                '-' => fg(theme, "diff-remove").bold(),
-                _ => fg(theme, "muted"),
-            };
-            let mut gutter = Style::default();
-            gutter.fg = gutter_base.fg;
-            gutter.bg = bg_colour;
-            gutter.bold = gutter_base.bold;
-            spans.push((format!("{kind} "), gutter));
-            let mut used = 2usize;
-            if let Some(line) = source {
-                for (text, role) in line {
-                    let mut style =
-                        role.map_or_else(|| fg(theme, "text"), |role| syntax_style(theme, role));
-                    style.bg = bg_colour;
-                    let chunk_w = width(text);
-                    if used + chunk_w > max_width {
-                        let remaining = max_width.saturating_sub(used);
-                        let clipped = clip(text, remaining);
-                        if !clipped.is_empty() {
-                            spans.push((clipped, style));
-                        }
-                        break;
-                    }
-                    used += chunk_w;
-                    spans.push((text.clone(), style));
-                }
-            }
-            out.push(DiffLine {
-                gutter: *kind,
-                spans,
-                background: bg_colour,
-            });
-        }
+    let context = DiffFlushContext {
+        theme,
+        default_language,
+        max_width,
+        tints: DiffTints {
+            add: tint(theme, &theme.tokens.diff_add, 0.16),
+            remove: tint(theme, &theme.tokens.diff_remove, 0.16),
+            context: Colour::hex(&theme.tokens.surface),
+        },
     };
-
     for raw in diff.lines() {
         if let Some(rest) = raw.strip_prefix("+++ b/") {
-            filename = rest.trim().to_owned();
+            rest.trim().clone_into(&mut filename);
         } else if raw.starts_with("diff --git ") {
-            flush(&mut out, &filename, &old_lines, &new_lines, &display);
+            flush_diff_lines(
+                &mut out, &filename, &old_lines, &new_lines, &display, &context,
+            );
             old_lines.clear();
             new_lines.clear();
             display.clear();
@@ -620,10 +662,12 @@ pub fn highlighted_diff_lines(
                 .last()
                 .and_then(|p| p.strip_prefix("b/"))
             {
-                filename = b.to_owned();
+                b.clone_into(&mut filename);
             }
         } else if raw.starts_with("@@") {
-            flush(&mut out, &filename, &old_lines, &new_lines, &display);
+            flush_diff_lines(
+                &mut out, &filename, &old_lines, &new_lines, &display, &context,
+            );
             old_lines.clear();
             new_lines.clear();
             display.clear();
@@ -655,7 +699,9 @@ pub fn highlighted_diff_lines(
             display.push((' ', idx));
         }
     }
-    flush(&mut out, &filename, &old_lines, &new_lines, &display);
+    flush_diff_lines(
+        &mut out, &filename, &old_lines, &new_lines, &display, &context,
+    );
     out
 }
 
@@ -679,15 +725,13 @@ pub fn write_spans(
     column
 }
 
-/// Index selected in a list, clamped to the available length.
-
 /// Format an integer with comma thousands separators.
 #[must_use]
 pub fn thousands(value: u64) -> String {
     let raw = value.to_string();
     let mut out = String::new();
     for (index, ch) in raw.chars().enumerate() {
-        if index > 0 && (raw.len() - index) % 3 == 0 {
+        if index > 0 && (raw.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -695,6 +739,7 @@ pub fn thousands(value: u64) -> String {
     out
 }
 
+/// Index selected in a list, clamped to the available length.
 #[must_use]
 pub fn selected_index(selected: usize, len: usize) -> usize {
     selected.min(len.saturating_sub(1))

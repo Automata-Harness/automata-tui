@@ -1,75 +1,11 @@
-// Recovered TUI client code predates strict clippy adoption; covered by TUI gate tests.
-#![allow(
-    clippy::assert_is_empty,
-    clippy::assigning_clones,
-    clippy::bool_assert_comparison,
-    clippy::bool_to_int_with_if,
-    clippy::branches_sharing_code,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::collapsible_if,
-    clippy::collapsible_match,
-    dead_code,
-    clippy::derivable_impls,
-    clippy::doc_link_with_quotes,
-    clippy::doc_markdown,
-    clippy::double_must_use,
-    clippy::empty_line_after_doc_comments,
-    clippy::expect_used,
-    clippy::field_reassign_with_default,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::future_not_send,
-    clippy::if_not_else,
-    clippy::if_same_then_else,
-    clippy::items_after_statements,
-    clippy::manual_assert_eq,
-    clippy::manual_checked_ops,
-    clippy::manual_clamp,
-    clippy::manual_div_ceil,
-    clippy::manual_is_multiple_of,
-    clippy::manual_is_variant_and,
-    clippy::map_unwrap_or,
-    clippy::match_like_matches_macro,
-    clippy::match_same_arms,
-    clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
-    clippy::needless_borrow,
-    clippy::needless_continue,
-    clippy::needless_pass_by_ref_mut,
-    clippy::needless_pass_by_value,
-    clippy::nonminimal_bool,
-    clippy::option_if_let_else,
-    clippy::or_fun_call,
-    clippy::redundant_clone,
-    clippy::semicolon_if_nothing_returned,
-    clippy::significant_drop_in_scrutinee,
-    clippy::significant_drop_tightening,
-    clippy::single_char_pattern,
-    clippy::single_match_else,
-    clippy::struct_excessive_bools,
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::uninlined_format_args,
-    clippy::unnested_or_patterns,
-    clippy::unnecessary_join,
-    clippy::unreadable_literal,
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    clippy::unwrap_used,
-    clippy::useless_format,
-    clippy::useless_let_if_seq
-)]
-
 use automata_tui::{
     CellBuffer, render_snapshot, render_snapshot_coloured, render_snapshot_themed,
     render_snapshot_with_modal,
 };
-use automata_web::test_state;
+mod common;
 
 fn showcase() -> serde_json::Value {
-    let mut snapshot = test_state(0).snapshot();
+    let mut snapshot = common::showcase_snapshot();
     // Pin plugin contributions so golden frames do not depend on whether the
     // sibling Go plugin binary was built in the local checkout.
     if let Some(object) = snapshot.as_object_mut() {
@@ -187,7 +123,7 @@ fn dirty_diff_only_reaches_changed_cells() {
     let mut after = before.clone();
     after.set(2, 2, 'X', automata_tui::Style::default());
     let diff = after.ansi_diff(&before);
-    assert!(diff.contains("X"));
+    assert!(diff.contains('X'));
     assert!(diff.len() < 64, "diff should be tiny, got {diff:?}");
     assert_eq!(after.diff(&before), vec![(2, 2)]);
 }
@@ -253,8 +189,8 @@ fn layout_styles_are_distinct_and_fit() {
     }
     // Fully custom StyleSpec definitions still change the layout.
     let mut custom_view = automata_tui::ViewState::default();
-    custom_view.style_spec =
-        automata_tui::style::StyleSpec::builtin("paper-editorial").expect("editorial layout");
+    custom_view.style_spec = automata_tui::style::StyleSpec::builtin("paper-editorial")
+        .unwrap_or_else(|| panic!("editorial layout"));
     custom_view.style_spec.name = String::from("custom-reading");
     let custom =
         automata_tui::render_snapshot_view(&snapshot, 120, 36, "pulse", "signal", &custom_view);
@@ -312,7 +248,7 @@ fn bundled_skins_match_golden_frames() {
     let text = format!("{}\n", buffer.as_text());
     let path = dir.join(format!("{skin}-120x36.ansi"));
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &text).expect("write golden");
+        std::fs::write(&path, &text).unwrap_or_else(|_| panic!("write golden"));
     }
     let expected = std::fs::read_to_string(&path)
         .unwrap_or_else(|_| panic!("missing golden frame {}", path.display()));

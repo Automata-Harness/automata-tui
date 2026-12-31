@@ -35,7 +35,7 @@ impl From<String> for KeyBinding {
                 }
             }
             if valid {
-                key = parts[parts.len() - 1].to_owned();
+                parts[parts.len() - 1].clone_into(&mut key);
             }
         }
         Self {
@@ -354,8 +354,8 @@ mod tests {
         assert!(map.model_cycle.matches(KeyCode::F(2), KeyModifiers::NONE));
         let path = std::path::PathBuf::from("/tmp/opencode")
             .join(format!("automata-keymap-{}.json", std::process::id()));
-        std::fs::write(&path, r#"{"palette":"ctrl+k","help":"f2","artifact":"ctrl+o","quit":"ctrl+q","cancel":"esc","submit":"enter","new_session":"ctrl+n","toggle_sidebar":"ctrl+b","style_cycle":"ctrl+t"}"#).unwrap();
-        let custom = Keymap::load(Some(&path)).expect("custom keymap");
+        std::fs::write(&path, r#"{"palette":"ctrl+k","help":"f2","artifact":"ctrl+o","quit":"ctrl+q","cancel":"esc","submit":"enter","new_session":"ctrl+n","toggle_sidebar":"ctrl+b","style_cycle":"ctrl+t"}"#).unwrap_or_else(|_| panic!("unexpected Err"));
+        let custom = Keymap::load(Some(&path)).unwrap_or_else(|_| panic!("custom keymap"));
         assert!(
             custom
                 .palette
@@ -382,7 +382,8 @@ mod tests {
             map.undo_rewind
                 .matches(KeyCode::Char('u'), KeyModifiers::ALT)
         );
-        let custom: Keymap = serde_json::from_str(r#"{"send_now":"ctrl+s"}"#).expect("keymap");
+        let custom: Keymap =
+            serde_json::from_str(r#"{"send_now":"ctrl+s"}"#).unwrap_or_else(|_| panic!("keymap"));
         assert!(
             custom
                 .send_now

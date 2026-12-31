@@ -202,6 +202,31 @@ pub struct Glyphs {
     pub tab_icons: [&'static str; 7],
 }
 
+/// A configuration boolean that keeps the flat `true`/`false` wire format in
+/// style files while giving the field its own type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Flag(bool);
+
+impl Flag {
+    /// Enabled.
+    pub const ON: Self = Self(true);
+    /// Disabled.
+    pub const OFF: Self = Self(false);
+
+    /// Whether the flag is enabled.
+    #[must_use]
+    pub const fn is_on(self) -> bool {
+        self.0
+    }
+}
+
+impl Default for Flag {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
 /// One layout and chrome style definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,7 +241,7 @@ pub struct StyleSpec {
     pub description: String,
     /// Whether the sidebar is shown when there is room.
     #[serde(default = "default_true")]
-    pub sidebar: bool,
+    pub sidebar: Flag,
     /// Sidebar / left-rail width in columns.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: usize,
@@ -225,13 +250,13 @@ pub struct StyleSpec {
     pub sidebar_min_width: usize,
     /// Whether the footer shows key hints.
     #[serde(default = "default_true")]
-    pub footer_hints: bool,
+    pub footer_hints: Flag,
     /// Top tab strip or left vertical rail.
     #[serde(default)]
     pub navigation: Navigation,
     /// Persistent right-hand inspector (Orchid Blueprint).
     #[serde(default)]
-    pub inspector: bool,
+    pub inspector: Flag,
     /// Inspector width in columns.
     #[serde(default = "default_inspector_width")]
     pub inspector_width: usize,
@@ -273,40 +298,40 @@ pub struct StyleSpec {
     pub repl_style: ReplStyle,
     /// Show a line-number gutter in the transcript.
     #[serde(default)]
-    pub line_numbers: bool,
+    pub line_numbers: Flag,
     /// Render section labels in upper case.
     #[serde(default = "default_true")]
-    pub upper_labels: bool,
+    pub upper_labels: Flag,
 }
 
-fn default_true() -> bool {
-    true
+const fn default_true() -> Flag {
+    Flag::ON
 }
 
-fn default_sidebar_width() -> usize {
+const fn default_sidebar_width() -> usize {
     28
 }
 
-fn default_sidebar_min_width() -> usize {
+const fn default_sidebar_min_width() -> usize {
     100
 }
 
-fn default_inspector_width() -> usize {
+const fn default_inspector_width() -> usize {
     34
 }
 
 impl Default for StyleSpec {
     fn default() -> Self {
-        Self::builtin("pulse").unwrap_or(Self {
+        Self::builtin("pulse").unwrap_or_else(|| Self {
             name: String::from("pulse"),
             label: String::from("Pulse"),
             description: String::new(),
-            sidebar: false,
+            sidebar: Flag::OFF,
             sidebar_width: 28,
             sidebar_min_width: 100,
-            footer_hints: true,
+            footer_hints: Flag::ON,
             navigation: Navigation::TopTabs,
-            inspector: false,
+            inspector: Flag::OFF,
             inspector_width: 34,
             content_width: 0,
             header: HeaderStyle::Bar,
@@ -320,9 +345,38 @@ impl Default for StyleSpec {
             bubble: BubbleStyle::Right,
             code_style: CodeStyle::Ruled,
             repl_style: ReplStyle::Notebook,
-            line_numbers: false,
-            upper_labels: true,
+            line_numbers: Flag::OFF,
+            upper_labels: Flag::ON,
         })
+    }
+}
+
+fn builtin_seed(name: &str) -> StyleSpec {
+    StyleSpec {
+        name: name.to_owned(),
+        label: String::new(),
+        description: String::new(),
+        sidebar: Flag::ON,
+        sidebar_width: 28,
+        sidebar_min_width: 100,
+        footer_hints: Flag::ON,
+        navigation: Navigation::TopTabs,
+        inspector: Flag::OFF,
+        inspector_width: 34,
+        content_width: 0,
+        header: HeaderStyle::Bar,
+        tabs: TabStyle::Inline,
+        divider: DividerStyle::Rule,
+        sidebar_style: SidebarStyle::Panel,
+        composer: ComposerStyle::Box,
+        footer: FooterStyle::Plain,
+        density: Density::Comfy,
+        glyph_set: GlyphSet::Geometric,
+        bubble: BubbleStyle::Right,
+        code_style: CodeStyle::Ruled,
+        repl_style: ReplStyle::Notebook,
+        line_numbers: Flag::OFF,
+        upper_labels: Flag::ON,
     }
 }
 
@@ -334,37 +388,12 @@ impl StyleSpec {
     /// unit tests and direct renderers keep working.
     #[must_use]
     pub fn builtin(name: &str) -> Option<Self> {
-        let mut style = Self {
-            name: name.to_owned(),
-            label: String::new(),
-            description: String::new(),
-            sidebar: true,
-            sidebar_width: 28,
-            sidebar_min_width: 100,
-            footer_hints: true,
-            navigation: Navigation::TopTabs,
-            inspector: false,
-            inspector_width: 34,
-            content_width: 0,
-            header: HeaderStyle::Bar,
-            tabs: TabStyle::Inline,
-            divider: DividerStyle::Rule,
-            sidebar_style: SidebarStyle::Panel,
-            composer: ComposerStyle::Box,
-            footer: FooterStyle::Plain,
-            density: Density::Comfy,
-            glyph_set: GlyphSet::Geometric,
-            bubble: BubbleStyle::Right,
-            code_style: CodeStyle::Ruled,
-            repl_style: ReplStyle::Notebook,
-            line_numbers: false,
-            upper_labels: true,
-        };
+        let mut style = builtin_seed(name);
         match name {
             "loom" => style.label = String::from("Loom"),
             "folio" => {
                 style.label = String::from("Folio");
-                style.sidebar = false;
+                style.sidebar = Flag::OFF;
                 style.sidebar_style = SidebarStyle::None;
                 style.content_width = 104;
                 style.header = HeaderStyle::Editorial;
@@ -384,7 +413,7 @@ impl StyleSpec {
                 style.composer = ComposerStyle::Rule;
                 style.density = Density::Compact;
                 style.bubble = BubbleStyle::Left;
-                style.line_numbers = true;
+                style.line_numbers = Flag::ON;
             }
             "ayu-slate" => {
                 style.label = String::from("Ayu Slate");
@@ -395,7 +424,7 @@ impl StyleSpec {
             "paper-editorial" => {
                 style.label = String::from("Paper Editorial");
                 style.description = String::from("Warm paper reading room with terracotta accent");
-                style.sidebar = false;
+                style.sidebar = Flag::OFF;
                 style.sidebar_style = SidebarStyle::None;
                 style.content_width = 104;
                 style.header = HeaderStyle::Editorial;
@@ -416,13 +445,13 @@ impl StyleSpec {
                 style.composer = ComposerStyle::Rule;
                 style.density = Density::Compact;
                 style.bubble = BubbleStyle::Left;
-                style.line_numbers = true;
+                style.line_numbers = Flag::ON;
             }
             "pulse" => {
                 style.label = String::from("Pulse");
                 style.description =
                     String::from("Black chassis, cyan-magenta statusline and one inset panel");
-                style.sidebar = false;
+                style.sidebar = Flag::OFF;
                 style.sidebar_style = SidebarStyle::None;
                 style.content_width = 112;
                 style.tabs = TabStyle::Inline;
@@ -430,7 +459,7 @@ impl StyleSpec {
                 style.footer = FooterStyle::Bar;
                 style.glyph_set = GlyphSet::Minimal;
                 style.bubble = BubbleStyle::Left;
-                style.upper_labels = false;
+                style.upper_labels = Flag::OFF;
             }
             "orchid-blueprint" => {
                 style.label = String::from("Orchid Blueprint");
@@ -439,7 +468,7 @@ impl StyleSpec {
                 style.navigation = Navigation::LeftRail;
                 style.tabs = TabStyle::Rail;
                 style.header = HeaderStyle::Fields;
-                style.inspector = true;
+                style.inspector = Flag::ON;
                 style.inspector_width = 36;
                 style.sidebar_style = SidebarStyle::Rail;
             }
@@ -450,7 +479,7 @@ impl StyleSpec {
 
     /// Resolved glyph set for this style.
     #[must_use]
-    pub fn glyphs(&self) -> Glyphs {
+    pub const fn glyphs(&self) -> Glyphs {
         match self.glyph_set {
             GlyphSet::Geometric => Glyphs {
                 brand: "◆",
@@ -513,7 +542,7 @@ impl StyleSpec {
 
     /// Divider glyph for this style.
     #[must_use]
-    pub fn divider_char(&self) -> Option<char> {
+    pub const fn divider_char(&self) -> Option<char> {
         match self.divider {
             DividerStyle::Rule | DividerStyle::Hairline => Some('─'),
             DividerStyle::Dashed => Some('┄'),
@@ -603,13 +632,12 @@ pub fn bundled_skins() -> Vec<StyleSpec> {
     value
         .get("styles")
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter_map(|item| serde_json::from_value(item.clone()).ok())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 impl StyleCatalog {
@@ -668,7 +696,7 @@ impl StyleCatalog {
     /// Returns a validation message.
     pub fn insert(&mut self, style: StyleSpec) -> Result<(), String> {
         style.validate()?;
-        if style.sidebar || style.inspector {
+        if style.sidebar.is_on() || style.inspector.is_on() {
             return Err(format!(
                 "style '{}' uses the retired sidebar layout; use the Pulse layout",
                 style.name
@@ -722,35 +750,32 @@ fn parse_style_file(path: &Path, text: &str) -> Result<Vec<StyleSpec>, String> {
         styles: Vec<StyleSpec>,
     }
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    match extension {
-        "toml" => {
-            let wrapper: Wrapper = toml::from_str(text).map_err(|error| error.to_string())?;
+    if extension == "toml" {
+        let wrapper: Wrapper = toml::from_str(text).map_err(|error| error.to_string())?;
+        Ok(wrapper.styles)
+    } else {
+        let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if value.is_array() {
+            serde_json::from_value(value).map_err(|error| error.to_string())
+        } else {
+            let wrapper: Wrapper =
+                serde_json::from_value(value).map_err(|error| error.to_string())?;
             Ok(wrapper.styles)
-        }
-        _ => {
-            let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-            if value.is_array() {
-                serde_json::from_value(value).map_err(|error| error.to_string())
-            } else {
-                let wrapper: Wrapper =
-                    serde_json::from_value(value).map_err(|error| error.to_string())?;
-                Ok(wrapper.styles)
-            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplStyle, StyleCatalog, StyleSpec};
+    use super::{Flag, ReplStyle, StyleCatalog, StyleSpec};
 
     #[test]
     fn builtins_cycle_and_validate() {
         let catalog = StyleCatalog::bundled();
         assert_eq!(catalog.names(), vec!["pulse"]);
         assert_eq!(catalog.next("pulse"), "pulse");
-        let pulse = StyleSpec::builtin("pulse").expect("pulse");
-        assert!(!pulse.sidebar);
+        let pulse = StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("pulse"));
+        assert!(!pulse.sidebar.is_on());
         assert_eq!(catalog.names().first().copied(), Some("pulse"));
     }
 
@@ -759,12 +784,14 @@ mod tests {
         let catalog = StyleCatalog::bundled();
         assert_eq!(catalog.names(), vec!["pulse"]);
         let mut custom = catalog.clone();
-        let mut style = StyleSpec::builtin("pulse").expect("pulse");
+        let mut style = StyleSpec::builtin("pulse").unwrap_or_else(|| panic!("pulse"));
         style.name = String::from("custom-reading");
         style.label = String::from("Custom Reading");
-        style.upper_labels = true;
-        style.footer_hints = false;
-        custom.insert(style).expect("custom style inserts");
+        style.upper_labels = Flag::ON;
+        style.footer_hints = Flag::OFF;
+        custom
+            .insert(style)
+            .unwrap_or_else(|_| panic!("custom style inserts"));
         assert!(custom.get("custom-reading").is_some());
         assert_eq!(custom.next("pulse"), "custom-reading");
         for retired in [
@@ -788,7 +815,8 @@ mod tests {
         assert_eq!(ReplStyle::parse("compact"), Some(ReplStyle::Instrument));
         assert_eq!(ReplStyle::parse("unknown"), None);
         assert_eq!(
-            serde_json::to_string(&ReplStyle::Ledger).expect("serialize repl style"),
+            serde_json::to_string(&ReplStyle::Ledger)
+                .unwrap_or_else(|_| panic!("serialize repl style")),
             "\"ledger\""
         );
     }
@@ -800,13 +828,13 @@ mod tests {
             .insert(StyleSpec {
                 name: String::from("compact"),
                 label: String::from("Compact"),
-                sidebar: false,
+                sidebar: Flag::OFF,
                 sidebar_width: 22,
                 sidebar_min_width: 90,
-                footer_hints: false,
+                footer_hints: Flag::OFF,
                 ..StyleSpec::default()
             })
-            .expect("valid style");
+            .unwrap_or_else(|_| panic!("valid style"));
         assert_eq!(catalog.names().last().copied(), Some("compact"));
         let bad = catalog.insert(StyleSpec {
             name: String::from("bad name"),

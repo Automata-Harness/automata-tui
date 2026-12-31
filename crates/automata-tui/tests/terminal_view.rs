@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! T-13 TUI terminal view state/golden tests.
 
-#![allow(clippy::expect_used, clippy::field_reassign_with_default)]
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -11,7 +9,14 @@ use automata_tui::tabs::Tab;
 use automata_tui::{ViewState, render_snapshot, render_snapshot_view, render_snapshot_view_frame};
 use serde_json::{Value, json};
 
-fn snapshot(observer: bool) -> Value {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Observer {
+    Owner,
+    Observer,
+}
+
+fn snapshot(observer: Observer) -> Value {
+    let observer = matches!(observer, Observer::Observer);
     let mut value = json!({
         "epoch": 1,
         "revision": 2,
@@ -79,7 +84,8 @@ fn snapshot(observer: bool) -> Value {
 fn view(tab: Tab) -> ViewState {
     let mut view = ViewState::default();
     view.tab = tab;
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate")
+        .unwrap_or_else(|| panic!("bundled ayu-slate style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
@@ -90,7 +96,7 @@ fn view(tab: Tab) -> ViewState {
 
 #[test]
 fn terminal_view_golden_and_states() {
-    let owner = snapshot(false);
+    let owner = snapshot(Observer::Owner);
     let first = render_snapshot(&owner, 120, 48, "ayu-slate");
     let second = render_snapshot(&owner, 120, 48, "ayu-slate");
     let text = first.as_text();
@@ -165,15 +171,15 @@ fn terminal_view_golden_and_states() {
     let golden =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/terminal-view-120x48.txt");
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        fs::write(&golden, &repl_text).expect("write terminal golden");
+        fs::write(&golden, &repl_text).unwrap_or_else(|_| panic!("write terminal golden"));
     }
-    let expected = fs::read_to_string(&golden).expect("read terminal golden");
+    let expected = fs::read_to_string(&golden).unwrap_or_else(|_| panic!("read terminal golden"));
     assert_eq!(repl_text, expected);
 }
 
 #[test]
 fn terminal_repl_styles_render_distinct_chrome() {
-    let owner = snapshot(false);
+    let owner = snapshot(Observer::Owner);
     let render = |style| {
         let mut view_state = view(Tab::Repl);
         view_state.repl_style_override = Some(style);
@@ -197,7 +203,7 @@ fn terminal_repl_styles_render_distinct_chrome() {
 
 #[test]
 fn observer_has_no_input_affordance_and_repl_tab_uses_terminal_view() {
-    let observer = snapshot(true);
+    let observer = snapshot(Observer::Observer);
     let view_state = view(Tab::Conversation);
     let (buffer, hitmap) =
         render_snapshot_view_frame(&observer, 120, 48, "ayu-slate", "ayu-slate", &view_state);
@@ -233,7 +239,7 @@ fn observer_has_no_input_affordance_and_repl_tab_uses_terminal_view() {
 
 #[test]
 fn terminal_rework_switcher_replay_resize_themes_and_observer() {
-    let owner = snapshot(false);
+    let owner = snapshot(Observer::Owner);
     for (width, height, style, theme) in [
         (120, 48, "ayu-slate", "ayu-slate"),
         (120, 48, "loom", "ayu-light"),
@@ -245,7 +251,7 @@ fn terminal_rework_switcher_replay_resize_themes_and_observer() {
             automata_tui::custom::UiCatalogs::bundled()
                 .themes
                 .get(theme)
-                .expect("theme")
+                .unwrap_or_else(|_| panic!("theme"))
                 .clone(),
         );
         view_state
@@ -295,7 +301,7 @@ fn terminal_rework_switcher_replay_resize_themes_and_observer() {
         }
     }
     let mut observer_view = view(Tab::Repl);
-    let observer = snapshot(true);
+    let observer = snapshot(Observer::Observer);
     let (buffer, hitmap) =
         render_snapshot_view_frame(&observer, 120, 48, "ayu-slate", "ayu-slate", &observer_view);
     let text = buffer.as_text();
@@ -347,7 +353,7 @@ fn terminal_view_bounds_events_and_plugin_region_overlay() {
         automata_tui::custom::UiCatalogs::bundled()
             .themes
             .get("ayu-dark")
-            .expect("ayu-dark")
+            .unwrap_or_else(|_| panic!("ayu-dark"))
             .clone(),
     );
     let bounded_text =
@@ -357,7 +363,7 @@ fn terminal_view_bounds_events_and_plugin_region_overlay() {
         "bounded rendering notice missing:\n{bounded_text}"
     );
 
-    let owner = snapshot(false);
+    let owner = snapshot(Observer::Owner);
     let overlay = automata_ui::regions::overlay_from_nodes(&json!([{
         "id": "transcript",
         "kind": "text",
@@ -365,8 +371,9 @@ fn terminal_view_bounds_events_and_plugin_region_overlay() {
         "text": "T33 overlay text",
         "hints": {"tui.token.bg": "surface", "tui.aria-label": "Transcript"}
     }]))
-    .expect("valid region overlay");
-    let merged = automata_ui::regions::merge_overlay(&overlay).expect("merged overlay");
+    .unwrap_or_else(|_| panic!("valid region overlay"));
+    let merged =
+        automata_ui::regions::merge_overlay(&overlay).unwrap_or_else(|_| panic!("merged overlay"));
     assert!(merged.replaced.contains(&String::from("transcript")));
     view_state.region_overlay = Some(overlay);
     let overlay_text =
@@ -380,7 +387,8 @@ fn terminal_view_bounds_events_and_plugin_region_overlay() {
         "kind": "modal",
         "text": "claimed"
     }]))
-    .expect_err("protected region overlay must fail closed");
+    .err()
+    .unwrap_or_else(|| panic!("protected region overlay must fail closed"));
     assert_eq!(protected.code(), "document.protected_region");
     let invalid = automata_ui::regions::overlay_from_nodes(&json!([{
         "id": "transcript",
@@ -388,6 +396,7 @@ fn terminal_view_bounds_events_and_plugin_region_overlay() {
         "text": "bad",
         "hints": {"tui.token.bg": "#ff0000"}
     }]))
-    .expect_err("raw colour token override must fail closed");
+    .err()
+    .unwrap_or_else(|| panic!("raw colour token override must fail closed"));
     assert_eq!(invalid.code(), "document.invalid_field");
 }

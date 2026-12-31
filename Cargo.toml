@@ -7,7 +7,12 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-publish = false
+publish = true
+repository = "https://github.com/Automata-Harness/automata-tui"
+homepage = "https://github.com/Automata-Harness/automata"
+readme = "README.md"
+keywords = ["automata", "ai", "tui", "terminal"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -21,25 +26,13 @@ expect_used = "deny"
 todo = "deny"
 dbg_macro = "deny"
 
-# R2.33's clippy allow list, and R2.39's strict set. The pedantic and nursery
-# groups are on since R2.39; `priority = 1` keeps each allow above the group
-# that would otherwise re-enable it. `docs/clippy.md` carries the reason and
-# the measured count for every row, and the list is closed: a new allow is a
-# new item.
-# use_self: `Self` and the type name are the same type; 2595 sites, spelling.
-use_self = { level = "allow", priority = 1 }
-# missing_const_for_fn: "could be const" is an optimisation hint on 1190
-# functions, not a defect.
-missing_const_for_fn = { level = "allow", priority = 1 }
-# must_use_candidate: an advisory `#[must_use]` on 536 accessors; a builder
-# that returns a new value is annotated by hand (R2.37).
-must_use_candidate = { level = "allow", priority = 1 }
-# unnecessary_wraps: the test signature the house rules mandate is the bulk of
-# the blocks; the one remaining production site is the documented seam in
-# crates/automata-cli/src/run.rs:819 (docs/clippy.md).
+# R2.39's strict set. The retained workspace allow is `unnecessary_wraps`: the
+# house test signature returns `Result` even when the body cannot fail, and
+# changing the existing tests would be a convention change. Every other
+# suppression is a new item with a measured reason.
 unnecessary_wraps = { level = "allow", priority = 1 }
-# R2.39: the strict set itself. `crates/automata-sandbox-exec` does not inherit
-# this table; its own manifest restates these rows.
+# The pedantic and nursery groups stay on; `priority = 1` keeps the allow above
+# the group that would otherwise re-enable it.
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 

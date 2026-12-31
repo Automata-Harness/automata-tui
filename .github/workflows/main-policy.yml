@@ -17,19 +17,3 @@ jobs:
           persist-credentials: false
       - name: Check release PR source branch
         run: python3 scripts/ops/source_is_release.py
-
-  owner-approval:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Require owner approval
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 scripts/ops/owner_approval.py

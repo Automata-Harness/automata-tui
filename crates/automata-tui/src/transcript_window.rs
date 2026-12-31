@@ -227,10 +227,10 @@ pub(crate) fn fetch_page(
         .trim_end_matches('/')
         .parse()
         .map_err(|_| format!("invalid backend port in `{url}`"))?;
-    let path = match before {
-        Some(before) => format!("/api/tui/transcript?before={before}&limit={limit}"),
-        None => format!("/api/tui/transcript?limit={limit}"),
-    };
+    let path = before.map_or_else(
+        || format!("/api/tui/transcript?limit={limit}"),
+        |before| format!("/api/tui/transcript?before={before}&limit={limit}"),
+    );
     let mut stream = TcpStream::connect((host, port))
         .map_err(|error| format!("transcript page connect: {error}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -268,7 +268,13 @@ mod tests {
         json!({"type": "say", "id": format!("b-{index}"), "text": text})
     }
 
-    fn state(session: &str, start: usize, total: usize, blocks: Vec<Value>) -> Value {
+    fn state(
+        session: &str,
+        start: usize,
+        total: usize,
+        blocks: impl IntoIterator<Item = Value>,
+    ) -> Value {
+        let blocks: Vec<Value> = blocks.into_iter().collect();
         json!({
             "transcript_windowed": true,
             "transcript_start": start,
@@ -280,10 +286,12 @@ mod tests {
 
     #[test]
     fn merge_keeps_older_pages_and_overlays_the_new_tail() {
-        let mut previous = state("s1", 0, 6, (0..6).map(|i| block(i, "old")).collect());
-        let mut next = state("s1", 4, 8, (4..8).map(|i| block(i, "new")).collect());
+        let mut previous = state("s1", 0, 6, (0..6).map(|i| block(i, "old")));
+        let mut next = state("s1", 4, 8, (4..8).map(|i| block(i, "new")));
         merge_state_transcript(&mut previous, &mut next);
-        let blocks = next["transcript"].as_array().expect("blocks");
+        let blocks = next["transcript"]
+            .as_array()
+            .unwrap_or_else(|| panic!("blocks"));
         assert_eq!(transcript_start(&next), 0);
         assert_eq!(transcript_total(&next), 8);
         assert_eq!(blocks.len(), 8);
@@ -293,19 +301,31 @@ mod tests {
 
     #[test]
     fn merge_resets_after_a_rewind_or_session_switch() {
-        let mut previous = state("s1", 0, 6, (0..6).map(|i| block(i, "old")).collect());
-        let mut rewound = state("s1", 2, 4, (2..4).map(|i| block(i, "new")).collect());
+        let mut previous = state("s1", 0, 6, (0..6).map(|i| block(i, "old")));
+        let mut rewound = state("s1", 2, 4, (2..4).map(|i| block(i, "new")));
         merge_state_transcript(&mut previous, &mut rewound);
-        assert_eq!(rewound["transcript"].as_array().expect("blocks").len(), 2);
+        assert_eq!(
+            rewound["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            2
+        );
         assert_eq!(transcript_start(&rewound), 2);
-        let mut other = state("s2", 1, 3, (1..3).map(|i| block(i, "new")).collect());
+        let mut other = state("s2", 1, 3, (1..3).map(|i| block(i, "new")));
         merge_state_transcript(&mut previous, &mut other);
-        assert_eq!(other["transcript"].as_array().expect("blocks").len(), 2);
+        assert_eq!(
+            other["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn prepend_page_extends_the_loaded_window_and_block_lookup_uses_global_index() {
-        let mut current = state("s1", 4, 8, (4..8).map(|i| block(i, "tail")).collect());
+        let mut current = state("s1", 4, 8, (4..8).map(|i| block(i, "tail")));
         let page = json!({
             "session": "s1",
             "start": 0,
@@ -315,26 +335,38 @@ mod tests {
         });
         assert_eq!(prepend_transcript_page(&mut current, page), Some(4));
         assert_eq!(transcript_start(&current), 0);
-        assert_eq!(current["transcript"].as_array().expect("blocks").len(), 8);
-        assert_eq!(block_at_index(&current, 2).expect("block")["text"], "older");
-        assert_eq!(block_at_index(&current, 6).expect("block")["text"], "tail");
+        assert_eq!(
+            current["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            8
+        );
+        assert_eq!(
+            block_at_index(&current, 2).unwrap_or_else(|| panic!("block"))["text"],
+            "older"
+        );
+        assert_eq!(
+            block_at_index(&current, 6).unwrap_or_else(|| panic!("block"))["text"],
+            "tail"
+        );
         assert!(block_at_index(&current, 8).is_none());
     }
 
     #[test]
     fn scrolling_pages_stop_at_the_loaded_block_cap() {
-        let current = state("s1", 2, 8, (2..8).map(|i| block(i, "old")).collect());
+        let current = state("s1", 2, 8, (2..8).map(|i| block(i, "old")));
         assert_eq!(loaded_blocks(&current), 6);
         assert!(!may_load_older(&current, 6));
         assert!(may_load_older(&current, 8));
         assert!(!may_load_older(&current, 5));
-        let at_start = state("s1", 0, 6, (0..6).map(|i| block(i, "old")).collect());
+        let at_start = state("s1", 0, 6, (0..6).map(|i| block(i, "old")));
         assert!(!may_load_older(&at_start, 8));
     }
 
     #[test]
     fn prepend_rejects_a_page_from_another_total() {
-        let mut current = state("s1", 4, 8, (4..8).map(|i| block(i, "tail")).collect());
+        let mut current = state("s1", 4, 8, (4..8).map(|i| block(i, "tail")));
         let page = json!({
             "session": "s1",
             "start": 0,
@@ -343,15 +375,23 @@ mod tests {
             "blocks": (0..4).map(|i| block(i, "older")).collect::<Vec<_>>(),
         });
         assert_eq!(prepend_transcript_page(&mut current, page), None);
-        assert_eq!(current["transcript"].as_array().expect("blocks").len(), 4);
+        assert_eq!(
+            current["transcript"]
+                .as_array()
+                .unwrap_or_else(|| panic!("blocks"))
+                .len(),
+            4
+        );
     }
 
     #[test]
     fn trim_head_drops_only_old_blocks_and_advances_start() {
-        let mut current = state("s1", 0, 6, (0..6).map(|i| block(i, "x")).collect());
+        let mut current = state("s1", 0, 6, (0..6).map(|i| block(i, "x")));
         assert!(trim_transcript_head(&mut current, 3));
         assert_eq!(transcript_start(&current), 3);
-        let blocks = current["transcript"].as_array().expect("blocks");
+        let blocks = current["transcript"]
+            .as_array()
+            .unwrap_or_else(|| panic!("blocks"));
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["id"], "b-3");
         assert!(!trim_transcript_head(&mut current, 3));

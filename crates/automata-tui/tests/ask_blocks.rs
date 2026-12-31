@@ -1,14 +1,8 @@
-#![allow(
-    clippy::expect_used,
-    clippy::field_reassign_with_default,
-    clippy::needless_pass_by_value
-)]
-
 //! Operator questions render their options, free-text input, and state.
 
 use automata_tui::{ViewState, render_snapshot_view, render_snapshot_with_modal};
 
-fn snapshot(transcript: serde_json::Value) -> serde_json::Value {
+fn snapshot(transcript: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "status": "permission",
         "style": "ayu-slate",
@@ -23,7 +17,8 @@ fn snapshot(transcript: serde_json::Value) -> serde_json::Value {
 
 fn view() -> ViewState {
     let mut view = ViewState::default();
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate")
+        .unwrap_or_else(|| panic!("bundled ayu-slate style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
@@ -60,7 +55,7 @@ fn overlay_text(rendered: &str) -> String {
 
 #[test]
 fn a_pending_question_renders_options_and_the_modal_chooser() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_1", "action": "operator.ask", "resource": "operator",
          "ask": "Which board is live?", "options": [".automata/todo", ".automata/plan"],
          "state": "pending", "answer": null}
@@ -77,7 +72,7 @@ fn a_pending_question_renders_options_and_the_modal_chooser() {
 
 #[test]
 fn an_open_question_renders_free_text_and_recorded_answers() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_2", "action": "operator.ask", "resource": "operator",
          "ask": "What should I call it?", "options": [], "state": "pending"},
         {"type": "permission", "id": "ask_3", "action": "operator.ask", "resource": "operator",
@@ -95,7 +90,7 @@ fn a_long_question_wraps_inside_the_modal_and_keeps_options_visible() {
     let long = "Cleanup here is destructive and the workspace has no stale todo items in the \
                session store. Everything listed below would be removed permanently, including \
                the durable M1 plan record and the knowledge index, so choose carefully.";
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_long", "action": "operator.ask", "resource": "operator",
          "ask": long,
          "options": ["A) keep the durable plan record and leave every stale file alone",
@@ -116,7 +111,7 @@ fn a_long_question_wraps_inside_the_modal_and_keeps_options_visible() {
 
 #[test]
 fn the_modal_shows_only_the_active_question() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_old", "action": "operator.ask", "resource": "operator",
          "ask": "OLD QUESTION SHOULD NOT SHOW", "options": ["old alpha", "old beta"],
          "state": "answered", "answer": "old alpha"},
@@ -134,7 +129,7 @@ fn the_modal_shows_only_the_active_question() {
 
 #[test]
 fn the_modal_marks_the_selected_option_and_keeps_the_free_text_draft() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_choose", "action": "operator.ask", "resource": "operator",
          "ask": "Pick one", "options": ["first", "second", "third"], "state": "pending"}
     ]));
@@ -152,7 +147,7 @@ fn the_modal_marks_the_selected_option_and_keeps_the_free_text_draft() {
     );
     assert!(modal.contains("Up/Down choose"), "{modal}");
 
-    let free = snapshot(serde_json::json!([
+    let free = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_free", "action": "operator.ask", "resource": "operator",
          "ask": "Type one", "options": [], "state": "pending"}
     ]));
@@ -165,7 +160,7 @@ fn the_modal_marks_the_selected_option_and_keeps_the_free_text_draft() {
 
 #[test]
 fn an_expired_question_is_labeled_expired_not_pending() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_old", "action": "operator.ask", "resource": "operator",
          "ask": "Did you answer?", "options": ["yes", "no"], "state": "expired"}
     ]));
@@ -185,7 +180,7 @@ fn a_long_question_overlay_scrolls_to_reach_the_end() {
         .map(|index| format!("paragraph{index} with enough words to wrap across the overlay"))
         .collect::<Vec<_>>()
         .join(" ");
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "permission", "id": "ask_scroll", "action": "operator.ask", "resource": "operator",
          "ask": long, "options": ["yes", "no"], "state": "pending"}
     ]));

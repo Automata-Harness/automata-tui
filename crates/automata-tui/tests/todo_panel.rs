@@ -2,8 +2,9 @@
 //! Todo, MCP and plugin-contributed tab rendering.
 
 use automata_tui::{CellBuffer, ViewState, render_snapshot_view, render_snapshot_with_modal};
-use automata_web::test_state;
 use serde_json::{Value, json};
+
+mod common;
 
 fn row_text(buffer: &CellBuffer) -> String {
     (0..buffer.height())
@@ -13,7 +14,7 @@ fn row_text(buffer: &CellBuffer) -> String {
 }
 
 fn snapshot() -> Value {
-    let mut snapshot = test_state(0).snapshot();
+    let mut snapshot = common::showcase_snapshot();
     snapshot["style"] = json!("pulse");
     snapshot["theme"] = json!("signal");
     snapshot["plugin_control"] = json!({

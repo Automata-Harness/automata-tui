@@ -1,15 +1,14 @@
 //! Protocol-aware terminal emulation and frame timeline for the TUI MCP.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Value, json};
-use vt100::{
-    Callbacks, Cell, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
-};
+use vt100::{Callbacks, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
 
-use crate::screen::ScreenSnapshot;
+use crate::screen::{IncludeCells, ScreenSnapshot};
 
 const START_SYNC: &[u8] = b"\x1b[?2026h";
 const END_SYNC: &[u8] = b"\x1b[?2026l";
@@ -38,20 +37,20 @@ impl TerminalProfile {
     /// Parse optional `fg` / `bg` hex colour parameters.
     pub fn from_params(params: &Value) -> Self {
         let mut profile = Self::default();
-        if let Some(value) = params.get("fg").and_then(Value::as_str) {
-            if let Some(rgb) = parse_hex_rgb(value) {
-                profile.fg = rgb;
-            }
+        if let Some(value) = params.get("fg").and_then(Value::as_str)
+            && let Some(rgb) = parse_hex_rgb(value)
+        {
+            profile.fg = rgb;
         }
-        if let Some(value) = params.get("bg").and_then(Value::as_str) {
-            if let Some(rgb) = parse_hex_rgb(value) {
-                profile.bg = rgb;
-            }
+        if let Some(value) = params.get("bg").and_then(Value::as_str)
+            && let Some(rgb) = parse_hex_rgb(value)
+        {
+            profile.bg = rgb;
         }
-        if let Some(value) = params.get("cursor_colour").and_then(Value::as_str) {
-            if let Some(rgb) = parse_hex_rgb(value) {
-                profile.cursor = rgb;
-            }
+        if let Some(value) = params.get("cursor_colour").and_then(Value::as_str)
+            && let Some(rgb) = parse_hex_rgb(value)
+        {
+            profile.cursor = rgb;
         }
         profile
     }
@@ -77,6 +76,23 @@ fn parse_hex_rgb(text: &str) -> Option<(u8, u8, u8)> {
     Some((r, g, b))
 }
 
+/// Input-related terminal mode flags.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TerminalInputModes {
+    pub focus_events: bool,
+    pub sgr_pixels: bool,
+    pub synchronized_update: bool,
+}
+
+/// Display-related terminal mode flags.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TerminalDisplayModes {
+    pub alternate_screen: bool,
+    pub cursor_hidden: bool,
+    pub cursor_style: String,
+    pub cursor_blink: bool,
+}
+
 /// Negotiated terminal modes visible to input encoders and tests.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TerminalModes {
@@ -85,17 +101,14 @@ pub struct TerminalModes {
     pub bracketed_paste: bool,
     pub mouse_mode: String,
     pub mouse_encoding: String,
-    pub focus_events: bool,
-    pub sgr_pixels: bool,
-    pub synchronized_update: bool,
+    #[serde(flatten)]
+    pub input: TerminalInputModes,
     pub kitty_keyboard_flags: u32,
-    pub alternate_screen: bool,
-    pub cursor_hidden: bool,
-    pub cursor_style: String,
-    pub cursor_blink: bool,
+    #[serde(flatten)]
+    pub display: TerminalDisplayModes,
 }
 
-fn mouse_mode_name(mode: MouseProtocolMode) -> &'static str {
+const fn mouse_mode_name(mode: MouseProtocolMode) -> &'static str {
     match mode {
         MouseProtocolMode::None => "none",
         MouseProtocolMode::Press => "press",
@@ -105,7 +118,7 @@ fn mouse_mode_name(mode: MouseProtocolMode) -> &'static str {
     }
 }
 
-fn mouse_encoding_name(encoding: MouseProtocolEncoding) -> &'static str {
+const fn mouse_encoding_name(encoding: MouseProtocolEncoding) -> &'static str {
     match encoding {
         MouseProtocolEncoding::Default => "default",
         MouseProtocolEncoding::Utf8 => "utf8",
@@ -113,7 +126,7 @@ fn mouse_encoding_name(encoding: MouseProtocolEncoding) -> &'static str {
     }
 }
 
-fn cursor_style_name(style: CursorStyle) -> (&'static str, bool) {
+const fn cursor_style_name(style: CursorStyle) -> (&'static str, bool) {
     match style {
         CursorStyle::Default => ("default", false),
         CursorStyle::BlinkBlock => ("block", true),
@@ -126,7 +139,7 @@ fn cursor_style_name(style: CursorStyle) -> (&'static str, bool) {
 }
 
 /// Extra protocol state tracked alongside the vt100 grid.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ProtocolState {
     pub title: Option<String>,
     pub icon_name: Option<String>,
@@ -143,29 +156,6 @@ pub struct ProtocolState {
     pub frame_hash: String,
     pub query_count: u64,
     pub reply_count: u64,
-}
-
-#[allow(clippy::derivable_impls)]
-impl Default for ProtocolState {
-    fn default() -> Self {
-        Self {
-            title: None,
-            icon_name: None,
-            clipboard: None,
-            bell_count: 0,
-            visual_bell_count: 0,
-            links: Vec::new(),
-            unhandled: Vec::new(),
-            unhandled_count: 0,
-            extra_modes: BTreeMap::new(),
-            kitty_keyboard_flags: 0,
-            kitty_stack: Vec::new(),
-            frame_seq: 0,
-            frame_hash: String::new(),
-            query_count: 0,
-            reply_count: 0,
-        }
-    }
 }
 
 impl ProtocolState {
@@ -228,12 +218,11 @@ impl Callbacks for TapCallbacks {
     }
 
     fn copy_to_clipboard(&mut self, _: &mut Screen, _ty: &[u8], data: &[u8]) {
-        if let Ok(text) = String::from_utf8(data.to_vec()) {
-            if let Some(decoded) = base64_decode(text.as_bytes()) {
-                if let Ok(mut state) = self.state.lock() {
-                    state.clipboard = Some(String::from_utf8_lossy(&decoded).into_owned());
-                }
-            }
+        if let Ok(text) = String::from_utf8(data.to_vec())
+            && let Some(decoded) = base64_decode(text.as_bytes())
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.clipboard = Some(String::from_utf8_lossy(&decoded).into_owned());
         }
     }
 
@@ -518,8 +507,8 @@ pub fn handle_scanned(state: &mut ProtocolState, scanned: &Scanned) -> Option<Qu
             None
         }
         Scanned::Osc(params) => {
-            let first = params.first().map(String::as_str).unwrap_or("");
-            let second = params.get(1).map(String::as_str).unwrap_or("");
+            let first = params.first().map_or("", String::as_str);
+            let second = params.get(1).map_or("", String::as_str);
             match first {
                 "10" | "11" | "12" if second == "?" => {
                     Some(Query::OscColor(first.parse::<u8>().ok()?))
@@ -555,7 +544,7 @@ pub struct Timeline {
 
 impl Timeline {
     #[must_use]
-    pub fn new(started: Instant) -> Self {
+    pub const fn new(started: Instant) -> Self {
         Self {
             frames: VecDeque::new(),
             started,
@@ -627,7 +616,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 /// Minimal standard base64 decoder for OSC 52 writes.
 #[must_use]
 pub fn base64_decode(bytes: &[u8]) -> Option<Vec<u8>> {
-    fn value(byte: u8) -> Option<u8> {
+    const fn value(byte: u8) -> Option<u8> {
         match byte {
             b'A'..=b'Z' => Some(byte - b'A'),
             b'a'..=b'z' => Some(byte - b'a' + 26),
@@ -775,8 +764,10 @@ impl TerminalCore {
         let screen = self.parser.screen();
         let mut snapshot = ScreenSnapshot::capture(screen);
         let modes = modes_for(screen, state);
-        snapshot.cursor_style.clone_from(&modes.cursor_style);
-        snapshot.cursor_blink = modes.cursor_blink;
+        snapshot
+            .cursor_style
+            .clone_from(&modes.display.cursor_style);
+        snapshot.cursor_blink = modes.display.cursor_blink;
         snapshot.title.clone_from(&state.title);
         snapshot.clipboard.clone_from(&state.clipboard);
         snapshot.bells = state.bell_count;
@@ -819,10 +810,6 @@ impl TerminalCore {
     /// Build the terminal reply for a query sequence.
     #[must_use]
     pub fn answer_query(&self, query: &Query) -> Option<QueryReply> {
-        let state = self
-            .protocol
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let screen = self.parser.screen();
         let (label, bytes) = match query {
             Query::Da1 => ("DA1".to_owned(), "\x1b[?62;22c".to_owned()),
@@ -836,7 +823,13 @@ impl TerminalCore {
                 )
             }
             Query::Decrqm(mode) => {
-                let status = decrqm_status(screen, &state, *mode);
+                let status = {
+                    let state = self
+                        .protocol
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    decrqm_status(screen, &state, *mode)
+                };
                 (format!("DECRQM-{mode}"), format!("\x1b[?{mode};{status}$y"))
             }
             Query::OscColor(index) => {
@@ -857,7 +850,13 @@ impl TerminalCore {
                 } else {
                     selection.as_ref()
                 };
-                let encoded = base64_encode(state.clipboard.as_deref().unwrap_or("").as_bytes());
+                let encoded = {
+                    let state = self
+                        .protocol
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    base64_encode(state.clipboard.as_deref().unwrap_or("").as_bytes())
+                };
                 (
                     "OSC-52-read".to_owned(),
                     format!("\x1b]52;{selection};{encoded}\x1b\\"),
@@ -889,7 +888,7 @@ impl TerminalCore {
 
     /// Whether a synchronized update is currently buffered.
     #[must_use]
-    pub fn sync_active(&self) -> bool {
+    pub const fn sync_active(&self) -> bool {
         self.sync_active
     }
 }
@@ -902,14 +901,18 @@ fn modes_for(screen: &Screen, state: &ProtocolState) -> TerminalModes {
         bracketed_paste: screen.bracketed_paste(),
         mouse_mode: mouse_mode_name(screen.mouse_protocol_mode()).to_owned(),
         mouse_encoding: mouse_encoding_name(screen.mouse_protocol_encoding()).to_owned(),
-        focus_events: state.focus_events(),
-        sgr_pixels: state.sgr_pixels(),
-        synchronized_update: state.synchronized_update(),
+        input: TerminalInputModes {
+            focus_events: state.focus_events(),
+            sgr_pixels: state.sgr_pixels(),
+            synchronized_update: state.synchronized_update(),
+        },
         kitty_keyboard_flags: state.kitty_keyboard_flags,
-        alternate_screen: screen.alternate_screen(),
-        cursor_hidden: screen.hide_cursor(),
-        cursor_style: cursor_style.to_owned(),
-        cursor_blink,
+        display: TerminalDisplayModes {
+            alternate_screen: screen.alternate_screen(),
+            cursor_hidden: screen.hide_cursor(),
+            cursor_style: cursor_style.to_owned(),
+            cursor_blink,
+        },
     }
 }
 
@@ -950,9 +953,28 @@ pub fn color_hex(rgb: (u8, u8, u8)) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)
 }
 
+/// Whether a frame summary includes the full screen snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameDetail {
+    Full,
+    Summary,
+}
+
+impl FrameDetail {
+    const fn is_full(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
+impl From<bool> for FrameDetail {
+    fn from(full: bool) -> Self {
+        if full { Self::Full } else { Self::Summary }
+    }
+}
+
 /// Summary value for a frame record.
 #[must_use]
-pub fn frame_summary(record: &FrameRecord, full: bool) -> Value {
+pub fn frame_summary(record: &FrameRecord, full: FrameDetail) -> Value {
     let screen = &record.screen;
     let mut value = json!({
         "seq": record.seq,
@@ -967,15 +989,15 @@ pub fn frame_summary(record: &FrameRecord, full: bool) -> Value {
         "frame_hash": screen.frame_hash,
         "text": screen.text,
     });
-    if full {
-        value["screen"] = screen.to_json(true);
+    if full.is_full() {
+        value["screen"] = screen.to_json(IncludeCells::Included);
     }
     value
 }
 
 /// Clone a timeline slice for MCP responses.
 #[must_use]
-pub fn timeline_json(timeline: &Timeline, since: u64, limit: usize, full: bool) -> Value {
+pub fn timeline_json(timeline: &Timeline, since: u64, limit: usize, full: FrameDetail) -> Value {
     let frames: Vec<Value> = timeline
         .frames
         .iter()
@@ -1012,18 +1034,15 @@ pub fn escape_visible(bytes: &[u8]) -> String {
             b'\r' => out.push_str("\\r"),
             b'\n' => out.push_str("\\n"),
             0x20..=0x7e => out.push(*byte as char),
-            _ => out.push_str(&format!("\\x{byte:02x}")),
+            _ => {
+                let _ = write!(out, "\\x{byte:02x}");
+            }
         }
     }
     out
 }
 
-/// Unused import guard for Colour/helper compatibility.
-#[allow(dead_code)]
-fn _color_marker(_: Color, _: &Cell, _: Duration) {}
-
 #[cfg(test)]
-#[allow(clippy::assert_is_empty, clippy::similar_names)]
 mod tests {
     use super::*;
 
@@ -1033,10 +1052,10 @@ mod tests {
 
     fn scan(core: &TerminalCore, bytes: &[u8]) -> Vec<Query> {
         let mut scanner = EscapeScanner::new();
-        let scanned = scanner.feed(bytes);
+        let items = scanner.feed(bytes);
         let mut queries = Vec::new();
         if let Ok(mut state) = core.protocol.lock() {
-            for item in &scanned {
+            for item in &items {
                 if let Some(query) = handle_scanned(&mut state, item) {
                     queries.push(query);
                 }
@@ -1050,14 +1069,14 @@ mod tests {
         let mut term = core();
         let bytes = b"\x1b[?2004h\x1b[?1004h\x1b[?1016h\x1b[?2026h\x1b[>3u\x1b[?2026l";
         let queries = scan(&term, bytes);
-        assert!(queries.is_empty());
+        assert_eq!(queries, Vec::new());
         term.process(bytes, "test");
         let modes = term.modes();
         assert!(modes.bracketed_paste);
-        assert!(modes.focus_events);
-        assert!(modes.sgr_pixels);
+        assert!(modes.input.focus_events);
+        assert!(modes.input.sgr_pixels);
         assert_eq!(modes.kitty_keyboard_flags, 3);
-        assert!(!modes.synchronized_update);
+        assert!(!modes.input.synchronized_update);
     }
 
     #[test]
@@ -1065,19 +1084,27 @@ mod tests {
         let mut core = core();
         core.process(b"hi", "test");
         assert_eq!(
-            core.answer_query(&Query::CursorPosition).unwrap().bytes,
+            core.answer_query(&Query::CursorPosition)
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[1;3R"
         );
         assert_eq!(
-            core.answer_query(&Query::Da1).unwrap().bytes,
+            core.answer_query(&Query::Da1)
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?62;22c"
         );
         assert_eq!(
-            core.answer_query(&Query::DsrStatus).unwrap().bytes,
+            core.answer_query(&Query::DsrStatus)
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[0n"
         );
         assert_eq!(
-            core.answer_query(&Query::OscColor(10)).unwrap().bytes,
+            core.answer_query(&Query::OscColor(10))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b]10;rgb:e6e6/e8e8/eeee\x1b\\"
         );
         let queries = scan(&core, b"\x1b[6n\x1b[c\x1b[>0c\x1b[?1004$p");
@@ -1120,9 +1147,9 @@ mod tests {
     #[test]
     fn scanner_and_base64_handle_split_sequences() {
         let mut scanner = EscapeScanner::new();
-        assert!(scanner.feed(b"abc\x1b[").is_empty());
+        assert_eq!(scanner.feed(b"abc\x1b["), Vec::new());
         assert_eq!(scanner.feed(b"6n"), vec![Scanned::Csi("6n".to_owned())]);
-        assert!(scanner.feed(b"\x1b]52;c;aG").is_empty());
+        assert_eq!(scanner.feed(b"\x1b]52;c;aG"), Vec::new());
         assert_eq!(
             scanner.feed(b"k=\x07"),
             vec![Scanned::Osc(vec![
@@ -1132,7 +1159,10 @@ mod tests {
             ])]
         );
         let encoded = base64_encode(b"hello world");
-        assert_eq!(base64_decode(encoded.as_bytes()).unwrap(), b"hello world");
+        assert_eq!(
+            base64_decode(encoded.as_bytes()).unwrap_or_else(|| panic!("unexpected None")),
+            b"hello world"
+        );
     }
 
     #[test]
@@ -1142,15 +1172,21 @@ mod tests {
         scan(&core, bytes);
         core.process(bytes, "test");
         assert_eq!(
-            core.answer_query(&Query::Decrqm(2004)).unwrap().bytes,
+            core.answer_query(&Query::Decrqm(2004))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?2004;1$y"
         );
         assert_eq!(
-            core.answer_query(&Query::Decrqm(1004)).unwrap().bytes,
+            core.answer_query(&Query::Decrqm(1004))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?1004;2$y"
         );
         assert_eq!(
-            core.answer_query(&Query::Decrqm(9999)).unwrap().bytes,
+            core.answer_query(&Query::Decrqm(9999))
+                .unwrap_or_else(|| panic!("unexpected None"))
+                .bytes,
             "\x1b[?9999;0$y"
         );
     }

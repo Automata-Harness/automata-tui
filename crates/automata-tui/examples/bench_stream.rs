@@ -6,13 +6,6 @@
 //!
 //!     cargo run --release -p automata-tui --example bench_stream
 
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::field_reassign_with_default,
-    clippy::expect_used,
-    clippy::unwrap_used
-)]
-
 use std::time::Instant;
 
 use automata_tui::custom::UiCatalogs;
@@ -72,12 +65,12 @@ fn main() {
     let theme = UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
-        .expect("theme")
+        .unwrap_or_else(|_| panic!("theme"))
         .clone();
     let mut snapshot = snapshot();
     let mut view = ViewState::default();
     view.tab = Tab::Conversation;
-    view.style_spec = StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = StyleSpec::builtin("ayu-slate").unwrap_or_else(|| panic!("style"));
     view.theme_override = Some(theme);
     let mut generation = 1u64;
     view.render_generation = Some(generation);
@@ -122,7 +115,7 @@ fn main() {
     let rss_end = rss_kib();
     println!(
         "summary steps={steps} avg_ms={:.3} max_ms={max_ms:.3} rss_start_kib={} rss_end_kib={} rss_delta_kib={}",
-        total_ms / steps as f64,
+        total_ms / f64::from(u32::try_from(steps).unwrap_or(u32::MAX)),
         rss_start.unwrap_or(0),
         rss_end.unwrap_or(0),
         rss_end.unwrap_or(0).saturating_sub(rss_start.unwrap_or(0))

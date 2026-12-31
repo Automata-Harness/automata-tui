@@ -1,14 +1,8 @@
-#![allow(
-    clippy::expect_used,
-    clippy::field_reassign_with_default,
-    clippy::needless_pass_by_value
-)]
-
 //! `show` display facts render in the transcript through the TUI renderer.
 
 use automata_tui::{ViewState, render_snapshot_view};
 
-fn snapshot(transcript: serde_json::Value) -> serde_json::Value {
+fn snapshot(transcript: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "status": "complete",
         "style": "ayu-slate",
@@ -23,7 +17,8 @@ fn snapshot(transcript: serde_json::Value) -> serde_json::Value {
 
 fn render_with(value: &serde_json::Value, expanded: &[&str]) -> String {
     let mut view = ViewState::default();
-    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate").expect("style");
+    view.style_spec = automata_tui::style::StyleSpec::builtin("ayu-slate")
+        .unwrap_or_else(|| panic!("bundled ayu-slate style"));
     view.theme_override = automata_tui::custom::UiCatalogs::bundled()
         .themes
         .get("ayu-slate")
@@ -41,7 +36,7 @@ fn render(value: &serde_json::Value) -> String {
 
 #[test]
 fn every_inert_show_kind_renders_its_value() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "markdown",
          "value": "## Title\n\nbody **word**\n\n```python\nvalue = 1\n```",
          "fallback": "## Title\n\nbody **word**\n\n```python\nvalue = 1\n```",
@@ -83,7 +78,7 @@ fn every_inert_show_kind_renders_its_value() {
     assert!(text.contains("value = 1"), "markdown code missing: {text}");
     assert!(!text.contains("```"), "markdown fence leaked: {text}");
     assert!(text.contains("E = mc\u{00b2}"), "latex missing: {text}");
-    let latex_text = render(&snapshot(serde_json::json!([
+    let latex_text = render(&snapshot(&serde_json::json!([
         {"type": "show", "id": "latex-frac", "show_kind": "latex",
          "value": r"\frac{1}{3} + \sqrt{x^2}", "fallback": "", "targets": ["user"]}
     ])));
@@ -145,7 +140,7 @@ fn every_inert_show_kind_renders_its_value() {
 
 #[test]
 fn every_show_header_and_body_share_base_indent() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "show", "id": "plain", "show_kind": "plain", "value": "plain body", "fallback": "plain body", "targets": ["user"]},
         {"type": "show", "id": "md", "show_kind": "markdown", "value": "## Heading
 
@@ -203,7 +198,7 @@ Body
 
 #[test]
 fn context_target_renders_body_and_metadata_automatically() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "plain",
          "value": "alpha = 1", "fallback": "alpha = 1", "targets": ["context"],
          "context": {"label": "vars", "keep": true}}
@@ -225,7 +220,7 @@ fn context_target_renders_body_and_metadata_automatically() {
 
 #[test]
 fn palette_lists_cell_toggle_when_cells_exist() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "plain",
          "value": "alpha = 1", "fallback": "alpha = 1", "targets": ["context"],
          "context": {"label": "vars", "keep": false}},
@@ -240,7 +235,7 @@ fn palette_lists_cell_toggle_when_cells_exist() {
 
 #[test]
 fn both_targets_render_content_and_context_metadata() {
-    let value = snapshot(serde_json::json!([
+    let value = snapshot(&serde_json::json!([
         {"type": "show", "id": "s1", "show_kind": "plain",
          "value": "beta = 2", "fallback": "beta = 2", "targets": ["user", "context"],
          "context": {"label": "vars", "keep": false}}

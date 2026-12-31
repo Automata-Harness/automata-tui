@@ -1,5 +1,6 @@
 //! Headless terminal screen snapshots, SVG/PNG screenshots and screen diffs.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -8,22 +9,66 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use vt100::{Color, Screen};
 
+/// Whether a structured JSON snapshot includes the cell array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncludeCells {
+    Included,
+    Omitted,
+}
+
+impl IncludeCells {
+    const fn includes_cells(self) -> bool {
+        matches!(self, Self::Included)
+    }
+}
+
+impl From<bool> for IncludeCells {
+    fn from(include_cells: bool) -> Self {
+        if include_cells {
+            Self::Included
+        } else {
+            Self::Omitted
+        }
+    }
+}
+
+/// Emphasis flags for a terminal cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellEmphasis {
+    pub bold: bool,
+    pub dim: bool,
+}
+
+/// Decoration flags for a terminal cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellVisual {
+    pub underline: bool,
+    pub inverse: bool,
+    #[serde(default)]
+    pub italic: bool,
+}
+
+/// Layout flags for a terminal cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellLayout {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wide: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuation: bool,
+}
+
 /// One terminal cell in a structured snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellSnapshot {
     pub ch: String,
     pub fg: (u8, u8, u8),
     pub bg: (u8, u8, u8),
-    pub bold: bool,
-    pub dim: bool,
-    pub underline: bool,
-    pub inverse: bool,
-    #[serde(default)]
-    pub italic: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub wide: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub continuation: bool,
+    #[serde(flatten)]
+    pub emphasis: CellEmphasis,
+    #[serde(flatten)]
+    pub visual: CellVisual,
+    #[serde(flatten)]
+    pub layout: CellLayout,
 }
 
 /// A full screen snapshot with text, ANSI and metadata.
@@ -51,6 +96,64 @@ pub struct ScreenSnapshot {
     pub frame_hash: String,
 }
 
+fn snapshot_cell(cell: Option<&vt100::Cell>) -> CellSnapshot {
+    let Some(cell) = cell else {
+        return CellSnapshot {
+            ch: String::from(" "),
+            fg: (230, 232, 238),
+            bg: (13, 16, 23),
+            emphasis: CellEmphasis {
+                bold: false,
+                dim: false,
+            },
+            visual: CellVisual {
+                underline: false,
+                inverse: false,
+                italic: false,
+            },
+            layout: CellLayout {
+                wide: false,
+                continuation: false,
+            },
+        };
+    };
+    let contents = cell.contents();
+    let ch = if contents.is_empty() {
+        String::from(" ")
+    } else {
+        contents.to_owned()
+    };
+    let (fg, bg) = if cell.inverse() {
+        (
+            to_rgb(cell.bgcolor(), (230, 232, 238)),
+            to_rgb(cell.fgcolor(), (13, 16, 23)),
+        )
+    } else {
+        (
+            to_rgb(cell.fgcolor(), (230, 232, 238)),
+            to_rgb(cell.bgcolor(), (13, 16, 23)),
+        )
+    };
+    CellSnapshot {
+        ch,
+        fg,
+        bg,
+        emphasis: CellEmphasis {
+            bold: cell.bold(),
+            dim: cell.dim(),
+        },
+        visual: CellVisual {
+            underline: cell.underline(),
+            inverse: cell.inverse(),
+            italic: cell.italic(),
+        },
+        layout: CellLayout {
+            wide: cell.is_wide(),
+            continuation: cell.is_wide_continuation(),
+        },
+    }
+}
+
 impl ScreenSnapshot {
     /// Capture a `vt100::Screen` into our structured snapshot.
     #[must_use]
@@ -64,69 +167,14 @@ impl ScreenSnapshot {
             let mut line = String::new();
             let mut row_cells = Vec::with_capacity(cols);
             for col in 0..cols {
-                let mut continuation = false;
-                let mut wide = false;
-                let (ch, fg, bg, bold, dim, underline, inverse, italic) = if let Some(cell) = screen
-                    .cell(
-                        u16::try_from(row).unwrap_or(0),
-                        u16::try_from(col).unwrap_or(0),
-                    ) {
-                    continuation = cell.is_wide_continuation();
-                    wide = cell.is_wide();
-                    let contents = cell.contents();
-                    let ch = if contents.is_empty() {
-                        String::from(" ")
-                    } else {
-                        contents.to_owned()
-                    };
-                    let (fg, bg) = if cell.inverse() {
-                        (
-                            to_rgb(cell.bgcolor(), (230, 232, 238)),
-                            to_rgb(cell.fgcolor(), (13, 16, 23)),
-                        )
-                    } else {
-                        (
-                            to_rgb(cell.fgcolor(), (230, 232, 238)),
-                            to_rgb(cell.bgcolor(), (13, 16, 23)),
-                        )
-                    };
-                    (
-                        ch,
-                        fg,
-                        bg,
-                        cell.bold(),
-                        cell.dim(),
-                        cell.underline(),
-                        cell.inverse(),
-                        cell.italic(),
-                    )
-                } else {
-                    (
-                        String::from(" "),
-                        (230, 232, 238),
-                        (13, 16, 23),
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                    )
-                };
-                if !continuation {
-                    line.push_str(&ch);
+                let cell = snapshot_cell(screen.cell(
+                    u16::try_from(row).unwrap_or(0),
+                    u16::try_from(col).unwrap_or(0),
+                ));
+                if !cell.layout.continuation {
+                    line.push_str(&cell.ch);
                 }
-                row_cells.push(CellSnapshot {
-                    ch,
-                    fg,
-                    bg,
-                    bold,
-                    dim,
-                    underline,
-                    inverse,
-                    italic,
-                    wide,
-                    continuation,
-                });
+                row_cells.push(cell);
             }
             lines.push(line);
             cells.push(row_cells);
@@ -167,7 +215,7 @@ impl ScreenSnapshot {
 
     /// Structured JSON representation (without the huge cells array by default).
     #[must_use]
-    pub fn to_json(&self, include_cells: bool) -> Value {
+    pub fn to_json(&self, include_cells: IncludeCells) -> Value {
         let mut value = json!({
             "cols": self.cols,
             "rows": self.rows,
@@ -188,7 +236,7 @@ impl ScreenSnapshot {
             "frame_seq": self.frame_seq,
             "frame_hash": self.frame_hash,
         });
-        if include_cells {
+        if include_cells.includes_cells() {
             value["cells"] = serde_json::to_value(&self.cells).unwrap_or(Value::Null);
         }
         value
@@ -223,17 +271,22 @@ impl ScreenSnapshot {
         let width = self.cols * CELL_W;
         let height = self.rows * CELL_H;
         let mut pixels = vec![0u8; width * height * 4];
+        let mut raster = Raster {
+            pixels: &mut pixels,
+            width,
+            height,
+        };
         for (row, row_cells) in self.cells.iter().enumerate() {
             for (col, cell) in row_cells.iter().enumerate() {
                 let x0 = col * CELL_W;
                 let y0 = row * CELL_H;
-                fill_rect(&mut pixels, width, height, x0, y0, CELL_W, CELL_H, cell.bg);
+                raster.fill_rect(x0, y0, CELL_W, CELL_H, cell.bg);
                 let mut fg = cell.fg;
-                if cell.dim {
+                if cell.emphasis.dim {
                     fg = (
-                        (u16::from(fg.0) * 7 / 10) as u8,
-                        (u16::from(fg.1) * 7 / 10) as u8,
-                        (u16::from(fg.2) * 7 / 10) as u8,
+                        u8::try_from(u16::from(fg.0) * 7 / 10).unwrap_or(u8::MAX),
+                        u8::try_from(u16::from(fg.1) * 7 / 10).unwrap_or(u8::MAX),
+                        u8::try_from(u16::from(fg.2) * 7 / 10).unwrap_or(u8::MAX),
                     );
                 }
                 let ch = cell.ch.chars().next().unwrap_or(' ');
@@ -242,29 +295,9 @@ impl ScreenSnapshot {
                 } else {
                     1
                 };
-                draw_cell_glyph(
-                    &mut pixels,
-                    width,
-                    height,
-                    x0,
-                    y0,
-                    CELL_W * span,
-                    ch,
-                    fg,
-                    cell.bold,
-                    cell.italic,
-                );
-                if cell.underline {
-                    fill_rect(
-                        &mut pixels,
-                        width,
-                        height,
-                        x0,
-                        y0 + CELL_H - 2,
-                        CELL_W * span,
-                        1,
-                        fg,
-                    );
+                raster.draw_cell_glyph(x0, y0, CELL_W * span, cell, fg);
+                if cell.visual.underline {
+                    raster.fill_rect(x0, y0 + CELL_H - 2, CELL_W * span, 1, fg);
                 }
             }
         }
@@ -300,15 +333,16 @@ impl ScreenSnapshot {
             .cells
             .first()
             .and_then(|row| row.first())
-            .map(|cell| cell.bg)
-            .unwrap_or((13, 16, 23));
-        svg.push_str(&format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n"
-        ));
-        svg.push_str(&format!(
-            "<rect width=\"100%\" height=\"100%\" fill=\"#{:02x}{:02x}{:02x}\"/>\n",
+            .map_or((13, 16, 23), |cell| cell.bg);
+        let _ = writeln!(
+            svg,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">"
+        );
+        let _ = writeln!(
+            svg,
+            "<rect width=\"100%\" height=\"100%\" fill=\"#{:02x}{:02x}{:02x}\"/>",
             background.0, background.1, background.2
-        ));
+        );
         for (row, row_cells) in self.cells.iter().enumerate() {
             let mut col = 0usize;
             while col < row_cells.len() {
@@ -317,25 +351,26 @@ impl ScreenSnapshot {
                 let mut text = String::new();
                 let fg = cell.fg;
                 let bg = cell.bg;
-                let bold = cell.bold;
-                let italic = cell.italic;
-                let underline = cell.underline;
-                let dim = cell.dim;
+                let bold = cell.emphasis.bold;
+                let italic = cell.visual.italic;
+                let underline = cell.visual.underline;
+                let dim = cell.emphasis.dim;
                 while col < row_cells.len()
                     && row_cells[col].fg == fg
                     && row_cells[col].bg == bg
-                    && row_cells[col].bold == bold
-                    && row_cells[col].italic == italic
-                    && row_cells[col].dim == dim
-                    && row_cells[col].underline == underline
+                    && row_cells[col].emphasis.bold == bold
+                    && row_cells[col].visual.italic == italic
+                    && row_cells[col].emphasis.dim == dim
+                    && row_cells[col].visual.underline == underline
                 {
                     let ch = &row_cells[col].ch;
                     text.push_str(if ch.is_empty() { " " } else { ch });
                     col += 1;
                 }
                 if bg != background {
-                    svg.push_str(&format!(
-                        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#{:02x}{:02x}{:02x}\"/>\n",
+                    let _ = writeln!(
+                        svg,
+                        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#{:02x}{:02x}{:02x}\"/>",
                         start * cell_w,
                         row * cell_h,
                         (col - start) * cell_w,
@@ -343,7 +378,7 @@ impl ScreenSnapshot {
                         bg.0,
                         bg.1,
                         bg.2
-                    ));
+                    );
                 }
                 let escaped = xml_escape(&text);
                 let decoration = if underline {
@@ -354,14 +389,15 @@ impl ScreenSnapshot {
                 let weight = if bold { " font-weight=\"bold\"" } else { "" };
                 let style = if italic { " font-style=\"italic\"" } else { "" };
                 let opacity = if dim { " opacity=\"0.72\"" } else { "" };
-                svg.push_str(&format!(
-                    "<text x=\"{}\" y=\"{}\" font-family=\"'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace\" font-size=\"14\" fill=\"#{:02x}{:02x}{:02x}\"{weight}{style}{decoration}{opacity} xml:space=\"preserve\">{escaped}</text>\n",
+                let _ = writeln!(
+                    svg,
+                    "<text x=\"{}\" y=\"{}\" font-family=\"'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace\" font-size=\"14\" fill=\"#{:02x}{:02x}{:02x}\"{weight}{style}{decoration}{opacity} xml:space=\"preserve\">{escaped}</text>",
                     start * cell_w + 1,
                     row * cell_h + 13,
                     fg.0,
                     fg.1,
                     fg.2
-                ));
+                );
             }
         }
         svg.push_str("</svg>\n");
@@ -401,7 +437,7 @@ impl ScreenSnapshot {
             .map_err(|error| format!("{}: {error}", ansi_path.display()))?;
         fs::write(
             &json_path,
-            serde_json::to_string_pretty(&self.to_json(true)).unwrap_or_default(),
+            serde_json::to_string_pretty(&self.to_json(IncludeCells::Included)).unwrap_or_default(),
         )
         .map_err(|error| format!("{}: {error}", json_path.display()))?;
         self.save_svg(&svg_path)?;
@@ -426,8 +462,8 @@ pub fn diff_snapshots(before: &ScreenSnapshot, after: &ScreenSnapshot) -> Value 
     let mut changed_rows = Vec::new();
     let max_rows = before.rows.max(after.rows);
     for row in 0..max_rows {
-        let left = before.lines.get(row).map(String::as_str).unwrap_or("");
-        let right = after.lines.get(row).map(String::as_str).unwrap_or("");
+        let left = before.lines.get(row).map_or("", String::as_str);
+        let right = after.lines.get(row).map_or("", String::as_str);
         if left != right {
             changed_rows.push(json!({"row": row, "before": left, "after": right}));
         }
@@ -465,8 +501,8 @@ pub fn diff_snapshots(before: &ScreenSnapshot, after: &ScreenSnapshot) -> Value 
         && before.modes.mouse_encoding == after.modes.mouse_encoding
         && before.modes.bracketed_paste == after.modes.bracketed_paste
         && before.modes.application_cursor == after.modes.application_cursor
-        && before.modes.focus_events == after.modes.focus_events
-        && before.modes.sgr_pixels == after.modes.sgr_pixels
+        && before.modes.input.focus_events == after.modes.input.focus_events
+        && before.modes.input.sgr_pixels == after.modes.input.sgr_pixels
         && before.modes.kitty_keyboard_flags == after.modes.kitty_keyboard_flags;
     json!({
         "equal": before.text == after.text
@@ -506,7 +542,7 @@ pub fn diff_snapshots(before: &ScreenSnapshot, after: &ScreenSnapshot) -> Value 
 }
 
 /// Common symbols that the bundled 8x8 font does not carry.
-fn symbol_glyph(ch: char) -> Option<[u8; 8]> {
+const fn symbol_glyph(ch: char) -> Option<[u8; 8]> {
     Some(match ch {
         '●' => [0x3c, 0x7e, 0xff, 0xff, 0xff, 0xff, 0x7e, 0x3c],
         '○' => [0x3c, 0x42, 0x81, 0x81, 0x81, 0x81, 0x42, 0x3c],
@@ -514,10 +550,9 @@ fn symbol_glyph(ch: char) -> Option<[u8; 8]> {
         '◆' => [0x10, 0x38, 0x7c, 0xfe, 0x7c, 0x38, 0x10, 0x00],
         '◇' => [0x10, 0x28, 0x44, 0x82, 0x44, 0x28, 0x10, 0x00],
         '◈' => [0x10, 0x28, 0x54, 0x82, 0x54, 0x28, 0x10, 0x00],
-        '▸' => [0x80, 0xc0, 0xe0, 0xf0, 0xf0, 0xe0, 0xc0, 0x80],
+        '▸' | '▶' => [0x80, 0xc0, 0xe0, 0xf0, 0xf0, 0xe0, 0xc0, 0x80],
         '▾' => [0x00, 0x00, 0x7e, 0x7e, 0x3c, 0x3c, 0x18, 0x00],
         '▴' => [0x00, 0x18, 0x3c, 0x3c, 0x7e, 0x7e, 0x00, 0x00],
-        '▶' => [0x80, 0xc0, 0xe0, 0xf0, 0xf0, 0xe0, 0xc0, 0x80],
         '◀' => [0x01, 0x03, 0x07, 0x0f, 0x0f, 0x07, 0x03, 0x01],
         '❯' => [0x03, 0x07, 0x0e, 0x1c, 0x1c, 0x0e, 0x07, 0x03],
         '›' => [0x03, 0x06, 0x0c, 0x18, 0x18, 0x0c, 0x06, 0x03],
@@ -575,100 +610,95 @@ fn glyph_for(ch: char) -> Option<[u8; 8]> {
     let simplified = match ch {
         '─' | '━' => '-',
         '│' | '┃' => '|',
-        '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' => '+',
-        '╭' | '╮' | '╰' | '╯' => '+',
+        '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' | '╭' | '╮' | '╰' | '╯' => {
+            '+'
+        }
         '…' => '.',
         '↑' => '^',
         '↓' => 'v',
-        '↵' => '<',
+        '↵' | '←' => '<',
         '→' => '>',
-        '←' => '<',
         '⚠' => '!',
         _ => return None,
     };
     BASIC_FONTS.get(simplified)
 }
 
-/// Draw one cell glyph, honouring wide cells, bold smear and italic shear.
-#[allow(clippy::too_many_arguments)]
-fn draw_cell_glyph(
-    pixels: &mut [u8],
+struct Raster<'a> {
+    pixels: &'a mut [u8],
     width: usize,
     height: usize,
-    x0: usize,
-    y0: usize,
-    cell_w: usize,
-    ch: char,
-    fg: (u8, u8, u8),
-    bold: bool,
-    italic: bool,
-) {
-    if ch == ' ' || ch.is_control() {
-        return;
-    }
-    let code = u32::from(ch);
-    if (0x2800..=0x28ff).contains(&code) {
-        let bits = code - 0x2800;
-        let dots: [(usize, usize); 8] = [
-            (0, 0),
-            (0, 1),
-            (0, 2),
-            (1, 0),
-            (1, 1),
-            (1, 2),
-            (0, 3),
-            (1, 3),
-        ];
-        for (bit, (dx, dy)) in dots.iter().enumerate() {
-            if bits & (1 << bit) != 0 {
-                let px = x0 + 1 + *dx * 4;
-                let py = y0 + 2 + *dy * 3;
-                fill_rect(pixels, width, height, px, py, 3, 3, fg);
-            }
-        }
-        return;
-    }
-    if let Some(glyph) = glyph_for(ch) {
-        let scale_x = if cell_w > 8 { 2 } else { 1 };
-        for (gy, byte) in glyph.iter().enumerate() {
-            for gx in 0..8u8 {
-                if byte & (1 << gx) == 0 {
-                    continue;
-                }
-                let mut px = x0 + usize::from(gx) * scale_x;
-                let py = y0 + gy * 2;
-                if italic {
-                    let shear = ((7 - gy) * 2) / 7;
-                    px = px.saturating_add(shear);
-                }
-                let pw = scale_x * if bold { 2 } else { 1 };
-                fill_rect(pixels, width, height, px, py, pw, 2, fg);
-            }
-        }
-        return;
-    }
-    let w = cell_w.saturating_sub(4).max(2);
-    fill_rect(pixels, width, height, x0 + 2, y0 + 4, w, 8, fg);
 }
 
-fn fill_rect(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
-    color: (u8, u8, u8),
-) {
-    for py in y..(y + h).min(height) {
-        for px in x..(x + w).min(width) {
-            let index = (py * width + px) * 4;
-            if index + 3 < pixels.len() {
-                pixels[index] = color.0;
-                pixels[index + 1] = color.1;
-                pixels[index + 2] = color.2;
-                pixels[index + 3] = 255;
+impl Raster<'_> {
+    /// Draw one cell glyph, honouring wide cells, bold smear and italic shear.
+    fn draw_cell_glyph(
+        &mut self,
+        x0: usize,
+        y0: usize,
+        cell_w: usize,
+        cell: &CellSnapshot,
+        fg: (u8, u8, u8),
+    ) {
+        let ch = cell.ch.chars().next().unwrap_or(' ');
+        if ch == ' ' || ch.is_control() {
+            return;
+        }
+        let code = u32::from(ch);
+        if (0x2800..=0x28ff).contains(&code) {
+            let bits = code - 0x2800;
+            let dots: [(usize, usize); 8] = [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (0, 3),
+                (1, 3),
+            ];
+            for (bit, (dx, dy)) in dots.iter().enumerate() {
+                if bits & (1 << bit) != 0 {
+                    let px = x0 + 1 + *dx * 4;
+                    let py = y0 + 2 + *dy * 3;
+                    self.fill_rect(px, py, 3, 3, fg);
+                }
+            }
+            return;
+        }
+        if let Some(glyph) = glyph_for(ch) {
+            let scale_x = if cell_w > 8 { 2 } else { 1 };
+            for (gy, byte) in glyph.iter().enumerate() {
+                for gx in 0..8u8 {
+                    if byte & (1 << gx) == 0 {
+                        continue;
+                    }
+                    let mut px = x0 + usize::from(gx) * scale_x;
+                    let py = y0 + gy * 2;
+                    if cell.visual.italic {
+                        let shear = ((7 - gy) * 2) / 7;
+                        px = px.saturating_add(shear);
+                    }
+                    let pw = scale_x * if cell.emphasis.bold { 2 } else { 1 };
+                    self.fill_rect(px, py, pw, 2, fg);
+                }
+            }
+            return;
+        }
+        let w = cell_w.saturating_sub(4).max(2);
+        self.fill_rect(x0 + 2, y0 + 4, w, 8, fg);
+    }
+
+    fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: (u8, u8, u8)) {
+        for py in y..(y + h).min(self.height) {
+            for px in x..(x + w).min(self.width) {
+                let index = (py * self.width + px) * 4;
+                if index + 3 < self.pixels.len() {
+                    self.pixels[index] = color.0;
+                    self.pixels[index + 1] = color.1;
+                    self.pixels[index + 2] = color.2;
+                    self.pixels[index + 3] = 255;
+                }
             }
         }
     }
