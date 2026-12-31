@@ -1,0 +1,5 @@
+id = "replen-tui"
+name = "replen-tui"
+root = "."
+languages = ["rust"]
+default_branch = "main"

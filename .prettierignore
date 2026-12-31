@@ -13,7 +13,7 @@ fixtures/
 # Vendored skill documents keep their upstream formatting.
 .opencode/skills/
 .github/commit-format-grandfathered.txt
-# Prompt sources are byte-pinned by automata-roles fingerprints.
+# Prompt sources are byte-pinned by replen-roles fingerprints.
 prompts/
-# Workspace .automata notes and layer files keep their hand layout.
-.automata/
+# Workspace .replen notes and layer files keep their hand layout.
+.replen/

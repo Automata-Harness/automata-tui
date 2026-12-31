@@ -24,24 +24,24 @@ ARTIFACTS.mkdir(parents=True, exist_ok=True)
 
 
 def _resolve_python():
-    env = os.environ.get("AUTOMATA_PYTHON_PATH")
+    env = os.environ.get("REPLEN_PYTHON_PATH")
     if env:
         return Path(env)
     for candidate in (
         ROOT / "python",
-        ROOT.parent / "automata-base" / "python",
+        ROOT.parent / "replen-base" / "python",
         ROOT.parent / "base" / "python",
         ROOT.parent.parent / "components" / "base" / "python",
     ):
-        if (candidate / "automata_runtime").is_dir():
+        if (candidate / "replen_runtime").is_dir():
             return candidate
-    return ROOT.parent / "automata-base" / "python"
+    return ROOT.parent / "replen-base" / "python"
 
 
-TARGET = Path(os.environ.get("AUTOMATA_TARGET_DIR") or (ROOT / "target"))
-TUI = TARGET / "debug" / "automata-tui"
-DAEMON = TARGET / "debug" / "automatad"
-SANDBOX = TARGET / "debug" / "automata-sandbox-exec"
+TARGET = Path(os.environ.get("REPLEN_TARGET_DIR") or (ROOT / "target"))
+TUI = TARGET / "debug" / "replen-tui"
+DAEMON = TARGET / "debug" / "replend"
+SANDBOX = TARGET / "debug" / "replen-sandbox-exec"
 PYTHON_PATH = _resolve_python()
 
 passed = 0
@@ -51,16 +51,16 @@ failures = []
 def test(name):
     def decorator(fn):
         global passed
-        wanted = os.environ.get("AUTOMATA_TUI_TEST_FILTER")
+        wanted = os.environ.get("REPLEN_TUI_TEST_FILTER")
         if wanted and wanted.lower() not in name.lower():
             return fn
         previous_config = os.environ.get("XDG_CONFIG_HOME")
-        previous_home = os.environ.get("AUTOMATA_HOME")
+        previous_home = os.environ.get("REPLEN_HOME")
         config_root = Path(
-            tempfile.mkdtemp(prefix="automata-mcp-config-", dir="/tmp/opencode")
+            tempfile.mkdtemp(prefix="replen-mcp-config-", dir="/tmp/opencode")
         )
         os.environ["XDG_CONFIG_HOME"] = str(config_root)
-        os.environ["AUTOMATA_HOME"] = str(config_root / "automata")
+        os.environ["REPLEN_HOME"] = str(config_root / "replen")
         try:
             try:
                 fn()
@@ -75,9 +75,9 @@ def test(name):
             else:
                 os.environ["XDG_CONFIG_HOME"] = previous_config
             if previous_home is None:
-                os.environ.pop("AUTOMATA_HOME", None)
+                os.environ.pop("REPLEN_HOME", None)
             else:
-                os.environ["AUTOMATA_HOME"] = previous_home
+                os.environ["REPLEN_HOME"] = previous_home
             shutil.rmtree(config_root, ignore_errors=True)
         return fn
 
@@ -176,9 +176,7 @@ def cleanup_session(client, session):
 @test("MCP protocol lists the TUI tool surface")
 def _():
     with TuiMcp() as client:
-        assert_true(
-            client.server_info.get("name") == "automata", str(client.server_info)
-        )
+        assert_true(client.server_info.get("name") == "replen", str(client.server_info))
         names = {tool["name"] for tool in client.list_tools()}
         expected = {
             "tui_open",
@@ -216,7 +214,7 @@ def _():
         session = client.open("showcase", cols=120, rows=36)
         try:
             screen = client.screen(session)
-            assert_contains(screen["text"], "automata /")
+            assert_contains(screen["text"], "replen /")
             assert_contains(screen["text"], "System")
             assert_contains(screen["text"], "Plugins")
             assert_absent(screen["text"], "Debug raw")
@@ -261,7 +259,7 @@ def _():
                     "\x1b[38;2;" not in plain_ansi,
                     "NO_COLOR frame has no truecolour SGR",
                 )
-                assert_contains(plain_shot["text"], "automata /")
+                assert_contains(plain_shot["text"], "replen /")
             finally:
                 client.close(plain)
         finally:
@@ -284,7 +282,7 @@ def _():
         )
         once_id = once["session_id"]
         done = client.wait(once_id, exit=True, timeout_ms=4000)
-        assert_contains(done["text"], "automata /")
+        assert_contains(done["text"], "replen /")
         assert_contains(done["text"], "System")
         assert_absent(done["text"], "Debug raw")
         client.close(once_id)
@@ -292,10 +290,10 @@ def _():
         help_open = client.tool("tui_open", {"fixture": "showcase", "args": ["--help"]})
         help_id = help_open["session_id"]
         help_done = client.wait(help_id, exit=True, timeout_ms=3000)
-        assert_contains(help_done["text"], "usage: automata-tui")
+        assert_contains(help_done["text"], "usage: replen-tui")
         client.close(help_id)
 
-        bad_dir = Path(tempfile.mkdtemp(prefix="automata-mcp-badkey-"))
+        bad_dir = Path(tempfile.mkdtemp(prefix="replen-mcp-badkey-"))
         bad_keymap = bad_dir / "bad.json"
         bad_keymap.write_text("{ not json")
         try:
@@ -309,13 +307,13 @@ def _():
                 bad_exit["screen"]["alternate_screen"] is False,
                 "invalid keymap must fail before entering alternate screen/raw mode",
             )
-            assert_contains(bad_exit["text"], "automata-tui:")
+            assert_contains(bad_exit["text"], "replen-tui:")
             client.close(bad_id)
         finally:
             shutil.rmtree(bad_dir, ignore_errors=True)
 
-        no_start_state = Path(tempfile.mkdtemp(prefix="automata-mcp-nostart-state-"))
-        no_start_ws = Path(tempfile.mkdtemp(prefix="automata-mcp-nostart-ws-"))
+        no_start_state = Path(tempfile.mkdtemp(prefix="replen-mcp-nostart-state-"))
+        no_start_ws = Path(tempfile.mkdtemp(prefix="replen-mcp-nostart-ws-"))
         try:
             ns = client.tool(
                 "tui_open",
@@ -323,27 +321,27 @@ def _():
                     "args": ["--no-start"],
                     "state_dir": str(no_start_state),
                     "workspace": str(no_start_ws),
-                    "env": {"AUTOMATA_PORT": str(free_port())},
+                    "env": {"REPLEN_PORT": str(free_port())},
                 },
             )
             ns_id = ns["session_id"]
             ns_exit = client.wait(ns_id, exit=True, timeout_ms=4000)
             assert_true(ns_exit["process"]["exit_code"] != 0, "no-start must fail")
-            assert_contains(ns_exit["text"], "no automata daemon")
+            assert_contains(ns_exit["text"], "no replen daemon")
             client.close(ns_id)
         finally:
             shutil.rmtree(no_start_state, ignore_errors=True)
             shutil.rmtree(no_start_ws, ignore_errors=True)
 
         # Real daemon auto-start and clean close.
-        state_dir = Path(tempfile.mkdtemp(prefix="automata-mcp-daemon-state-"))
-        ws = Path(tempfile.mkdtemp(prefix="automata-mcp-daemon-ws-"))
+        state_dir = Path(tempfile.mkdtemp(prefix="replen-mcp-daemon-state-"))
+        ws = Path(tempfile.mkdtemp(prefix="replen-mcp-daemon-ws-"))
         port = free_port()
         env = {
-            "AUTOMATA_DAEMON": str(DAEMON),
-            "AUTOMATA_PORT": str(port),
-            "AUTOMATA_PYTHON_PATH": str(PYTHON_PATH),
-            "AUTOMATA_SANDBOX_EXEC": str(SANDBOX),
+            "REPLEN_DAEMON": str(DAEMON),
+            "REPLEN_PORT": str(port),
+            "REPLEN_PYTHON_PATH": str(PYTHON_PATH),
+            "REPLEN_SANDBOX_EXEC": str(SANDBOX),
         }
         try:
             opened = client.tool(
@@ -358,7 +356,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata /", timeout_ms=10000)
+                client.wait(sid, text="replen /", timeout_ms=10000)
                 discovery = state_dir / "server.json"
                 assert_true(discovery.is_file(), "daemon published server.json")
                 info = json.loads(discovery.read_text())
@@ -375,7 +373,7 @@ def _():
                 body = (
                     urllib.request.urlopen(info["url"] + "/", timeout=3).read().decode()
                 )
-                assert_true("<title>Automata</title>" in body, "daemon hosted web UI")
+                assert_true("<title>Replen</title>" in body, "daemon hosted web UI")
                 client.screenshot(sid, "daemon-autostart-120x36")
                 daemon_pid = info["pid"]
                 # Real Go plugin control is projected through daemon snapshot into the TUI palette.
@@ -402,7 +400,7 @@ def _():
 @test("composer draft, editing, paste, submit, history, error banner and retention")
 def _():
     with TuiMcp() as client:
-        session = client.open("empty", env={"AUTOMATA_REDUCED_MOTION": "1"})
+        session = client.open("empty", env={"REPLEN_REDUCED_MOTION": "1"})
         try:
             client.keys(session, text="at?s tst")
             client.wait(session, text="at?s tst▏")
@@ -625,7 +623,7 @@ def _():
 @test("tab strip, style cycle, session switching/rename/delete/new and mouse clicks")
 def _():
     with TuiMcp() as client:
-        session = client.open("showcase", env={"AUTOMATA_REDUCED_MOTION": "1"})
+        session = client.open("showcase", env={"REPLEN_REDUCED_MOTION": "1"})
         try:
             client.resize(session, 99, 30)
             time.sleep(0.15)
@@ -651,7 +649,7 @@ def _():
                     "pulse style",
                 )
                 assert_absent(client.screen(session)["text"], "Subagents (")
-            assert_contains(client.screen(session)["text"], "automata-workspace")
+            assert_contains(client.screen(session)["text"], "replen-workspace")
 
             client.keys(session, keys=["alt+j"])
             client.wait(session, text="Selected session: Review parser patch")
@@ -925,7 +923,7 @@ def _():
 
 @test("custom keymap rebindings bypass raw-mode before validation and preserve typing")
 def _():
-    directory = Path(tempfile.mkdtemp(prefix="automata-mcp-keymap-"))
+    directory = Path(tempfile.mkdtemp(prefix="replen-mcp-keymap-"))
     try:
         keymap = directory / "keymap.json"
         keymap.write_text(
@@ -947,7 +945,7 @@ def _():
             session = client.open(
                 "showcase",
                 keymap=str(keymap),
-                env={"AUTOMATA_REDUCED_MOTION": "1"},
+                env={"REPLEN_REDUCED_MOTION": "1"},
             )
             try:
                 client.keys(session, keys=["f2"])
@@ -977,7 +975,7 @@ def _():
 
 @test("custom styles, custom theme colours, plugin control interface and validation")
 def _():
-    directory = Path(tempfile.mkdtemp(prefix="automata-mcp-custom-"))
+    directory = Path(tempfile.mkdtemp(prefix="replen-mcp-custom-"))
     try:
         style_file = directory / "styles.json"
         theme_file = directory / "themes.json"
@@ -1033,7 +1031,7 @@ def _():
             try:
                 client.keys(session, keys=["alt+c"])
                 modal = client.wait(session, text="Plugin controls")
-                assert_contains(modal["text"], "plugin: Automata UI")
+                assert_contains(modal["text"], "plugin: Replen UI")
                 assert_contains(modal["text"], "styles: pulse")
                 assert_contains(modal["text"], "themes: ayu-dark")
                 assert_contains(modal["text"], "signal")
@@ -1206,7 +1204,7 @@ VIEW_MATRIX = [
         6,
         "plugins",
         "Plugin activity, registered plugins",
-        ["automata-tui-panel", "automata-ui"],
+        ["replen-tui-panel", "replen-ui"],
     ),
     (
         7,
@@ -1258,11 +1256,11 @@ def _():
                 rows=44,
                 style="pulse",
                 theme=theme,
-                wait_text="automata /",
+                wait_text="replen /",
             )
             try:
                 text = client.screen(session)["text"]
-                assert_contains(text, "automata /")
+                assert_contains(text, "replen /")
                 assert_absent(text, "Subagents (")
 
                 client.keys(session, keys=["home"])
@@ -1317,7 +1315,7 @@ def _():
             no_color=True,
         )
         try:
-            client.wait(session, text="automata /")
+            client.wait(session, text="replen /")
             shot = client.screenshot(
                 session, "no-color-paper-editorial", directory=styles_dir
             )
@@ -1331,7 +1329,7 @@ def _():
 
         # Colour profiles downgrade truecolour output without changing layout.
         session = client.open(
-            "showcase", cols=120, rows=36, env={"AUTOMATA_COLOR_PROFILE": "256"}
+            "showcase", cols=120, rows=36, env={"REPLEN_COLOR_PROFILE": "256"}
         )
         try:
             shot = client.screenshot(session, "profile-256", directory=styles_dir)
@@ -1346,7 +1344,7 @@ def _():
         finally:
             client.close(session)
         session = client.open(
-            "showcase", cols=120, rows=36, env={"AUTOMATA_COLOR_PROFILE": "16"}
+            "showcase", cols=120, rows=36, env={"REPLEN_COLOR_PROFILE": "16"}
         )
         try:
             shot = client.screenshot(session, "profile-16", directory=styles_dir)
@@ -1382,7 +1380,7 @@ def _():
                 rows=24,
                 style="pulse",
                 theme=theme,
-                wait_text="automata /",
+                wait_text="replen /",
             )
             try:
                 narrow = client.screen(session)["text"]
@@ -1408,7 +1406,7 @@ def _():
 def _():
     with TuiMcp() as client:
         session = client.open(
-            "showcase", cols=144, rows=44, env={"AUTOMATA_REDUCED_MOTION": "1"}
+            "showcase", cols=144, rows=44, env={"REPLEN_REDUCED_MOTION": "1"}
         )
         try:
             text = client.screen(session)["text"]
@@ -1504,7 +1502,7 @@ def _():
             assert_absent(client.screen(session)["text"], "Delegate via ai.agents")
             client.keys(session, keys=["enter"])
             trace = client.wait(session, text="trace:")
-            assert_contains(trace["text"], "read crates/automata-events/src/decode.rs")
+            assert_contains(trace["text"], "read crates/replen-events/src/decode.rs")
             client.screenshot(session, "tab-subagent-trace")
             client.keys(session, keys=["s"])
             stopped = wait_until(
@@ -1525,14 +1523,14 @@ def _():
             # Plugin-contributed tabs: Plugins, MCP, Todolist and REPL-Tools.
             client.keys(session, keys=["alt+6"])
             plugins = client.wait(session, text="Plugin activity, registered plugins")
-            assert_contains(plugins["text"], "automata-tui-panel")
-            assert_contains(plugins["text"], "automata-ui")
+            assert_contains(plugins["text"], "replen-tui-panel")
+            assert_contains(plugins["text"], "replen-ui")
             client.keys(session, keys=["alt+7"])
             mcp = client.wait(session, text="MCP servers available to this session")
             assert_contains(mcp["text"], "filesystem")
             assert_contains(mcp["text"], "Local workspace file access server")
             client.keys(session, keys=["alt+8"])
-            todo = client.wait(session, text="Session panel from plugin automata-todo")
+            todo = client.wait(session, text="Session panel from plugin replen-todo")
             assert_contains(todo["text"], "t1 Inspect parser boundary")
             assert_contains(todo["text"], "t2 Patch decoder")
             client.screenshot(session, "tab-todolist")
@@ -1571,7 +1569,7 @@ def _():
 
         # Empty states for every data view; Todolist is hidden when empty.
         empty = client.open(
-            "empty", cols=144, rows=44, env={"AUTOMATA_REDUCED_MOTION": "1"}
+            "empty", cols=144, rows=44, env={"REPLEN_REDUCED_MOTION": "1"}
         )
         try:
             for number, needle in [
@@ -1635,11 +1633,11 @@ def _():
     "user skins: --print-skin roundtrip, workspace discovery, base16 import and live reload"
 )
 def _():
-    directory = Path(tempfile.mkdtemp(prefix="automata-mcp-skins-"))
+    directory = Path(tempfile.mkdtemp(prefix="replen-mcp-skins-"))
     try:
         workspace = directory / "workspace"
         state_dir = directory / "state"
-        skins = workspace / ".automata" / "skins"
+        skins = workspace / ".replen" / "skins"
         skins.mkdir(parents=True)
         state_dir.mkdir()
         base = subprocess.check_output([str(TUI), "--print-skin", "pulse"], text=True)
@@ -1683,13 +1681,13 @@ palette:
                 state_dir=str(state_dir),
                 style="user-skin",
                 theme="user-skin",
-                wait_text="automata",
+                wait_text="replen",
             )
             try:
                 shot = client.screenshot(session, "user-skin", directory=directory)
                 ansi = Path(shot["artifacts"]["ansi"]).read_text()
                 assert_true("255;0;170" in ansi, "user skin accent missing")
-                assert_contains(shot["text"], "automata")
+                assert_contains(shot["text"], "replen")
                 # Live reload: edit the user skin and press r in the controls modal.
                 skin_path.write_text(skin.replace("#ff00aa", "#00ffaa"))
                 client.keys(session, keys=["alt+c"])
@@ -1717,7 +1715,7 @@ palette:
                 state_dir=str(state_dir),
                 style="base16-gruvbox",
                 theme="base16-gruvbox",
-                wait_text="automata",
+                wait_text="replen",
             )
             try:
                 shot = client.screenshot(session, "base16-yaml", directory=directory)
@@ -1734,7 +1732,7 @@ palette:
     "composer pickers: clickable chips, shortcuts, model filter, theme editor and credential flow"
 )
 def _():
-    directory = Path(tempfile.mkdtemp(prefix="automata-mcp-pickers-"))
+    directory = Path(tempfile.mkdtemp(prefix="replen-mcp-pickers-"))
     try:
         workspace = directory / "workspace"
         state_dir = directory / "state"
@@ -1839,7 +1837,7 @@ def _():
                 time.sleep(0.2)
                 client.keys(session, text="s")
                 client.wait(session, absent="Theme editor")
-                skins_dir = directory / "config" / "automata" / "skins"
+                skins_dir = directory / "config" / "replen" / "skins"
                 wait_until(
                     lambda: any(skins_dir.glob("*-custom.toml")),
                     4,
@@ -1940,12 +1938,12 @@ def _():
             client.keys(session, text="/status")
             client.keys(session, keys=["enter"])
             action = wait_action(client, session, "plugin_command")
-            assert_true(action.get("id") == "automata-ui.status", str(action))
-            client.wait(session, text="automata-ui command active")
+            assert_true(action.get("id") == "replen-ui.status", str(action))
+            client.wait(session, text="replen-ui command active")
             client.keys(session, keys=["ctrl+p"])
             client.wait(session, text="Command palette")
             client.keys(session, text="Plugin command")
-            client.wait(session, text="Plugin command: Show automata-ui status")
+            client.wait(session, text="Plugin command: Show replen-ui status")
             client.keys(session, keys=["enter"])
             wait_until(
                 lambda: (
@@ -1998,7 +1996,7 @@ def _():
             ).read_text()
             client.keys(session, keys=["alt+g"])
             action = wait_action(client, session, "plugin_action")
-            assert_true(action.get("id") == "automata-ui.cycle-theme", str(action))
+            assert_true(action.get("id") == "replen-ui.cycle-theme", str(action))
             time.sleep(0.2)
             after = Path(
                 client.screenshot(session, "plugin-after", directory=ARTIFACTS)[
@@ -2007,7 +2005,7 @@ def _():
             ).read_text()
             assert_true(before != after, "plugin keybinding apply_theme repaints frame")
             client.keys(session, keys=["alt+v"])
-            client.wait(session, text="automata-ui plugin active")
+            client.wait(session, text="replen-ui plugin active")
             client.keys(session, keys=["alt+b"])
             modal = client.wait(session, text="Plugin controls")
             assert_contains(modal["text"], "alt+g")
@@ -2035,11 +2033,11 @@ def _():
             )
         finally:
             client.close(session)
-        directory = Path(tempfile.mkdtemp(prefix="automata-mcp-plugin-override-"))
+        directory = Path(tempfile.mkdtemp(prefix="replen-mcp-plugin-override-"))
         try:
             keymap = directory / "keymap.json"
             keymap.write_text(
-                json.dumps({"plugin_bindings": {"automata-ui.cycle-theme": "alt+z"}})
+                json.dumps({"plugin_bindings": {"replen-ui.cycle-theme": "alt+z"}})
             )
             session = client.open("showcase", cols=120, rows=36, keymap=str(keymap))
             try:
@@ -2051,14 +2049,14 @@ def _():
                 )
                 client.keys(session, keys=["alt+z"])
                 action = wait_action(client, session, "plugin_action")
-                assert_true(action.get("id") == "automata-ui.cycle-theme", str(action))
+                assert_true(action.get("id") == "replen-ui.cycle-theme", str(action))
             finally:
                 client.close(session)
         finally:
             shutil.rmtree(directory, ignore_errors=True)
     with TuiMcp() as client:
         session = client.open(
-            "showcase", cols=120, rows=36, env={"AUTOMATA_REDUCED_MOTION": "1"}
+            "showcase", cols=120, rows=36, env={"REPLEN_REDUCED_MOTION": "1"}
         )
         try:
             client.keys(session, text="blink check")
@@ -2081,7 +2079,7 @@ def _():
 
 @test("MCP close preserves caller-supplied workspace and state_dir")
 def _():
-    directory = Path(tempfile.mkdtemp(prefix="automata-mcp-owned-"))
+    directory = Path(tempfile.mkdtemp(prefix="replen-mcp-owned-"))
     try:
         workspace = directory / "workspace"
         state_dir = directory / "state"
@@ -2094,7 +2092,7 @@ def _():
                 "empty", workspace=str(workspace), state_dir=str(state_dir)
             )
             try:
-                assert_contains(client.screen(session)["text"], "automata /")
+                assert_contains(client.screen(session)["text"], "replen /")
             finally:
                 client.close(session)
             assert_true(
@@ -2251,7 +2249,7 @@ def _():
             snapshot = client.fixture(session, "snapshot")["snapshot"]
             title = snapshot["session"]["title"]
             assert_true(
-                re.search(r"automata-workspace - New session", title),
+                re.search(r"replen-workspace - New session", title),
                 title,
             )
 
@@ -2342,7 +2340,7 @@ def _():
             text = client.screen(session)["text"]
             assert_true(text.count("Plugins") == 1, f"duplicate plugin panel:\n{text}")
             assert_true(
-                text.count("/workspace/automata") == 1,
+                text.count("/workspace/replen") == 1,
                 f"duplicate workspace path:\n{text}",
             )
             assert_true(
@@ -2363,7 +2361,7 @@ def _():
             assert_contains(card["text"], "Review parser patch")
             assert_contains(card["text"], "branch: main")
             assert_contains(card["text"], "agent: implementer")
-            assert_contains(card["text"], "workspace: /workspace/automata")
+            assert_contains(card["text"], "workspace: /workspace/replen")
             client.screenshot(session, "session-tab-hover-card")
             client.mouse(session, "move", 1, 30)
             client.wait(session, absent="id: sess_review")
@@ -2413,9 +2411,9 @@ def _():
             text = client.screen(session)["text"]
             lines = text.splitlines()
             path_row = next(
-                i for i, line in enumerate(lines) if "/workspace/automata" in line
+                i for i, line in enumerate(lines) if "/workspace/replen" in line
             )
-            path_col = lines[path_row].rfind("/workspace/automata")
+            path_col = lines[path_row].rfind("/workspace/replen")
             client.mouse(session, "click", path_col + 2, path_row + 1)
             client.wait(session, text="New session in workspace")
             client.keys(session, keys=["ctrl+u"])
@@ -2428,7 +2426,7 @@ def _():
             client.wait(session, absent="New session in workspace")
             snapshot = client.fixture(session, "snapshot")["snapshot"]
             assert_true(
-                snapshot["session"]["title"].startswith("automata-workspace - "),
+                snapshot["session"]["title"].startswith("replen-workspace - "),
                 snapshot["session"]["title"],
             )
 
@@ -2436,10 +2434,10 @@ def _():
             screen = client.screen(session)["text"]
             for needle in ["Subagents", "Plugins", "MCP"]:
                 assert_contains(screen, needle)
-            assert_absent(screen, "automata-tui-panel")
+            assert_absent(screen, "replen-tui-panel")
             client.keys(session, keys=["alt+6"])
-            plugin_tab = client.wait(session, text="automata-tui-panel")
-            assert_contains(plugin_tab["text"], "automata-ui")
+            plugin_tab = client.wait(session, text="replen-tui-panel")
+            assert_contains(plugin_tab["text"], "replen-ui")
             client.keys(session, keys=["alt+1"])
 
             # First prompt replaces the placeholder topic with a generated one
@@ -2447,7 +2445,7 @@ def _():
                 "empty",
                 cols=120,
                 rows=36,
-                env={"AUTOMATA_REDUCED_MOTION": "1"},
+                env={"REPLEN_REDUCED_MOTION": "1"},
             )
             try:
                 before_new = client.screen(fresh)["text"]
@@ -2477,7 +2475,7 @@ def _():
                 snapshot = client.fixture(fresh, "snapshot")["snapshot"]
                 custom = snapshot["session"]["title"]
                 assert_true(
-                    custom.startswith("New session ~ automata-workspace ~ D"), custom
+                    custom.startswith("New session ~ replen-workspace ~ D"), custom
                 )
                 assert_true(" ~ " in custom, custom)
 
@@ -2495,7 +2493,7 @@ def _():
                 model_title = snapshot["session"]["title"]
                 assert_true(
                     model_title.startswith(
-                        "Parser flakiness triage ~ automata-workspace ~ D"
+                        "Parser flakiness triage ~ replen-workspace ~ D"
                     ),
                     model_title,
                 )
@@ -2521,7 +2519,7 @@ def _():
                 fallback_title = snapshot["session"]["title"]
                 assert_true(
                     fallback_title.startswith(
-                        "Fix flaky parser test ~ automata-workspace ~ D"
+                        "Fix flaky parser test ~ replen-workspace ~ D"
                     ),
                     fallback_title,
                 )
@@ -2543,21 +2541,21 @@ def _():
     import urllib.request
 
     state_dir = Path(
-        tempfile.mkdtemp(prefix="automata-mcp-kernel-state-", dir="/tmp/opencode")
+        tempfile.mkdtemp(prefix="replen-mcp-kernel-state-", dir="/tmp/opencode")
     )
     workspace = Path(
-        tempfile.mkdtemp(prefix="automata-mcp-kernel-ws-", dir="/tmp/opencode")
+        tempfile.mkdtemp(prefix="replen-mcp-kernel-ws-", dir="/tmp/opencode")
     )
-    (workspace / ".automata").mkdir()
-    source_ws = ROOT / ".automata" / "workspace.toml"
+    (workspace / ".replen").mkdir()
+    source_ws = ROOT / ".replen" / "workspace.toml"
     if source_ws.is_file():
-        shutil.copy(source_ws, workspace / ".automata" / "workspace.toml")
+        shutil.copy(source_ws, workspace / ".replen" / "workspace.toml")
     port = free_port()
     env = {
-        "AUTOMATA_DAEMON": str(DAEMON),
-        "AUTOMATA_PORT": str(port),
-        "AUTOMATA_PYTHON_PATH": str(PYTHON_PATH),
-        "AUTOMATA_SANDBOX_EXEC": str(SANDBOX),
+        "REPLEN_DAEMON": str(DAEMON),
+        "REPLEN_PORT": str(port),
+        "REPLEN_PYTHON_PATH": str(PYTHON_PATH),
+        "REPLEN_SANDBOX_EXEC": str(SANDBOX),
     }
     daemon_pids = []
     try:
@@ -2574,7 +2572,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata /", timeout_ms=15000)
+                client.wait(sid, text="replen /", timeout_ms=15000)
                 info = json.loads((state_dir / "server.json").read_text())
                 daemon_pids.append(info["pid"])
                 url = info["url"]
@@ -2603,7 +2601,7 @@ def _():
                         data=json.dumps(action).encode(),
                         headers={
                             "Content-Type": "application/json",
-                            "X-Automata-UI": "1",
+                            "X-Replen-UI": "1",
                         },
                         method="POST",
                     )
@@ -2685,20 +2683,18 @@ def _():
         time.sleep(0.2)
         # Start-error popup: a missing sandbox launcher is reported in a popup.
         state2 = Path(
-            tempfile.mkdtemp(
-                prefix="automata-mcp-kernelerr-state-", dir="/tmp/opencode"
-            )
+            tempfile.mkdtemp(prefix="replen-mcp-kernelerr-state-", dir="/tmp/opencode")
         )
         workspace2 = Path(
-            tempfile.mkdtemp(prefix="automata-mcp-kernelerr-ws-", dir="/tmp/opencode")
+            tempfile.mkdtemp(prefix="replen-mcp-kernelerr-ws-", dir="/tmp/opencode")
         )
-        (workspace2 / ".automata").mkdir()
+        (workspace2 / ".replen").mkdir()
         if source_ws.is_file():
-            shutil.copy(source_ws, workspace2 / ".automata" / "workspace.toml")
+            shutil.copy(source_ws, workspace2 / ".replen" / "workspace.toml")
         port2 = free_port()
         env2 = dict(env)
-        env2["AUTOMATA_PORT"] = str(port2)
-        env2["AUTOMATA_SANDBOX_EXEC"] = "/nonexistent/automata-sandbox-exec"
+        env2["REPLEN_PORT"] = str(port2)
+        env2["REPLEN_SANDBOX_EXEC"] = "/nonexistent/replen-sandbox-exec"
         try:
             with TuiMcp() as client:
                 opened = client.tool(
@@ -2814,14 +2810,14 @@ def _():
     server_thread.start()
 
     state_dir = Path(
-        tempfile.mkdtemp(prefix="automata-mcp-ai-naming-state-", dir="/tmp/opencode")
+        tempfile.mkdtemp(prefix="replen-mcp-ai-naming-state-", dir="/tmp/opencode")
     )
     workspace = Path(
-        tempfile.mkdtemp(prefix="automata-mcp-ai-naming-ws-", dir="/tmp/opencode")
+        tempfile.mkdtemp(prefix="replen-mcp-ai-naming-ws-", dir="/tmp/opencode")
     )
     workspace_name = workspace.name
-    (workspace / ".automata").mkdir()
-    global_home = Path(os.environ["AUTOMATA_HOME"])
+    (workspace / ".replen").mkdir()
+    global_home = Path(os.environ["REPLEN_HOME"])
     global_home.mkdir(parents=True, exist_ok=True)
     (global_home / "permissions.toml").write_text(
         '[permissions]\nallow = ["model.call:*", "net.http:**"]\n'
@@ -2845,7 +2841,7 @@ def _():
         "vision = false\n"
         "max_size = 4\n"
     )
-    (workspace / ".automata" / "workspace.toml").write_text(
+    (workspace / ".replen" / "workspace.toml").write_text(
         'version = "1.0"\n'
         "[workspace]\n"
         'name = "ai-naming-fixture"\n'
@@ -2853,10 +2849,10 @@ def _():
     )
     port = free_port()
     env = {
-        "AUTOMATA_DAEMON": str(DAEMON),
-        "AUTOMATA_PORT": str(port),
-        "AUTOMATA_PYTHON_PATH": str(PYTHON_PATH),
-        "AUTOMATA_SANDBOX_EXEC": str(SANDBOX),
+        "REPLEN_DAEMON": str(DAEMON),
+        "REPLEN_PORT": str(port),
+        "REPLEN_PYTHON_PATH": str(PYTHON_PATH),
+        "REPLEN_SANDBOX_EXEC": str(SANDBOX),
     }
     daemon_pids = []
     try:
@@ -2873,7 +2869,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata /", timeout_ms=15000)
+                client.wait(sid, text="replen /", timeout_ms=15000)
                 info = json.loads((state_dir / "server.json").read_text())
                 daemon_pids.append(info["pid"])
                 url = info["url"]
@@ -2889,7 +2885,7 @@ def _():
                         data=json.dumps(action).encode(),
                         headers={
                             "Content-Type": "application/json",
-                            "X-Automata-UI": "1",
+                            "X-Replen-UI": "1",
                         },
                         method="POST",
                     )
@@ -2987,17 +2983,17 @@ def _():
     import urllib.request
 
     state_dir = Path(
-        tempfile.mkdtemp(prefix="automata-mcp-tui-real-state-", dir="/tmp/opencode")
+        tempfile.mkdtemp(prefix="replen-mcp-tui-real-state-", dir="/tmp/opencode")
     )
     workspace = Path(
-        tempfile.mkdtemp(prefix="automata-mcp-tui-real-ws-", dir="/tmp/opencode")
+        tempfile.mkdtemp(prefix="replen-mcp-tui-real-ws-", dir="/tmp/opencode")
     )
     port = free_port()
     env = {
-        "AUTOMATA_DAEMON": str(DAEMON),
-        "AUTOMATA_PORT": str(port),
-        "AUTOMATA_PYTHON_PATH": str(PYTHON_PATH),
-        "AUTOMATA_SANDBOX_EXEC": str(SANDBOX),
+        "REPLEN_DAEMON": str(DAEMON),
+        "REPLEN_PORT": str(port),
+        "REPLEN_PYTHON_PATH": str(PYTHON_PATH),
+        "REPLEN_SANDBOX_EXEC": str(SANDBOX),
     }
     daemon_pids = []
     try:
@@ -3014,7 +3010,7 @@ def _():
             )
             sid = opened["session_id"]
             try:
-                client.wait(sid, text="automata /", timeout_ms=15000)
+                client.wait(sid, text="replen /", timeout_ms=15000)
                 info = json.loads((state_dir / "server.json").read_text())
                 daemon_pids.append(info["pid"])
                 url = info["url"]
@@ -3421,7 +3417,7 @@ def _():
             "showcase",
             cols=140,
             rows=40,
-            env={"AUTOMATA_TUI_GRAPHICS": "kitty", "AUTOMATA_REDUCED_MOTION": "1"},
+            env={"REPLEN_TUI_GRAPHICS": "kitty", "REPLEN_REDUCED_MOTION": "1"},
         )
         try:
             text = client.screen(session)["text"]
@@ -3440,7 +3436,7 @@ def _():
             "empty",
             cols=60,
             rows=24,
-            env={"AUTOMATA_REDUCED_MOTION": "1"},
+            env={"REPLEN_REDUCED_MOTION": "1"},
         )
         try:
             words = [
@@ -3485,7 +3481,7 @@ def _():
             "empty",
             cols=100,
             rows=32,
-            env={"AUTOMATA_TUI_GRAPHICS": "kitty", "AUTOMATA_REDUCED_MOTION": "1"},
+            env={"REPLEN_TUI_GRAPHICS": "kitty", "REPLEN_REDUCED_MOTION": "1"},
         )
         try:
             attachment_id = "0123456789abcdef" * 4

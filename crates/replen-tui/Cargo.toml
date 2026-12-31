@@ -1,0 +1,47 @@
+[package]
+name = "replen-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Cell-grid Rust terminal client for Replen."
+documentation = "https://docs.rs/replen-tui"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "replen-tui"
+path = "src/main.rs"
+
+[dependencies]
+crossterm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-glsl.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-luau.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+unicode-width = "0.2.0"
+png = "0.17"
+image = { version = "0.25", default-features = false, features = [
+  "png",
+  "jpeg",
+  "webp",
+] }
+replen-ui = { version = "0.1.0", path = "../../../replen-base/crates/replen-ui" }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

@@ -52,7 +52,7 @@ def main() -> int:
                 "build \u00b7 exited",
                 "retired \u00b7 terminated",
                 "+ new",
-                "REPL-Tools: automata.terminal.run, automata.fs.edit",
+                "REPL-Tools: replen.terminal.run, replen.fs.edit",
                 "REPLAY & JOURNAL",
                 "main-run-1",
                 "re-execution can diverge",
@@ -73,7 +73,7 @@ def main() -> int:
                 "[worker]",
                 "worker build",
                 "live line",
-                "REPL-Tools: automata.terminal.run, automata.knowledge.search",
+                "REPL-Tools: replen.terminal.run, replen.knowledge.search",
             ):
                 require(
                     marker in worker["text"],
@@ -131,7 +131,7 @@ def main() -> int:
             observer_repl = client.screen(observer)["text"]
             require("fork branches session" not in observer_repl, observer_repl)
             require("fork disabled" in observer_repl, observer_repl)
-            require("REPL-Tools: automata.terminal.run" in observer_repl, observer_repl)
+            require("REPL-Tools: replen.terminal.run" in observer_repl, observer_repl)
             require("Terminals" in observer_repl, observer_repl)
             client.resize(observer, 80, 24)
             narrow = client.screen(observer)["text"]

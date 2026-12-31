@@ -42,138 +42,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "automata-core"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "automata-errors"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "automata-mcp"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-net",
- "automata-permissions",
- "automata-sandbox",
- "automata-secrets",
- "nix 0.31.4",
- "serde",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "automata-net"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "automata-errors",
- "automata-permissions",
- "automata-secrets",
- "nix 0.31.4",
- "reqwest",
- "serde",
- "serde_json",
- "toml",
- "url",
-]
-
-[[package]]
-name = "automata-permissions"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
-]
-
-[[package]]
-name = "automata-sandbox"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "automata-errors",
- "serde",
-]
-
-[[package]]
-name = "automata-secrets"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "automata-errors",
- "base64 0.22.1",
- "getrandom 0.3.4",
- "secrecy",
- "serde_json",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "automata-tui"
-version = "0.1.0"
-dependencies = [
- "automata-ui",
- "crossterm",
- "image",
- "png 0.17.16",
- "serde",
- "serde_json",
- "toml",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-cpp",
- "tree-sitter-glsl",
- "tree-sitter-json",
- "tree-sitter-luau",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
- "unicode-width",
-]
-
-[[package]]
-name = "automata-tui-mcp"
-version = "0.1.0"
-dependencies = [
- "automata-mcp",
- "font8x8",
- "nix 0.31.4",
- "png 0.17.16",
- "portable-pty",
- "regex",
- "serde",
- "serde_json",
- "unicode-width",
- "vt100",
-]
-
-[[package]]
-name = "automata-ui"
-version = "0.1.0"
-dependencies = [
- "automata-core",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1242,6 +1110,138 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "replen-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "replen-errors"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "replen-mcp"
+version = "0.1.0"
+dependencies = [
+ "nix 0.31.4",
+ "replen-core",
+ "replen-errors",
+ "replen-net",
+ "replen-permissions",
+ "replen-sandbox",
+ "replen-secrets",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "replen-net"
+version = "0.1.0"
+dependencies = [
+ "nix 0.31.4",
+ "replen-core",
+ "replen-errors",
+ "replen-permissions",
+ "replen-secrets",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "toml",
+ "url",
+]
+
+[[package]]
+name = "replen-permissions"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+]
+
+[[package]]
+name = "replen-sandbox"
+version = "0.1.0"
+dependencies = [
+ "replen-core",
+ "replen-errors",
+ "serde",
+]
+
+[[package]]
+name = "replen-secrets"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "replen-core",
+ "replen-errors",
+ "secrecy",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "replen-tui"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "image",
+ "png 0.17.16",
+ "replen-ui",
+ "serde",
+ "serde_json",
+ "toml",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-cpp",
+ "tree-sitter-glsl",
+ "tree-sitter-json",
+ "tree-sitter-luau",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "unicode-width",
+]
+
+[[package]]
+name = "replen-tui-mcp"
+version = "0.1.0"
+dependencies = [
+ "font8x8",
+ "nix 0.31.4",
+ "png 0.17.16",
+ "portable-pty",
+ "regex",
+ "replen-mcp",
+ "serde",
+ "serde_json",
+ "unicode-width",
+ "vt100",
+]
+
+[[package]]
+name = "replen-ui"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "replen-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "reqwest"

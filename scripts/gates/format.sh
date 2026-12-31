@@ -20,11 +20,11 @@ if [ -f Cargo.toml ]; then
     cargo fmt --all -- --check || status=1
 fi
 
-# Shipped `.automata` layer files keep their hand layout because their parser
+# Shipped `.replen` layer files keep their hand layout because their parser
 # enforces single-line lists; every other tracked TOML file is formatted.
-if git ls-files -z '*.toml' ':(exclude).automata/**' | grep -zq .; then
+if git ls-files -z '*.toml' ':(exclude).replen/**' | grep -zq .; then
     require taplo
-    git ls-files -z '*.toml' ':(exclude).automata/**' | xargs -0 taplo fmt --check || status=1
+    git ls-files -z '*.toml' ':(exclude).replen/**' | xargs -0 taplo fmt --check || status=1
 fi
 
 if git ls-files -z '*.sh' | grep -zq .; then

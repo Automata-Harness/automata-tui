@@ -1,7 +1,7 @@
-# automata-tui
+# replen-tui
 
-Cell-grid Rust terminal client `automata-tui` and headless
-`automata-tui-mcp` server for Automata.
+Cell-grid Rust terminal client `replen-tui` and headless
+`replen-tui-mcp` server for Replen.
 
 ## Status
 
@@ -15,25 +15,25 @@ crates.io release set.
 Prerequisites are Rust 1.100, Python 3.14 and Node 22; the full test gate also
 needs Go 1.22 and the pinned sibling repositories from `deps.toml`. Full
 prerequisites, prefix layout and extension setup are in the umbrella
-[docs/install.md](https://github.com/Automata-Harness/automata/blob/dev/docs/install.md).
+[docs/install.md](https://github.com/Automata-Harness/replen/blob/dev/docs/install.md).
 
 From a checkout:
 
 ```sh
-git clone https://github.com/Automata-Harness/automata-tui.git
-cd automata-tui
+git clone https://github.com/Automata-Harness/replen-tui.git
+cd replen-tui
 bash scripts/bootstrap-dev.sh
 cargo build --workspace --locked --bins
 ```
 
 `scripts/bootstrap-dev.sh` checks out the pinned sibling repositories beside
 this checkout and installs the commit hook. The full gate builds the sibling
-daemon web bundle when the `automata-daemon` checkout is present. To install
-the whole Automata stack, use the umbrella checkout:
+daemon web bundle when the `replen-daemon` checkout is present. To install
+the whole Replen stack, use the umbrella checkout:
 
 ```sh
-git clone https://github.com/Automata-Harness/automata.git
-cd automata
+git clone https://github.com/Automata-Harness/replen.git
+cd replen
 bash scripts/ci/checkout-submodules.sh
 bash scripts/bootstrap-dev.sh
 ./install.sh --prefix "$HOME/.local"
@@ -42,23 +42,23 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## What is inside
 
-| Crate              | Binary             | Purpose                                           | Distribution          |
-| ------------------ | ------------------ | ------------------------------------------------- | --------------------- |
-| `automata-tui`     | `automata-tui`     | Cell-grid Rust terminal client for Automata       | crates.io release set |
-| `automata-tui-mcp` | `automata-tui-mcp` | Headless MCP server and path explorer for the TUI | crates.io release set |
+| Crate            | Binary           | Purpose                                           | Distribution          |
+| ---------------- | ---------------- | ------------------------------------------------- | --------------------- |
+| `replen-tui`     | `replen-tui`     | Cell-grid Rust terminal client for Replen         | crates.io release set |
+| `replen-tui-mcp` | `replen-tui-mcp` | Headless MCP server and path explorer for the TUI | crates.io release set |
 
 ## Usage
 
 Launch the TUI from an umbrella install or a built checkout:
 
 ```sh
-automata-tui
+replen-tui
 ```
 
-`automata-tui` discovers the machine daemon or starts `automatad serve`
+`replen-tui` discovers the machine daemon or starts `replend serve`
 detached and connects to its embedded web surface. The views, keyboard
 shortcuts, styles and plugin controls are documented in the umbrella
-[docs/tui.md](https://github.com/Automata-Harness/automata/blob/dev/docs/tui.md).
+[docs/tui.md](https://github.com/Automata-Harness/replen/blob/dev/docs/tui.md).
 
 ## Tests
 
@@ -78,11 +78,11 @@ missing tool is never green.
 
 ## Documentation
 
-- Umbrella architecture: [docs/architecture.md](https://github.com/Automata-Harness/automata/blob/dev/docs/architecture.md)
-- TUI, views and styles: [docs/tui.md](https://github.com/Automata-Harness/automata/blob/dev/docs/tui.md)
-- Protocol and clients: [docs/protocol.md](https://github.com/Automata-Harness/automata/blob/dev/docs/protocol.md), [docs/clients.md](https://github.com/Automata-Harness/automata/blob/dev/docs/clients.md)
-- Getting started and support: [docs/install.md](https://github.com/Automata-Harness/automata/blob/dev/docs/install.md), [docs/tutorial.md](https://github.com/Automata-Harness/automata/blob/dev/docs/tutorial.md), [docs/troubleshooting.md](https://github.com/Automata-Harness/automata/blob/dev/docs/troubleshooting.md), [docs/faq.md](https://github.com/Automata-Harness/automata/blob/dev/docs/faq.md)
-- Extensions: [docs/extensions.md](https://github.com/Automata-Harness/automata/blob/dev/docs/extensions.md), [docs/plugin-authoring.md](https://github.com/Automata-Harness/automata/blob/dev/docs/plugin-authoring.md)
+- Umbrella architecture: [docs/architecture.md](https://github.com/Automata-Harness/replen/blob/dev/docs/architecture.md)
+- TUI, views and styles: [docs/tui.md](https://github.com/Automata-Harness/replen/blob/dev/docs/tui.md)
+- Protocol and clients: [docs/protocol.md](https://github.com/Automata-Harness/replen/blob/dev/docs/protocol.md), [docs/clients.md](https://github.com/Automata-Harness/replen/blob/dev/docs/clients.md)
+- Getting started and support: [docs/install.md](https://github.com/Automata-Harness/replen/blob/dev/docs/install.md), [docs/tutorial.md](https://github.com/Automata-Harness/replen/blob/dev/docs/tutorial.md), [docs/troubleshooting.md](https://github.com/Automata-Harness/replen/blob/dev/docs/troubleshooting.md), [docs/faq.md](https://github.com/Automata-Harness/replen/blob/dev/docs/faq.md)
+- Extensions: [docs/extensions.md](https://github.com/Automata-Harness/replen/blob/dev/docs/extensions.md), [docs/plugin-authoring.md](https://github.com/Automata-Harness/replen/blob/dev/docs/plugin-authoring.md)
 - Community: [GOVERNANCE.md](GOVERNANCE.md), [SUPPORT.md](SUPPORT.md), [MAINTAINERS.md](MAINTAINERS.md), [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md)
 
 ## Contributing

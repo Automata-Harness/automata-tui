@@ -8,10 +8,10 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = true
-repository = "https://github.com/Automata-Harness/automata-tui"
-homepage = "https://github.com/Automata-Harness/automata"
+repository = "https://github.com/Automata-Harness/replen-tui"
+homepage = "https://github.com/Automata-Harness/replen"
 readme = "README.md"
-keywords = ["automata", "ai", "tui", "terminal"]
+keywords = ["replen", "ai", "tui", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.lints.rust]

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fault-injection campaign: assert the MCP oracle catches each injected defect.
 
-The TUI exposes test-only hooks through AUTOMATA_TUI_FAULT in debug builds.
+The TUI exposes test-only hooks through REPLEN_TUI_FAULT in debug builds.
 Every fault here must make its oracle fail; a surviving fault is a missing
 assertion and fails this script.
 """
@@ -32,7 +32,7 @@ def wait_action(client, session, predicate, timeout=1.2):
 
 
 def oracle_drop_key(client):
-    session = client.open("empty", env={"AUTOMATA_TUI_FAULT": "drop-key"})
+    session = client.open("empty", env={"REPLEN_TUI_FAULT": "drop-key"})
     try:
         client.keys(session, text="fault-probe")
         client.wait(session, text="fault-probe▏", timeout_ms=1000)
@@ -44,7 +44,7 @@ def oracle_drop_key(client):
 
 
 def oracle_stale_frame(client):
-    session = client.open("empty", env={"AUTOMATA_TUI_FAULT": "stale-frame"})
+    session = client.open("empty", env={"REPLEN_TUI_FAULT": "stale-frame"})
     try:
         client.keys(session, text="fault-probe")
         client.wait(session, text="fault-probe▏", timeout_ms=1000)
@@ -56,7 +56,7 @@ def oracle_stale_frame(client):
 
 
 def oracle_skip_clear(client):
-    session = client.open("empty", env={"AUTOMATA_TUI_FAULT": "skip-clear"})
+    session = client.open("empty", env={"REPLEN_TUI_FAULT": "skip-clear"})
     try:
         state = client.state(session)
         assert state["raw_has_clear"], "first frame must clear the screen"
@@ -68,7 +68,7 @@ def oracle_skip_clear(client):
 
 
 def oracle_newline_frame(client):
-    session = client.open("empty", env={"AUTOMATA_TUI_FAULT": "newline-frame"})
+    session = client.open("empty", env={"REPLEN_TUI_FAULT": "newline-frame"})
     try:
         state = client.state(session)
         assert not state["raw_has_newline"], "raw frames must not contain newline"
@@ -80,7 +80,7 @@ def oracle_newline_frame(client):
 
 
 def oracle_swallow_submit(client):
-    session = client.open("empty", env={"AUTOMATA_TUI_FAULT": "swallow-submit"})
+    session = client.open("empty", env={"REPLEN_TUI_FAULT": "swallow-submit"})
     try:
         client.keys(session, text="send me")
         client.keys(session, keys=["enter"])
@@ -93,7 +93,7 @@ def oracle_swallow_submit(client):
 
 
 def oracle_wrong_action(client):
-    session = client.open("showcase", env={"AUTOMATA_TUI_FAULT": "wrong-action"})
+    session = client.open("showcase", env={"REPLEN_TUI_FAULT": "wrong-action"})
     try:
         client.keys(session, keys=["ctrl+n"])
         wait_action(client, session, lambda action: action.get("type") == "new_session")
@@ -105,7 +105,7 @@ def oracle_wrong_action(client):
 
 
 def oracle_swallow_cancel(client):
-    session = client.open("streaming", env={"AUTOMATA_TUI_FAULT": "swallow-cancel"})
+    session = client.open("streaming", env={"REPLEN_TUI_FAULT": "swallow-cancel"})
     try:
         client.keys(session, keys=["esc"])
         wait_action(client, session, lambda action: action.get("type") == "cancel")
@@ -117,7 +117,7 @@ def oracle_swallow_cancel(client):
 
 
 def oracle_wrong_permission(client):
-    session = client.open("permission", env={"AUTOMATA_TUI_FAULT": "wrong-permission"})
+    session = client.open("permission", env={"REPLEN_TUI_FAULT": "wrong-permission"})
     try:
         client.keys(session, keys=["alt+a"])
         action = wait_action(
@@ -132,7 +132,7 @@ def oracle_wrong_permission(client):
 
 
 def oracle_no_cleanup(client):
-    session = client.open("streaming", env={"AUTOMATA_TUI_FAULT": "no-cleanup"})
+    session = client.open("streaming", env={"REPLEN_TUI_FAULT": "no-cleanup"})
     try:
         client.keys(session, keys=["ctrl+c"])
         client.wait(session, exit=True, timeout_ms=3000)
@@ -148,7 +148,7 @@ def oracle_no_cleanup(client):
 
 
 def oracle_wide_continuation(client):
-    session = client.open("empty", env={"AUTOMATA_TUI_FAULT": "wide-continuation"})
+    session = client.open("empty", env={"REPLEN_TUI_FAULT": "wide-continuation"})
     try:
         # Seed the row with non-blank cells so replacing them with a wide glyph
         # makes the blank continuation cell a changed cell in the frame diff.
@@ -194,7 +194,7 @@ def oracle_wide_continuation(client):
 
 
 def oracle_wrong_tab(client):
-    session = client.open("showcase", env={"AUTOMATA_TUI_FAULT": "wrong-tab"})
+    session = client.open("showcase", env={"REPLEN_TUI_FAULT": "wrong-tab"})
     try:
         client.keys(session, keys=["alt+2"])
         client.wait(session, text="Raw file", timeout_ms=1200)
@@ -206,7 +206,7 @@ def oracle_wrong_tab(client):
 
 
 def oracle_stale_resize(client):
-    session = client.open("showcase", env={"AUTOMATA_TUI_FAULT": "stale-resize"})
+    session = client.open("showcase", env={"REPLEN_TUI_FAULT": "stale-resize"})
     try:
         client.resize(session, 60, 16)
         client.wait(session, text="terminal too small", timeout_ms=1200)
@@ -218,7 +218,7 @@ def oracle_stale_resize(client):
 
 
 def oracle_swallow_stop(client):
-    session = client.open("showcase", env={"AUTOMATA_TUI_FAULT": "swallow-stop"})
+    session = client.open("showcase", env={"REPLEN_TUI_FAULT": "swallow-stop"})
     try:
         client.keys(session, keys=["alt+5"])
         client.wait(session, text="Find UTF-8 split edge cases")
@@ -234,9 +234,7 @@ def oracle_swallow_stop(client):
 
 
 def oracle_ignore_plugin_default(client):
-    session = client.open(
-        "showcase", env={"AUTOMATA_TUI_FAULT": "ignore-plugin-default"}
-    )
+    session = client.open("showcase", env={"REPLEN_TUI_FAULT": "ignore-plugin-default"})
     try:
         shot = client.screenshot(
             session, "ignore-default", directory=ARTIFACTS / "faults"
