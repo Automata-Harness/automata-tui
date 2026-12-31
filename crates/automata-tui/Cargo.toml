@@ -9,7 +9,7 @@ description = "Cell-grid Rust terminal client for Automata."
 documentation = "https://docs.rs/automata-tui"
 repository.workspace = true
 homepage.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 

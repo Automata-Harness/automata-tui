@@ -9,7 +9,7 @@ description = "Headless MCP server and path explorer for the Automata TUI."
 documentation = "https://docs.rs/automata-tui-mcp"
 repository.workspace = true
 homepage.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 
