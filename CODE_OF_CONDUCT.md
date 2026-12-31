@@ -13,7 +13,7 @@ race, caste, color, religion, or sexual identity and orientation.
 ## Enforcement and contacts
 
 Report incidents privately to the project owner (<code>@flouffy0</code>) or the
-<code>@Automata-Harness/owners</code> team through the private organization
+<code>@replen-harness/owners</code> team through the private organization
 channel. Do not post reports in public issues or discussions. All complaints are
 reviewed promptly and fairly; maintainers respect reporter privacy and may
 remove, edit or reject contributions or participation that violate this code,

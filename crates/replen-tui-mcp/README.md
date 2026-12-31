@@ -4,7 +4,7 @@ Headless MCP server and path explorer for the Replen TUI.
 
 [![crates.io](https://img.shields.io/crates/v/replen-tui-mcp.svg)](https://crates.io/crates/replen-tui-mcp)
 [![docs.rs](https://docs.rs/replen-tui-mcp/badge.svg)](https://docs.rs/replen-tui-mcp)
-[![CI](https://github.com/Automata-Harness/replen-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/Automata-Harness/replen-tui/actions/workflows/ci.yml)
+[![CI](https://github.com/replen-harness/replen-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/replen-harness/replen-tui/actions/workflows/ci.yml)
 [![License](https://img.shields.io/crates/l/replen-tui-mcp.svg)](../../LICENSE-MIT)
 [![MSRV](https://img.shields.io/badge/MSRV-1.100-blue.svg)](../../Cargo.toml)
 
@@ -14,7 +14,7 @@ Pre-1.0 (`0.x`) public source. The tool surface and the Rust API may change
 between minor releases until 1.0. `dev` is the integration branch and `main`
 is release-only. Both crates in this repository are part of the crates.io
 release set. See the umbrella repository for the release plan
-([README](https://github.com/Automata-Harness/replen/blob/dev/README.md)).
+([README](https://github.com/replen-harness/replen/blob/dev/README.md)).
 
 ## Install
 
@@ -87,7 +87,7 @@ a deterministic fixture session:
 
 Pass `--help` to print usage. The full tool descriptions, protocol
 behaviour and screenshot artifacts are documented in
-[docs/tui.md](https://github.com/Automata-Harness/replen/blob/dev/docs/tui.md).
+[docs/tui.md](https://github.com/replen-harness/replen/blob/dev/docs/tui.md).
 
 ## Features, MSRV and platforms
 
@@ -98,10 +98,10 @@ through `nix` and `portable-pty`; run the server on Unix-like systems.
 ## Documentation
 
 - API reference: [docs.rs/replen-tui-mcp](https://docs.rs/replen-tui-mcp)
-- Source repository: [Automata-Harness/replen-tui](https://github.com/Automata-Harness/replen-tui)
-- TUI and headless MCP guide: [docs/tui.md](https://github.com/Automata-Harness/replen/blob/dev/docs/tui.md)
-- REPL terminal contract: [docs/repl-terminals.md](https://github.com/Automata-Harness/replen/blob/dev/docs/repl-terminals.md)
-- Protocol: [docs/protocol.md](https://github.com/Automata-Harness/replen/blob/dev/docs/protocol.md)
+- Source repository: [replen-harness/replen-tui](https://github.com/replen-harness/replen-tui)
+- TUI and headless MCP guide: [docs/tui.md](https://github.com/replen-harness/replen/blob/dev/docs/tui.md)
+- REPL terminal contract: [docs/repl-terminals.md](https://github.com/replen-harness/replen/blob/dev/docs/repl-terminals.md)
+- Protocol: [docs/protocol.md](https://github.com/replen-harness/replen/blob/dev/docs/protocol.md)
 - Repository README: [../../README.md](../../README.md)
 
 ## Contributing and security

@@ -26,7 +26,7 @@ jobs:
         with:
           app-id: ${{ secrets.AUTOMATA_APP_ID }}
           private-key: ${{ secrets.AUTOMATA_APP_PRIVATE_KEY }}
-          owner: Automata-Harness
+          owner: replen-harness
       - name: Run release-plz release-pr
         uses: release-plz/action@657f8e1af14ddd2a742c9aa156dcf4074329f273 # v0.5.150
         with:

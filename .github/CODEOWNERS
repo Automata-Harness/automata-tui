@@ -1,12 +1,12 @@
 # Every change requires an owner or maintainer approval.
-* @Automata-Harness/owners @Automata-Harness/maintainers
-/.github/ @Automata-Harness/owners @Automata-Harness/maintainers
-/.github/workflows/ @Automata-Harness/owners @Automata-Harness/maintainers
-/scripts/check-commit-msg @Automata-Harness/owners @Automata-Harness/maintainers
-/scripts/ci/ @Automata-Harness/owners @Automata-Harness/maintainers
-Cargo.toml @Automata-Harness/owners @Automata-Harness/maintainers
-Cargo.lock @Automata-Harness/owners @Automata-Harness/maintainers
-pyproject.toml @Automata-Harness/owners @Automata-Harness/maintainers
-uv.lock @Automata-Harness/owners @Automata-Harness/maintainers
-go.mod @Automata-Harness/owners @Automata-Harness/maintainers
-go.sum @Automata-Harness/owners @Automata-Harness/maintainers
+* @replen-harness/owners @replen-harness/maintainers
+/.github/ @replen-harness/owners @replen-harness/maintainers
+/.github/workflows/ @replen-harness/owners @replen-harness/maintainers
+/scripts/check-commit-msg @replen-harness/owners @replen-harness/maintainers
+/scripts/ci/ @replen-harness/owners @replen-harness/maintainers
+Cargo.toml @replen-harness/owners @replen-harness/maintainers
+Cargo.lock @replen-harness/owners @replen-harness/maintainers
+pyproject.toml @replen-harness/owners @replen-harness/maintainers
+uv.lock @replen-harness/owners @replen-harness/maintainers
+go.mod @replen-harness/owners @replen-harness/maintainers
+go.sum @replen-harness/owners @replen-harness/maintainers
