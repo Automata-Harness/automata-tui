@@ -70,9 +70,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        id: app
+        with:
+          app-id: ${{ secrets.AUTOMATA_APP_ID }}
+          private-key: ${{ secrets.AUTOMATA_APP_PRIVATE_KEY }}
+          owner: Automata-Harness
       - name: Checkout pinned sibling dependencies
         env:
-          AUTOMATA_SUBMODULE_TOKEN: ${{ secrets.AUTOMATA_SUBMODULE_TOKEN }}
+          AUTOMATA_SUBMODULE_TOKEN: ${{ steps.app.outputs.token }}
         run: bash scripts/ci/checkout-deps.sh
       - name: Free hosted runner disk space
         run: |
