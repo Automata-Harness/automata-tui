@@ -5,5 +5,3 @@ allow_dirty = false
 pr_labels = ["release"]
 publish = false
 
-[changelog]
-format = "{{ version }} - {{ date }}"
