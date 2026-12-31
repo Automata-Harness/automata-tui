@@ -1,6 +1,6 @@
 # Security Policy
 
-Automata repositories are **private** during pre-production. Do not disclose
+Replen repositories are **private** during pre-production. Do not disclose
 security defects publicly, open public issues for exploitable defects, or
 publish source, packages, release assets or mirrors without owner approval.
 
@@ -14,7 +14,7 @@ values, tokens, session data or personal data in a report. Include:
   protocol, plugin host, sandbox, permissions, MCP/REPL-Tool, import/export);
 - reproduction steps, environment and attack prerequisites;
 - impact, whether the issue is local or remote, and any known mitigation;
-- optionally a redacted diagnostics bundle from <code>automata support --root
+- optionally a redacted diagnostics bundle from <code>replen support --root
   &lt;dir&gt; --out &lt;new-dir&gt; --json</code>.
 
 ## Scope and guarantees

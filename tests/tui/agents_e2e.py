@@ -34,10 +34,10 @@ from scripted_model import Answer, Repl, ScriptedModel
 ARTIFACTS = HERE / "artifacts" / "mcp" / "agents"
 ARTIFACTS.mkdir(parents=True, exist_ok=True)
 
-TARGET = Path(os.environ.get("AUTOMATA_TARGET_DIR") or (ROOT / "target"))
-DAEMON = TARGET / "debug" / "automatad"
-SANDBOX = TARGET / "debug" / "automata-sandbox-exec"
-CLI = TARGET / "debug" / "automata"
+TARGET = Path(os.environ.get("REPLEN_TARGET_DIR") or (ROOT / "target"))
+DAEMON = TARGET / "debug" / "replend"
+SANDBOX = TARGET / "debug" / "replen-sandbox-exec"
+CLI = TARGET / "debug" / "replen"
 PYTHON = Path(shutil.which("python3") or "/usr/bin/python3")
 PROBE = Path(shutil.which("test") or "/usr/bin/test")
 
@@ -50,18 +50,18 @@ RUBRIC = {f"D{index}": 3 for index in range(1, 9)}
 
 
 def _resolve_python() -> Path:
-    env = os.environ.get("AUTOMATA_PYTHON_PATH")
+    env = os.environ.get("REPLEN_PYTHON_PATH")
     if env:
         return Path(env)
     for candidate in (
         ROOT / "python",
-        ROOT.parent / "automata-base" / "python",
+        ROOT.parent / "replen-base" / "python",
         ROOT.parent / "base" / "python",
         ROOT.parent.parent / "components" / "base" / "python",
     ):
-        if (candidate / "automata_runtime").is_dir():
+        if (candidate / "replen_runtime").is_dir():
             return candidate
-    return ROOT.parent / "automata-base" / "python"
+    return ROOT.parent / "replen-base" / "python"
 
 
 PYTHON_PATH = _resolve_python()
@@ -69,14 +69,14 @@ PYTHON_PATH = _resolve_python()
 
 def resolve_todo_tool() -> Path:
     for candidate in (
-        ROOT.parent / "automata-repl-tool-todo",
+        ROOT.parent / "replen-tool-todo",
         ROOT.parent / "repl-tools" / "todo",
         ROOT.parent.parent / "components" / "repl-tools" / "todo",
     ):
         if (candidate / "tool.toml").is_file() and (candidate / "plan.py").is_file():
             return candidate
     raise CannotRun(
-        "cannot find the full todo REPL-Tool (automata-repl-tool-todo) beside the TUI repo"
+        "cannot find the full todo REPL-Tool (replen-tool-todo) beside the TUI repo"
     )
 
 
@@ -227,13 +227,13 @@ def plan_cell_code(
     evidence_statement: str,
 ) -> str:
     return f"""
-automata.todo.plan_set_meta(
+replen.todo.plan_set_meta(
     goal={goal!r},
     success_criteria={success_criteria!r},
     constraints=["Keep the change inside the fixture workspace."],
     plan="default",
 )
-adr = automata.todo.adr_add(
+adr = replen.todo.adr_add(
     title={adr_title!r},
     context={adr_context!r},
     drivers=["Traceable plan", "One small task"],
@@ -252,7 +252,7 @@ adr = automata.todo.adr_add(
     sources=[{{"identifier": "test:tui-agents", "accessed_at": "2026-12-28T00:00:00Z"}}],
     plan="default",
 )
-task = automata.todo.add_task(
+task = replen.todo.add_task(
     title={task_title!r},
     kind="implementation",
     description={task_description!r},
@@ -263,7 +263,7 @@ task = automata.todo.add_task(
     size="S",
     plan="default",
 )
-result = automata.todo.validate_plan("default")
+result = replen.todo.validate_plan("default")
 {{"adr": adr["id"], "task": task["id"], "hash": result["hash"], "ok": result["ok"], "errors": result["errors"]}}
 """
 
@@ -290,8 +290,8 @@ def accept_code(
     plan_name: str = "default",
 ) -> str:
     return f"""
-adr = automata.todo.adr_show({adr_id!r}, plan={plan_name!r})
-automata.todo.adr_record_attestation(
+adr = replen.todo.adr_show({adr_id!r}, plan={plan_name!r})
+replen.todo.adr_record_attestation(
     adr["id"],
     adr["hash"],
     "fresh-critic",
@@ -300,18 +300,18 @@ automata.todo.adr_record_attestation(
     {RUBRIC!r},
     plan={plan_name!r},
 )
-automata.todo.adr_record_user_decision(
+replen.todo.adr_record_user_decision(
     adr["id"], {chosen_option!r}, "owner", "ask-1", plan={plan_name!r}
 )
-result = automata.todo.validate_plan({plan_name!r})
-accepted = automata.todo.accept_plan({plan_name!r}, result["hash"], "owner", "accept-1")
+result = replen.todo.validate_plan({plan_name!r})
+accepted = replen.todo.accept_plan({plan_name!r}, result["hash"], "owner", "accept-1")
 {{"ok": result["ok"], "errors": result["errors"], "status": accepted["status"], "hash": accepted["hash"]}}
 """
 
 
 def claim_code() -> str:
     return (
-        'claim = automata.todo.claim_task("t1", ".", "main", plan="default")\n'
+        'claim = replen.todo.claim_task("t1", ".", "main", plan="default")\n'
         '{"task": claim["id"], "status": claim["status"]}\n'
     )
 
@@ -320,7 +320,7 @@ def evidence_code(argv: list[str]) -> str:
     return f"""
 result = ai.proc.run(argv={argv!r})
 status = "passed" if result.get("exit_code") == 0 else "failed"
-automata.todo.record_evidence(
+replen.todo.record_evidence(
     "t1",
     1,
     "test-sha",
@@ -331,7 +331,7 @@ automata.todo.record_evidence(
     plan="default",
 )
 if status == "passed":
-    automata.todo.complete_task("t1", "test-sha", plan="default")
+    replen.todo.complete_task("t1", "test-sha", plan="default")
 {{"exit": result.get("exit_code"), "stdout": result.get("stdout", ""), "stderr": result.get("stderr", "")}}
 """
 
@@ -358,12 +358,12 @@ class RealDaemon:
         self.credentials = credentials
         self.extra_env = dict(extra_env or {})
         self.directory = Path(
-            tempfile.mkdtemp(prefix=f"automata-agents-{name}-", dir="/tmp/opencode")
+            tempfile.mkdtemp(prefix=f"replen-agents-{name}-", dir="/tmp/opencode")
         )
         self.workspace = self.directory / "workspace"
         self.state_dir = self.directory / "state"
         self.config_home = self.directory / "config"
-        self.global_home = self.config_home / "automata"
+        self.global_home = self.config_home / "replen"
         self.client: TuiMcp | None = None
         self.session = ""
         self.url = ""
@@ -372,10 +372,10 @@ class RealDaemon:
         self._previous_env: dict[str, str | None] = {}
 
     def __enter__(self) -> Self:
-        for key in ("XDG_CONFIG_HOME", "AUTOMATA_HOME"):
+        for key in ("XDG_CONFIG_HOME", "REPLEN_HOME"):
             self._previous_env[key] = os.environ.get(key)
         os.environ["XDG_CONFIG_HOME"] = str(self.config_home)
-        os.environ["AUTOMATA_HOME"] = str(self.global_home)
+        os.environ["REPLEN_HOME"] = str(self.global_home)
         self.global_home.mkdir(parents=True, exist_ok=True)
         if self.provider_toml is not None:
             (self.global_home / "config.toml").write_text(
@@ -394,9 +394,9 @@ class RealDaemon:
             target.chmod(0o600)
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        (self.workspace / ".automata").mkdir(parents=True, exist_ok=True)
-        (self.workspace / ".automata" / "plugins").mkdir(parents=True, exist_ok=True)
-        (self.workspace / ".automata" / "workspace.toml").write_text(
+        (self.workspace / ".replen").mkdir(parents=True, exist_ok=True)
+        (self.workspace / ".replen" / "plugins").mkdir(parents=True, exist_ok=True)
+        (self.workspace / ".replen" / "workspace.toml").write_text(
             'version = "1.0"\n'
             "[workspace]\n"
             f'name = "{self.name}"\n'
@@ -411,7 +411,7 @@ class RealDaemon:
             target = self.workspace / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-        todo_tool = self.workspace / ".automata" / "tools" / "todo"
+        todo_tool = self.workspace / ".replen" / "tools" / "todo"
         todo_tool.mkdir(parents=True, exist_ok=True)
         source = resolve_todo_tool()
         for name in ("tool.toml", "plan.py", "todo.py"):
@@ -421,7 +421,7 @@ class RealDaemon:
                 str(CLI),
                 "trust",
                 "accept",
-                "repl-tool:todo@.automata/tools/todo/tool.toml",
+                "repl-tool:todo@.replen/tools/todo/tool.toml",
                 "--root",
                 str(self.workspace),
             ],
@@ -436,11 +436,11 @@ class RealDaemon:
                 f"trusting the todo tool failed: {trust.stdout}\n{trust.stderr}"
             )
         self.env = {
-            "AUTOMATA_DAEMON": str(DAEMON),
-            "AUTOMATA_PORT": str(free_port()),
-            "AUTOMATA_PYTHON_PATH": str(PYTHON_PATH),
-            "AUTOMATA_SANDBOX_EXEC": str(SANDBOX),
-            "AUTOMATA_REDUCED_MOTION": "1",
+            "REPLEN_DAEMON": str(DAEMON),
+            "REPLEN_PORT": str(free_port()),
+            "REPLEN_PYTHON_PATH": str(PYTHON_PATH),
+            "REPLEN_SANDBOX_EXEC": str(SANDBOX),
+            "REPLEN_REDUCED_MOTION": "1",
         }
         self.env.update(self.extra_env)
         self._start_tui()
@@ -459,7 +459,7 @@ class RealDaemon:
             },
         )
         self.session = opened["session_id"]
-        self.client.wait(self.session, text="automata /", timeout_ms=15000)
+        self.client.wait(self.session, text="replen /", timeout_ms=15000)
         info = json.loads((self.state_dir / "server.json").read_text(encoding="utf-8"))
         self.url = info["url"]
         self.pids.append(int(info["pid"]))
@@ -485,7 +485,7 @@ class RealDaemon:
 
     def restart(self) -> None:
         self.stop()
-        self.env["AUTOMATA_PORT"] = str(free_port())
+        self.env["REPLEN_PORT"] = str(free_port())
         self._start_tui()
 
     def __exit__(self, *_exc: object) -> None:
@@ -504,7 +504,7 @@ class RealDaemon:
     def tui_snapshot(self) -> dict[str, Any]:
         request = urllib.request.Request(
             self.url + "/api/tui/state",
-            headers={"X-Automata-Surface": "tui"},
+            headers={"X-Replen-Surface": "tui"},
         )
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.loads(response.read())
@@ -513,7 +513,7 @@ class RealDaemon:
         request = urllib.request.Request(
             self.url + "/api/action",
             data=json.dumps(action).encode(),
-            headers={"Content-Type": "application/json", "X-Automata-UI": "1"},
+            headers={"Content-Type": "application/json", "X-Replen-UI": "1"},
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -587,7 +587,7 @@ class RealDaemon:
 
     @property
     def plan_path(self) -> Path:
-        return self.workspace / ".automata" / "plans" / "default.json"
+        return self.workspace / ".replen" / "plans" / "default.json"
 
     def plan(self) -> dict[str, Any]:
         return json.loads(self.plan_path.read_text(encoding="utf-8"))
@@ -887,7 +887,7 @@ def scenario_code_fix() -> dict[str, Any]:
             build_requests = request_report(model, "implementer", BUILD_PREFIX)
             assert_true(
                 plan_requests
-                and "automata-prompt role=plan" in plan_requests[0]["system"]
+                and "replen-prompt role=plan" in plan_requests[0]["system"]
                 and "# Plan agent" in plan_requests[0]["system"],
                 plan_requests[0]["system"] if plan_requests else "no plan request",
             )
@@ -904,7 +904,7 @@ def scenario_code_fix() -> dict[str, Any]:
                 )
             assert_true(
                 build_requests
-                and "automata-prompt role=implementer" in build_requests[0]["system"]
+                and "replen-prompt role=implementer" in build_requests[0]["system"]
                 and "# Implementer" in build_requests[0]["system"],
                 build_requests[0]["system"] if build_requests else "no build request",
             )
@@ -939,9 +939,9 @@ def scenario_code_fix() -> dict[str, Any]:
 
 def scenario_plugin() -> dict[str, Any]:
     name = "plugin"
-    fixtures = os.environ.get("AUTOMATA_AGENT_FIXTURES")
+    fixtures = os.environ.get("REPLEN_AGENT_FIXTURES")
     if not fixtures:
-        raise CannotRun("AUTOMATA_AGENT_FIXTURES is not set; run bash tests/tui/mcp.sh")
+        raise CannotRun("REPLEN_AGENT_FIXTURES is not set; run bash tests/tui/mcp.sh")
     fixture_root = Path(fixtures) / "example-command"
     fixture_binary = fixture_root / "example-command"
     if not fixture_binary.is_file():
@@ -959,14 +959,14 @@ def scenario_plugin() -> dict[str, Any]:
                     "[readme, manifest]\n"
                 ),
                 Repl(
-                    'ai.fs.write(path=".automata/plugins/example-command/plugin.toml", '
+                    'ai.fs.write(path=".replen/plugins/example-command/plugin.toml", '
                     'text="the plan agent must not install the plugin")\n'
                 ),
                 Repl(
                     plan_cell_code(
                         goal="Install the prebuilt example-command plugin.",
                         success_criteria=[
-                            ".automata/plugins/example-command/plugin.toml exists",
+                            ".replen/plugins/example-command/plugin.toml exists",
                             "the plugin executable is present and executable",
                             "the daemon lists example-command after a restart",
                         ],
@@ -975,16 +975,16 @@ def scenario_plugin() -> dict[str, Any]:
                             "The example plugin is prebuilt by the TUI gate; compiling Go "
                             "inside the kernel sandbox is slow and toolchain-dependent."
                         ),
-                        affect=".automata/plugins/example-command",
+                        affect=".replen/plugins/example-command",
                         task_title=task_title,
                         task_description=(
                             "Write the plugin manifest and move the prebuilt executable "
-                            "into .automata/plugins/example-command."
+                            "into .replen/plugins/example-command."
                         ),
-                        scope=[".automata/plugins/example-command"],
+                        scope=[".replen/plugins/example-command"],
                         deliverable="the example-command plugin is installed",
                         evidence_command=(
-                            f"{PROBE} -x .automata/plugins/example-command/example-command"
+                            f"{PROBE} -x .replen/plugins/example-command/example-command"
                         ),
                         evidence_statement="the plugin executable is present and executable",
                     )
@@ -1005,12 +1005,12 @@ def scenario_plugin() -> dict[str, Any]:
                 Repl(claim_code()),
                 Repl(
                     "manifest = " + repr(PLUGIN_INSTALLED_MANIFEST) + "\n"
-                    'ai.fs.write(path=".automata/plugins/example-command/plugin.toml", '
+                    'ai.fs.write(path=".replen/plugins/example-command/plugin.toml", '
                     "text=manifest)\n"
                     'move = ai.proc.run(argv=["/usr/bin/mv", '
                     '".fixture/example-command/example-command", '
-                    '".automata/plugins/example-command/example-command"])\n'
-                    '{"manifest": ".automata/plugins/example-command/plugin.toml", '
+                    '".replen/plugins/example-command/example-command"])\n'
+                    '{"manifest": ".replen/plugins/example-command/plugin.toml", '
                     '"move_exit": move.get("exit_code")}\n'
                 ),
                 Repl(
@@ -1018,12 +1018,12 @@ def scenario_plugin() -> dict[str, Any]:
                         [
                             str(PROBE),
                             "-x",
-                            ".automata/plugins/example-command/example-command",
+                            ".replen/plugins/example-command/example-command",
                         ]
                     )
                 ),
                 Answer(
-                    "Installed example-command under .automata/plugins. The plan "
+                    "Installed example-command under .replen/plugins. The plan "
                     "task is complete; the plugin is available to the daemon.\n\nSTOP"
                 ),
             ],
@@ -1049,7 +1049,7 @@ def scenario_plugin() -> dict[str, Any]:
             assert_true(plan["status"] == "draft", plan["status"])
             adr_id = next(iter(plan["adrs"]))
             assert_true(
-                not (daemon.workspace / ".automata/plugins/example-command").exists(),
+                not (daemon.workspace / ".replen/plugins/example-command").exists(),
                 "the plan agent installed the plugin",
             )
             assert_clean(daemon.client, daemon.session)
@@ -1061,7 +1061,7 @@ def scenario_plugin() -> dict[str, Any]:
             daemon.client.wait(
                 daemon.session, text="Installed example-command", timeout_ms=8000
             )
-            plugin_dir = daemon.workspace / ".automata" / "plugins" / "example-command"
+            plugin_dir = daemon.workspace / ".replen" / "plugins" / "example-command"
             manifest_path = plugin_dir / "plugin.toml"
             binary_path = plugin_dir / "example-command"
             assert_true(manifest_path.is_file(), "plugin manifest missing")
@@ -1088,7 +1088,7 @@ def scenario_plugin() -> dict[str, Any]:
             empty_bundle = daemon.directory / "no-bundled-plugins"
             empty_bundle.mkdir(parents=True, exist_ok=True)
             validate_env = os.environ.copy()
-            validate_env["AUTOMATA_BUNDLED_PLUGINS"] = str(empty_bundle)
+            validate_env["REPLEN_BUNDLED_PLUGINS"] = str(empty_bundle)
             validation = subprocess.run(
                 [
                     str(CLI),
@@ -1212,13 +1212,13 @@ def scenario_plugin() -> dict[str, Any]:
             build_requests = request_report(model, "implementer", BUILD_PREFIX)
             assert_true(
                 plan_requests
-                and "automata-prompt role=plan" in plan_requests[0]["system"]
+                and "replen-prompt role=plan" in plan_requests[0]["system"]
                 and "# Plan agent" in plan_requests[0]["system"],
                 plan_requests[0]["system"] if plan_requests else "no plan request",
             )
             assert_true(
                 build_requests
-                and "automata-prompt role=implementer" in build_requests[0]["system"]
+                and "replen-prompt role=implementer" in build_requests[0]["system"]
                 and "# Implementer" in build_requests[0]["system"],
                 build_requests[0]["system"] if build_requests else "no build request",
             )

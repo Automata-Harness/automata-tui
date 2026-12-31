@@ -1,7 +1,7 @@
 # TUI agent scenarios
 
 The `agents_e2e.py` suite drives a real daemon, kernel, sandbox, todo plan
-tool, plugin host and TUI through `automata-tui-mcp`. Only the model is
+tool, plugin host and TUI through `replen-tui-mcp`. Only the model is
 scripted: `scripted_model.py` is a local [OI]-compatible server that answers
 by agent role and prompt substring, records every request and plays `repl`
 tool calls with the same SSE frames as the daemon's own mock transport.
@@ -14,21 +14,21 @@ The suite needs the prebuilt example plugin fixture:
 bash tests/tui/mcp.sh
 ```
 
-`mcp.sh` builds the fixture under `AUTOMATA_AGENT_FIXTURES`, exports it, runs
+`mcp.sh` builds the fixture under `REPLEN_AGENT_FIXTURES`, exports it, runs
 the suite and checks `tests/tui/artifacts/mcp/agents/report.json`. To run only
 the agent suite after building the fixture yourself:
 
 ```bash
-AUTOMATA_AGENT_FIXTURES=/path/to/fixtures python3 tests/tui/agents_e2e.py
+REPLEN_AGENT_FIXTURES=/path/to/fixtures python3 tests/tui/agents_e2e.py
 ```
 
-Without `AUTOMATA_AGENT_FIXTURES` the plugin scenario exits 2 (cannot run);
+Without `REPLEN_AGENT_FIXTURES` the plugin scenario exits 2 (cannot run);
 the code-fix scenario still runs.
 
 ## Scenarios
 
 - **code-fix**: the plan agent reads `calc.py` and `test_calc.py`, probes a
-  refused `ai.fs.edit`, and drafts `.automata/plans/default.json` with the
+  refused `ai.fs.edit`, and drafts `.replen/plans/default.json` with the
   todo plan tools. The test asserts the plan request carries the todo plan
   workflow, the plan cells call `plan_set_meta`/`adr_add`/`add_task`/
   `validate_plan`, and the draft leaves the ADR unattested. It performs the
@@ -36,7 +36,7 @@ the code-fix scenario still runs.
   claims `t1`, fixes `calc.py`, runs `python3 -m unittest -q test_calc.py`,
   records passing evidence and completes the task.
 - **plugin**: the plan agent drafts the install plan and proves a direct write
-  under `.automata/plugins` is refused. The build agent writes the manifest,
+  under `.replen/plugins` is refused. The build agent writes the manifest,
   moves the prebuilt SDK example binary with `/usr/bin/mv`, records evidence
   and completes the task.
 
@@ -55,16 +55,16 @@ and the task/evidence visible.
 `plan_live.py` is opt-in and never part of the gate:
 
 ```bash
-AUTOMATA_LIVE_PLAN=1 \
-AUTOMATA_LIVE_DAEMON=/path/to/automatad \
+REPLEN_LIVE_PLAN=1 \
+REPLEN_LIVE_DAEMON=/path/to/replend \
 python3 tests/tui/plan_live.py --label before --expect before
-AUTOMATA_LIVE_PLAN=1 \
+REPLEN_LIVE_PLAN=1 \
 python3 tests/tui/plan_live.py --label after --expect after
 ```
 
-It uses the provider and credentials under `~/.automata`, a temporary home and
-workspace, and the plugin bundle named by `AUTOMATA_LIVE_BUNDLE` (default
-`/tmp/opencode/automata-plan-bundle`). It records the plan tool calls, the
+It uses the provider and credentials under `~/.replen`, a temporary home and
+workspace, and the plugin bundle named by `REPLEN_LIVE_BUNDLE` (default
+`/tmp/opencode/replen-plan-bundle`). It records the plan tool calls, the
 plan file, the validation result, the source hash and the Todolist screenshots
 in `tests/tui/artifacts/mcp/agents/live-plan-<label>.json`. The `before`
 expectation passes only when the agent did not call the plan tools and wrote no

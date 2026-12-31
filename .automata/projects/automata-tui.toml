@@ -1,5 +1,0 @@
-id = "automata-tui"
-name = "automata-tui"
-root = "."
-languages = ["rust"]
-default_branch = "main"

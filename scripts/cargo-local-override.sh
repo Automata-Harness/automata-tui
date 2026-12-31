@@ -6,8 +6,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="$ROOT/.cargo/config.toml"
 LOCK_BACKUP="$ROOT/.cargo/Cargo.lock.clean"
-BASE_URL="https://github.com/Automata-Harness/automata-base.git"
-DAEMON_URL="https://github.com/Automata-Harness/automata-daemon.git"
+BASE_URL="https://github.com/Automata-Harness/replen-base.git"
+DAEMON_URL="https://github.com/Automata-Harness/replen-daemon.git"
 
 usage() {
     echo "usage: $0 <enable|disable|status> [base-dir] [daemon-dir]" >&2
@@ -43,8 +43,8 @@ append_patch() {
 command="${1:-status}"
 case "$command" in
 enable)
-    BASE_DIR="${2:-$(cd "$ROOT/.." && pwd)/automata-base}"
-    DAEMON_DIR="${3:-$(cd "$ROOT/.." && pwd)/automata-daemon}"
+    BASE_DIR="${2:-$(cd "$ROOT/.." && pwd)/replen-base}"
+    DAEMON_DIR="${3:-$(cd "$ROOT/.." && pwd)/replen-daemon}"
     mkdir -p "$ROOT/.cargo"
     if [ -f "$ROOT/Cargo.lock" ] && [ ! -f "$LOCK_BACKUP" ]; then
         cp "$ROOT/Cargo.lock" "$LOCK_BACKUP"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Live-model plan scenario, opt-in with AUTOMATA_LIVE_PLAN=1.
+"""Live-model plan scenario, opt-in with REPLEN_LIVE_PLAN=1.
 
 The script drives a real TUI/daemon with the configured provider, asks the
 plan agent to plan a small fixture, and records the plan-tool calls, the plan
@@ -75,7 +75,7 @@ class LiveModel:
 
 def live_config() -> tuple[str, Path | None]:
     home = Path.home()
-    config = home / ".automata" / "config.toml"
+    config = home / ".replen" / "config.toml"
     if not config.is_file():
         raise CannotRun(f"{config} is missing")
     text = config.read_text(encoding="utf-8")
@@ -86,13 +86,13 @@ def live_config() -> tuple[str, Path | None]:
     model = next(iter(models))
     if "[routing.roles]" not in text:
         text += f'\n[routing.roles]\nplan = ["{model}"]\nimplementation = ["{model}"]\n'
-    credentials = home / ".automata" / "credentials.toml"
+    credentials = home / ".replen" / "credentials.toml"
     return text, credentials if credentials.is_file() else None
 
 
 def session_plan_path(daemon: RealDaemon) -> tuple[Path | None, str]:
     """Return the plan the session pointer names, or (None, '')."""
-    sessions = daemon.workspace / ".automata" / "sessions"
+    sessions = daemon.workspace / ".replen" / "sessions"
     for pointer in sorted(sessions.glob("*/plan.json")):
         try:
             data = json.loads(pointer.read_text(encoding="utf-8"))
@@ -101,7 +101,7 @@ def session_plan_path(daemon: RealDaemon) -> tuple[Path | None, str]:
         name = data.get("plan")
         if not isinstance(name, str) or not name:
             continue
-        path = daemon.workspace / ".automata" / "plans" / f"{name}.json"
+        path = daemon.workspace / ".replen" / "plans" / f"{name}.json"
         if path.is_file():
             return path, name
     return None, ""
@@ -116,16 +116,16 @@ def restart_with_pointer(daemon: RealDaemon) -> None:
     new session so the Todolist projection follows it.
     """
     old_pointer = (
-        daemon.workspace / ".automata" / "sessions" / daemon.session / "plan.json"
+        daemon.workspace / ".replen" / "sessions" / daemon.session / "plan.json"
     )
     daemon.restart()
     if old_pointer.is_file():
         target = (
-            daemon.workspace / ".automata" / "sessions" / daemon.session / "plan.json"
+            daemon.workspace / ".replen" / "sessions" / daemon.session / "plan.json"
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(old_pointer, target)
-    daemon.client.wait(daemon.session, text="automata /", timeout_ms=15000)
+    daemon.client.wait(daemon.session, text="replen /", timeout_ms=15000)
 
 
 def transcript(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -150,14 +150,14 @@ def transcript(state: dict[str, Any]) -> list[dict[str, Any]]:
 def run(label: str, expect: str) -> dict[str, Any]:
     config, credentials = live_config()
     bundle = Path(
-        os.environ.get("AUTOMATA_LIVE_BUNDLE", "/tmp/opencode/automata-plan-bundle")
+        os.environ.get("REPLEN_LIVE_BUNDLE", "/tmp/opencode/replen-plan-bundle")
     )
     if not bundle.is_dir():
         raise CannotRun(f"the plugin bundle {bundle} is missing")
-    extra_env = {"AUTOMATA_BUNDLED_PLUGINS": str(bundle)}
-    daemon_path = os.environ.get("AUTOMATA_LIVE_DAEMON")
+    extra_env = {"REPLEN_BUNDLED_PLUGINS": str(bundle)}
+    daemon_path = os.environ.get("REPLEN_LIVE_DAEMON")
     if daemon_path:
-        extra_env["AUTOMATA_DAEMON"] = daemon_path
+        extra_env["REPLEN_DAEMON"] = daemon_path
     report: dict[str, Any] = {
         "label": label,
         "expected": expect,
@@ -322,7 +322,7 @@ def run(label: str, expect: str) -> dict[str, Any]:
                 daemon.action(
                     {
                         "type": "repl",
-                        "code": f"automata.todo.validate_plan({plan_name!r})",
+                        "code": f"replen.todo.validate_plan({plan_name!r})",
                     }
                 )
 
@@ -442,18 +442,16 @@ def run(label: str, expect: str) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--label", default=os.environ.get("AUTOMATA_LIVE_LABEL", "after")
-    )
+    parser.add_argument("--label", default=os.environ.get("REPLEN_LIVE_LABEL", "after"))
     parser.add_argument(
         "--expect",
         choices=("before", "after"),
-        default=os.environ.get("AUTOMATA_LIVE_EXPECT", "after"),
+        default=os.environ.get("REPLEN_LIVE_EXPECT", "after"),
     )
     args = parser.parse_args()
-    if os.environ.get("AUTOMATA_LIVE_PLAN") != "1":
+    if os.environ.get("REPLEN_LIVE_PLAN") != "1":
         print(
-            "plan_live: set AUTOMATA_LIVE_PLAN=1 to use the real provider; "
+            "plan_live: set REPLEN_LIVE_PLAN=1 to use the real provider; "
             "this suite is not part of the gate",
             file=sys.stderr,
         )

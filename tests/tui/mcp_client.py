@@ -1,4 +1,4 @@
-"""Small stdio MCP client for the headless Automata TUI test harness."""
+"""Small stdio MCP client for the headless Replen TUI test harness."""
 
 import json
 import os
@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = Path(os.environ.get("AUTOMATA_TARGET_DIR") or (ROOT / "target"))
-DEFAULT_BINARY = TARGET / "debug" / "automata-tui-mcp"
+TARGET = Path(os.environ.get("REPLEN_TARGET_DIR") or (ROOT / "target"))
+DEFAULT_BINARY = TARGET / "debug" / "replen-tui-mcp"
 
 
 class McpError(RuntimeError):
@@ -18,7 +18,7 @@ class McpError(RuntimeError):
 
 class TuiMcp:
     def __init__(self, binary=None, env=None):
-        binary = str(binary or os.environ.get("AUTOMATA_TUI_MCP_BIN", DEFAULT_BINARY))
+        binary = str(binary or os.environ.get("REPLEN_TUI_MCP_BIN", DEFAULT_BINARY))
         child_env = dict(os.environ)
         if env:
             child_env.update(env)
@@ -37,7 +37,7 @@ class TuiMcp:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "automata-tui-mcp-tests", "version": "1.0"},
+                "clientInfo": {"name": "replen-tui-mcp-tests", "version": "1.0"},
             },
         )
         if "result" not in init:
@@ -114,7 +114,7 @@ class TuiMcp:
         scenario=None,
         cols=120,
         rows=36,
-        wait_text="automata /",
+        wait_text="replen /",
         timeout_ms=5000,
         **params,
     ):

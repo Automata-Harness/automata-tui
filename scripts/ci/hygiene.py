@@ -46,9 +46,9 @@ def binary_problem(rel: str, size: int) -> bool:
     if rel.startswith("target/") or "/target/" in rel:
         return True
     if rel.endswith(".wasm"):
-        # Only the checked-in WASM guest fixtures of automata-wasm are data; a
+        # Only the checked-in WASM guest fixtures of replen-wasm are data; a
         # built web bundle or any other compiled module is generated output.
-        return not rel.startswith("crates/automata-wasm/tests/fixtures/")
+        return not rel.startswith("crates/replen-wasm/tests/fixtures/")
     if rel.endswith((".so", ".dylib", ".dll", ".exe", ".a", ".o", ".rlib", ".rmeta")):
         return True
     if not size or size >= BINARY_SCAN_LIMIT:
@@ -65,10 +65,10 @@ def binary_problem(rel: str, size: int) -> bool:
 
 
 def runtime_state_problem(rel: str) -> bool:
-    """Whether a tracked `.automata` path is runtime state that must stay untracked."""
-    if not rel.startswith(".automata/"):
+    """Whether a tracked `.replen` path is runtime state that must stay untracked."""
+    if not rel.startswith(".replen/"):
         return False
-    rest = rel[len(".automata/") :]
+    rest = rel[len(".replen/") :]
     return (
         rest.startswith(RUNTIME_STATE_DIRS)
         or rest.endswith(".lock")

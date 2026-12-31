@@ -10,8 +10,8 @@ if (!port) throw new Error('usage: node bridge.mjs PORT');
 const backend = `http://127.0.0.1:${port}`;
 const artifacts = path.join(root, 'tests/tui/artifacts');
 fs.mkdirSync(artifacts, { recursive: true });
-const target = process.env.AUTOMATA_TARGET_DIR || path.join(root, 'target');
-const child = spawn(path.join(target, 'debug/automata-tui'), ['--bridge'], {
+const target = process.env.REPLEN_TARGET_DIR || path.join(root, 'target');
+const child = spawn(path.join(target, 'debug/replen-tui'), ['--bridge'], {
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 const lines = createInterface({ input: child.stdout });
@@ -58,7 +58,7 @@ try {
   assert(opened.result.ok === true, 'open ok');
   assert(opened.result.session.startsWith('sess_'), 'session id');
   assert(
-    opened.result.text.includes('automata /') && opened.result.text.includes('MCP'),
+    opened.result.text.includes('replen /') && opened.result.text.includes('MCP'),
     'opened frame',
   );
   assert(

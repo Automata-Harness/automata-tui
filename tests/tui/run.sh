@@ -3,31 +3,31 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-export AUTOMATA_TARGET_DIR="$TARGET"
-cargo build -q -p automata-tui
-WEB="${AUTOMATA_WEB:-$TARGET/debug/automata-web}"
+export REPLEN_TARGET_DIR="$TARGET"
+cargo build -q -p replen-tui
+WEB="${REPLEN_WEB:-$TARGET/debug/replen-web}"
 if [ ! -x "$WEB" ]; then
-    for manifest in "$ROOT/../automata-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
+    for manifest in "$ROOT/../replen-daemon/Cargo.toml" "$ROOT/components/daemon/Cargo.toml" "$ROOT/../daemon/Cargo.toml"; do
         if [ -f "$manifest" ]; then
-            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p automata-web
+            CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$manifest" -p replen-web
             break
         fi
     done
 fi
 [ -x "$WEB" ] || {
-    echo "run.sh: automata-web binary missing; set AUTOMATA_WEB" >&2
+    echo "run.sh: replen-web binary missing; set REPLEN_WEB" >&2
     exit 2
 }
 PORT="$(node -e "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
 mkdir -p tests/tui/artifacts
-"$WEB" --port "$PORT" --step-ms 20 >/tmp/automata-tui-backend.log 2>&1 &
+"$WEB" --port "$PORT" --step-ms 20 >/tmp/replen-tui-backend.log 2>&1 &
 SERVER=$!
 trap 'kill "$SERVER" 2>/dev/null || true' EXIT
 curl --retry 30 --retry-connrefused --retry-delay 0 -sf "http://127.0.0.1:$PORT/api/health" >/dev/null
-"$TARGET/debug/automata-tui" --backend "http://127.0.0.1:$PORT" --width 120 --height 36 --once >tests/tui/artifacts/tui-showcase-120x36.txt
-"$TARGET/debug/automata-tui" --backend "http://127.0.0.1:$PORT" --width 80 --height 24 --once >tests/tui/artifacts/tui-showcase-80x24.txt
-"$TARGET/debug/automata-tui" --backend "http://127.0.0.1:$PORT" --width 40 --height 10 --once >tests/tui/artifacts/tui-too-small.txt
-grep -q "automata /" tests/tui/artifacts/tui-showcase-120x36.txt
+"$TARGET/debug/replen-tui" --backend "http://127.0.0.1:$PORT" --width 120 --height 36 --once >tests/tui/artifacts/tui-showcase-120x36.txt
+"$TARGET/debug/replen-tui" --backend "http://127.0.0.1:$PORT" --width 80 --height 24 --once >tests/tui/artifacts/tui-showcase-80x24.txt
+"$TARGET/debug/replen-tui" --backend "http://127.0.0.1:$PORT" --width 40 --height 10 --once >tests/tui/artifacts/tui-too-small.txt
+grep -q "replen /" tests/tui/artifacts/tui-showcase-120x36.txt
 grep -q "Fix streamed parser" tests/tui/artifacts/tui-showcase-120x36.txt
 grep -q "System" tests/tui/artifacts/tui-showcase-120x36.txt
 grep -q "Plugins" tests/tui/artifacts/tui-showcase-120x36.txt
@@ -37,7 +37,7 @@ if grep -q "Debug raw" tests/tui/artifacts/tui-showcase-120x36.txt; then
     echo "Debug raw tab must be removed"
     exit 1
 fi
-grep -q "automata /" tests/tui/artifacts/tui-showcase-80x24.txt
+grep -q "replen /" tests/tui/artifacts/tui-showcase-80x24.txt
 if grep -q "Subagents (" tests/tui/artifacts/tui-showcase-80x24.txt; then
     echo "sidebar styles must not render"
     exit 1

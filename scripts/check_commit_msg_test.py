@@ -173,14 +173,14 @@ def run_checker(message: str, *extra: str) -> subprocess.CompletedProcess[str]:
 def scratch_root() -> Path:
     """Build fixtures outside this checkout.
 
-    `AUTOMATA_TEST_TMPDIR` is the root `automata_testkit` uses; without it, the fixed
+    `REPLEN_TEST_TMPDIR` is the root `replen_testkit` uses; without it, the fixed
     `/tmp/opencode` root, never the process temporary directory, which honours
     `TMPDIR`. A fixture inside the checkout would itself be in a git repository,
     and this test builds repositories of its own: the parent's `.git` must not
     answer for them.
     """
-    base = Path(os.environ.get("AUTOMATA_TEST_TMPDIR") or "/tmp/opencode")
-    root = base / "automata-commit-msg-test"
+    base = Path(os.environ.get("REPLEN_TEST_TMPDIR") or "/tmp/opencode")
+    root = base / "replen-commit-msg-test"
     root.mkdir(parents=True, exist_ok=True)
     return root
 

@@ -21,9 +21,9 @@ from mcp_client import McpError, TuiMcp  # noqa: E402
 MODEL_PATH = HERE / "model" / "interactions.json"
 ARTIFACTS = HERE / "artifacts" / "mcp"
 EXPLORER_ARTIFACTS = ARTIFACTS / "explorer"
-KEYMAP_SOURCE = ROOT / "crates" / "automata-tui" / "src" / "keymap.rs"
-INTERACTIVE_SOURCE = ROOT / "crates" / "automata-tui" / "src" / "interactive.rs"
-INPUT_SOURCE = ROOT / "crates" / "automata-tui" / "src" / "input.rs"
+KEYMAP_SOURCE = ROOT / "crates" / "replen-tui" / "src" / "keymap.rs"
+INTERACTIVE_SOURCE = ROOT / "crates" / "replen-tui" / "src" / "interactive.rs"
+INPUT_SOURCE = ROOT / "crates" / "replen-tui" / "src" / "input.rs"
 
 
 def load_model():
@@ -62,21 +62,21 @@ def audit_vocabulary(model):
 
 
 def _resolve_python():
-    env = os.environ.get("AUTOMATA_PYTHON_PATH")
+    env = os.environ.get("REPLEN_PYTHON_PATH")
     if env:
         return Path(env)
     for candidate in (
         ROOT / "python",
-        ROOT.parent / "automata-base" / "python",
+        ROOT.parent / "replen-base" / "python",
         ROOT.parent / "base" / "python",
         ROOT.parent.parent / "components" / "base" / "python",
     ):
-        if (candidate / "automata_runtime").is_dir():
+        if (candidate / "replen_runtime").is_dir():
             return candidate
-    return ROOT.parent / "automata-base" / "python"
+    return ROOT.parent / "replen-base" / "python"
 
 
-TARGET = Path(os.environ.get("AUTOMATA_TARGET_DIR") or (ROOT / "target"))
+TARGET = Path(os.environ.get("REPLEN_TARGET_DIR") or (ROOT / "target"))
 
 
 def free_port():
@@ -105,28 +105,28 @@ def open_path(client, path):
             params[key] = path[key]
     keymap_dir = None
     if "keymap" in path:
-        keymap_dir = Path(tempfile.mkdtemp(prefix="automata-explorer-keymap-"))
+        keymap_dir = Path(tempfile.mkdtemp(prefix="replen-explorer-keymap-"))
         keymap_path = keymap_dir / "keymap.json"
         keymap_path.write_text(json.dumps(path["keymap"]))
         params["keymap"] = str(keymap_path)
     if path.get("real_daemon"):
-        state_dir = Path(tempfile.mkdtemp(prefix="automata-explorer-state-"))
-        workspace = Path(tempfile.mkdtemp(prefix="automata-explorer-ws-"))
+        state_dir = Path(tempfile.mkdtemp(prefix="replen-explorer-state-"))
+        workspace = Path(tempfile.mkdtemp(prefix="replen-explorer-ws-"))
         env = {
-            "AUTOMATA_DAEMON": str(TARGET / "debug" / "automatad"),
-            "AUTOMATA_PORT": str(free_port()),
-            "AUTOMATA_PYTHON_PATH": str(_resolve_python()),
-            "AUTOMATA_SANDBOX_EXEC": str(TARGET / "debug" / "automata-sandbox-exec"),
-            "AUTOMATA_REDUCED_MOTION": "1",
+            "REPLEN_DAEMON": str(TARGET / "debug" / "replend"),
+            "REPLEN_PORT": str(free_port()),
+            "REPLEN_PYTHON_PATH": str(_resolve_python()),
+            "REPLEN_SANDBOX_EXEC": str(TARGET / "debug" / "replen-sandbox-exec"),
+            "REPLEN_REDUCED_MOTION": "1",
         }
         params.update(
             {"state_dir": str(state_dir), "workspace": str(workspace), "env": env}
         )
-        session = client.open(None, wait_text="automata /", timeout_ms=10000, **params)
+        session = client.open(None, wait_text="replen /", timeout_ms=10000, **params)
         return session, keymap_dir, (state_dir, workspace)
     scenario = path.get("scenario", "showcase")
-    wait_text = path.get("wait_text", "automata /")
-    params.setdefault("env", {})["AUTOMATA_REDUCED_MOTION"] = "1"
+    wait_text = path.get("wait_text", "replen /")
+    params.setdefault("env", {})["REPLEN_REDUCED_MOTION"] = "1"
     session = client.open(scenario, wait_text=wait_text, timeout_ms=5000, **params)
     return session, keymap_dir, None
 
@@ -264,12 +264,12 @@ def main():
         keymap_dir = None
         temp_dirs = None
         previous_config = os.environ.get("XDG_CONFIG_HOME")
-        previous_home = os.environ.get("AUTOMATA_HOME")
+        previous_home = os.environ.get("REPLEN_HOME")
         config_root = Path(
-            tempfile.mkdtemp(prefix="automata-explorer-config-", dir="/tmp/opencode")
+            tempfile.mkdtemp(prefix="replen-explorer-config-", dir="/tmp/opencode")
         )
         os.environ["XDG_CONFIG_HOME"] = str(config_root)
-        os.environ["AUTOMATA_HOME"] = str(config_root / "automata")
+        os.environ["REPLEN_HOME"] = str(config_root / "replen")
         try:
             with TuiMcp() as client:
                 session, keymap_dir, temp_dirs = open_path(client, path)
@@ -306,9 +306,9 @@ def main():
             else:
                 os.environ["XDG_CONFIG_HOME"] = previous_config
             if previous_home is None:
-                os.environ.pop("AUTOMATA_HOME", None)
+                os.environ.pop("REPLEN_HOME", None)
             else:
-                os.environ["AUTOMATA_HOME"] = previous_home
+                os.environ["REPLEN_HOME"] = previous_home
             shutil.rmtree(config_root, ignore_errors=True)
             if keymap_dir:
                 shutil.rmtree(keymap_dir, ignore_errors=True)

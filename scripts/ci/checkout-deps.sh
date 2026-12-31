@@ -9,13 +9,13 @@ cd "$ROOT"
     exit 2
 }
 TARGET_ROOT="$(cd "$ROOT/.." && pwd)"
-if [ -n "${AUTOMATA_SUBMODULE_TOKEN:-}" ]; then
+if [ -n "${REPLEN_SUBMODULE_TOKEN:-}" ]; then
     git_count="${GIT_CONFIG_COUNT:-0}"
     git_next=$((git_count + 1))
     export GIT_CONFIG_COUNT="$git_next"
-    export "GIT_CONFIG_KEY_${git_count}=url.https://x-access-token:${AUTOMATA_SUBMODULE_TOKEN}@github.com/.insteadOf"
+    export "GIT_CONFIG_KEY_${git_count}=url.https://x-access-token:${REPLEN_SUBMODULE_TOKEN}@github.com/.insteadOf"
     export "GIT_CONFIG_VALUE_${git_count}=https://github.com/"
-    git config --global url."https://x-access-token:${AUTOMATA_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+    git config --global url."https://x-access-token:${REPLEN_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
 fi
 mapfile -t entries < <(
     python3 - "$ROOT/deps.toml" <<'PY'

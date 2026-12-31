@@ -4,14 +4,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
-GATE_CONFIG="$(mktemp -d /tmp/opencode/automata-tui-mcp-config-XXXXXX)"
-GATE_HOME="$(mktemp -d /tmp/opencode/automata-tui-mcp-home-XXXXXX)"
-GATE_BUNDLE="$(mktemp -d /tmp/opencode/automata-tui-mcp-plugins-XXXXXX)"
-GATE_AGENT_FIXTURES="$(mktemp -d /tmp/opencode/automata-tui-mcp-agent-fixtures-XXXXXX)"
+GATE_CONFIG="$(mktemp -d /tmp/opencode/replen-tui-mcp-config-XXXXXX)"
+GATE_HOME="$(mktemp -d /tmp/opencode/replen-tui-mcp-home-XXXXXX)"
+GATE_BUNDLE="$(mktemp -d /tmp/opencode/replen-tui-mcp-plugins-XXXXXX)"
+GATE_AGENT_FIXTURES="$(mktemp -d /tmp/opencode/replen-tui-mcp-agent-fixtures-XXXXXX)"
 export XDG_CONFIG_HOME="$GATE_CONFIG"
-export AUTOMATA_HOME="$GATE_HOME"
-export AUTOMATA_BUNDLED_PLUGINS="$GATE_BUNDLE"
-export AUTOMATA_AGENT_FIXTURES="$GATE_AGENT_FIXTURES"
+export REPLEN_HOME="$GATE_HOME"
+export REPLEN_BUNDLED_PLUGINS="$GATE_BUNDLE"
+export REPLEN_AGENT_FIXTURES="$GATE_AGENT_FIXTURES"
 OVERRIDE_ACTIVE=0
 cleanup_gate_config() {
     if [ "${OVERRIDE_ACTIVE:-0}" = 1 ] && [ -n "${DAEMON:-}" ]; then
@@ -21,10 +21,10 @@ cleanup_gate_config() {
 }
 trap cleanup_gate_config EXIT
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-export AUTOMATA_TARGET_DIR="$TARGET"
+export REPLEN_TARGET_DIR="$TARGET"
 resolve_sibling() {
     local name="$1"
-    for candidate in "$ROOT/../automata-$name" "$ROOT/../$name" "$ROOT/../../components/$name" "$ROOT/../components/$name" "$ROOT/components/$name"; do
+    for candidate in "$ROOT/../replen-$name" "$ROOT/../$name" "$ROOT/../../components/$name" "$ROOT/../components/$name" "$ROOT/components/$name"; do
         if [ -d "$candidate" ]; then
             (cd "$candidate" && pwd)
             return 0
@@ -34,18 +34,18 @@ resolve_sibling() {
     return 2
 }
 resolve_plugin_sdk() {
-    for candidate in "$ROOT/../automata-plugin-sdk" "$ROOT/../plugin-sdk" "$ROOT/../../components/plugins/sdk" "$ROOT/../components/plugins/sdk" "$ROOT/plugins/sdk"; do
+    for candidate in "$ROOT/../replen-plugin-sdk" "$ROOT/../plugin-sdk" "$ROOT/../../components/plugins/sdk" "$ROOT/../components/plugins/sdk" "$ROOT/plugins/sdk"; do
         if [ -f "$candidate/examples/command-plugin/main.go" ]; then
             (cd "$candidate" && pwd)
             return 0
         fi
     done
-    echo "mcp.sh: cannot find automata-plugin-sdk beside $ROOT" >&2
+    echo "mcp.sh: cannot find replen-plugin-sdk beside $ROOT" >&2
     return 2
 }
 resolve_plugin_source() {
     local name="$1"
-    for candidate in "$ROOT/../automata-plugin-$name" "$ROOT/../plugins/$name" "$ROOT/../../plugins/$name" "$ROOT/../components/plugins/$name" "$ROOT/components/plugins/$name"; do
+    for candidate in "$ROOT/../replen-plugin-$name" "$ROOT/../plugins/$name" "$ROOT/../../plugins/$name" "$ROOT/../components/plugins/$name" "$ROOT/components/plugins/$name"; do
         if [ -f "$candidate/plugin.toml" ]; then
             (cd "$candidate" && pwd)
             return 0
@@ -56,18 +56,18 @@ resolve_plugin_source() {
 }
 BASE="$(resolve_sibling base)"
 DAEMON="$(resolve_sibling daemon)"
-for candidate in "$BASE/python" "$ROOT/../automata-base/python" "$ROOT/../base/python" "$ROOT/../../components/base/python"; do
-    if [ -d "$candidate/automata_runtime" ]; then
-        AUTOMATA_PYTHON_PATH="$(cd "$candidate" && pwd)"
-        export AUTOMATA_PYTHON_PATH
+for candidate in "$BASE/python" "$ROOT/../replen-base/python" "$ROOT/../base/python" "$ROOT/../../components/base/python"; do
+    if [ -d "$candidate/replen_runtime" ]; then
+        REPLEN_PYTHON_PATH="$(cd "$candidate" && pwd)"
+        export REPLEN_PYTHON_PATH
         break
     fi
 done
-[ -n "${AUTOMATA_PYTHON_PATH:-}" ] || {
+[ -n "${REPLEN_PYTHON_PATH:-}" ] || {
     echo "mcp.sh: cannot find Base python runtime" >&2
     exit 2
 }
-CARGO_TARGET_DIR="$TARGET" cargo build -q -p automata-tui -p automata-tui-mcp
+CARGO_TARGET_DIR="$TARGET" cargo build -q -p replen-tui -p replen-tui-mcp
 if [ -x "$DAEMON/scripts/cargo-local-override.sh" ]; then
     "$DAEMON/scripts/cargo-local-override.sh" enable "$BASE" "$DAEMON" >/dev/null
     OVERRIDE_ACTIVE=1
@@ -75,16 +75,16 @@ fi
 # cargo reads .cargo/config.toml from the working directory, so the daemon
 # build runs from its own checkout where the local-base override lives.
 if [ "$OVERRIDE_ACTIVE" = 1 ]; then
-    (cd "$DAEMON" && CARGO_TARGET_DIR="$TARGET" cargo build -q -p automata-daemon -p automata-cli -p automata-web)
+    (cd "$DAEMON" && CARGO_TARGET_DIR="$TARGET" cargo build -q -p replen-daemon -p replen-cli -p replen-web)
 else
-    (cd "$DAEMON" && CARGO_TARGET_DIR="$TARGET" cargo build -q --locked -p automata-daemon -p automata-cli -p automata-web)
+    (cd "$DAEMON" && CARGO_TARGET_DIR="$TARGET" cargo build -q --locked -p replen-daemon -p replen-cli -p replen-web)
 fi
 if [ "$OVERRIDE_ACTIVE" = 1 ]; then
     "$DAEMON/scripts/cargo-local-override.sh" disable >/dev/null
     OVERRIDE_ACTIVE=0
 fi
-CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$BASE/Cargo.toml" --locked -p automata-sandbox-exec
-for spec in ui-panels:automata-ui todo:automata-todo goal:automata-goal; do
+CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$BASE/Cargo.toml" --locked -p replen-sandbox-exec
+for spec in ui-panels:replen-ui todo:replen-todo goal:replen-goal; do
     src_name="${spec%%:*}"
     plugin_id="${spec#*:}"
     src="$(resolve_plugin_source "$src_name")"
@@ -108,9 +108,9 @@ module agent-fixture-example-command
 
 go 1.22
 
-require github.com/Automata-Harness/automata-plugin-sdk v0.0.0
+require github.com/Automata-Harness/replen-plugin-sdk v0.0.0
 
-replace github.com/Automata-Harness/automata-plugin-sdk => $SDK
+replace github.com/Automata-Harness/replen-plugin-sdk => $SDK
 GO_MOD
 (cd "$AGENT_PLUGIN" && go build -o example-command .)
 python3 tests/tui/mcp.py
