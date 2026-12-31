@@ -1,16 +1,16 @@
 # Contributing
 
-All repositories in this project are **private**. Do not publish source,
-packages, release assets, mirrors or documentation publicly without owner
-approval. Follow [GOVERNANCE.md](GOVERNANCE.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-and [SECURITY.md](SECURITY.md).
+All repositories in this project are public. Follow
+[GOVERNANCE.md](GOVERNANCE.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and
+[SECURITY.md](SECURITY.md); publish releases only through the documented
+release PR on `main`.
 
 ## Dev bootstrap and architecture map
 
 From a checkout with the pinned toolchains (Rust 1.100, Python 3.14, optional
 Go 1.22, Node 22 for web tests):
 
-    AUTOMATA_SUBMODULE_TOKEN=<read-only-token> bash scripts/ci/checkout-submodules.sh
+    bash scripts/ci/checkout-submodules.sh
     bash scripts/bootstrap-dev.sh
 
 The umbrella owns docs, examples, release pins and integration tests. Component
@@ -54,9 +54,12 @@ Every commit needs a DCO trailer:
     Signed-off-by: Your Name <you@example.com>
 
 Use <code>git commit -s</code> and check with <code>scripts/check-commit-msg
---message "..." --require-signoff</code>. Pre-production <code>main</code>
-allows direct pushes; production activates the <code>dev</code> -> <code>main</code>
-PR flow, <code>ci-required</code>, rulesets and owner review. Keep PRs scoped,
+--message "..." --require-signoff</code>. All changes land through PRs: feature/fix PRs target <code>dev</code> and
+release PRs go from <code>dev</code> to <code>main</code>. Every PR requires one
+owner or maintainer approval and all required checks
+(<code>ci-required</code>, <code>secret-scan</code>, <code>dependency-review</code>; plus
+<code>source-is-release</code> on <code>main</code>). PR branches must be linear
+(rebase on <code>origin/dev</code>, no merge commits). Keep PRs scoped,
 link evidence, and never commit secrets, sessions, runtime state or binaries.
 
 ## Plugin and documentation contributions
