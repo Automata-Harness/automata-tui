@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Terminal graphics protocol detection and encoders for inline images.
 //!
 //! The TUI cell grid stays the primary surface. When the terminal supports a
