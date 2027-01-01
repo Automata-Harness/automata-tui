@@ -99,6 +99,17 @@ fn palette_filter_matches_session_title_and_section_name() {
             .iter()
             .any(|item| item.section() == PaletteSection::Sessions)
     );
+    assert_eq!(
+        sessions.first().map(|item| item.id.as_str()),
+        Some("sessions_menu"),
+        "direct label match must rank ahead of section-name matches"
+    );
+    assert!(
+        sessions
+            .windows(2)
+            .all(|pair| pair[0].section().order() <= pair[1].section().order()),
+        "filtered sections must stay contiguous"
+    );
 }
 
 #[test]

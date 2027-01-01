@@ -3045,14 +3045,32 @@ pub fn palette_items_for_view(snapshot: &Value, view: &ViewState) -> Vec<Palette
 }
 
 fn filter_palette(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
-    items
+    let mut matched: Vec<PaletteItem> = items
         .into_iter()
         .filter(|item| {
             fuzzy_match(&item.label, query)
                 || fuzzy_match(&item.id, query)
                 || fuzzy_match(item.section().label(), query)
         })
-        .collect()
+        .collect();
+    // Keep sections contiguous while ranking direct label/id matches ahead of
+    // items that only matched because their section name matched. This keeps
+    // a command such as "Sessions: manage sessions" the first result for
+    // "sessions" instead of a session row from the section-name match.
+    let needle = query.to_lowercase();
+    matched.sort_by_key(|item| {
+        let label = item.label.to_lowercase();
+        let id = item.id.to_lowercase();
+        let rank = if label.contains(&needle) || id.contains(&needle) {
+            0
+        } else if fuzzy_match(&item.label, query) || fuzzy_match(&item.id, query) {
+            1
+        } else {
+            2
+        };
+        (item.section().order(), rank)
+    });
+    matched
 }
 
 /// One row rendered by the grouped palette modal.
