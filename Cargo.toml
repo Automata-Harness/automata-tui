@@ -10,7 +10,6 @@ license = "MIT OR Apache-2.0"
 publish = true
 repository = "https://github.com/replen-harness/replen-tui"
 homepage = "https://github.com/replen-harness/replen"
-readme = "README.md"
 keywords = ["replen", "ai", "tui", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
 

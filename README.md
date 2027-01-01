@@ -23,8 +23,14 @@ From a checkout:
 git clone https://github.com/replen-harness/replen-tui.git
 cd replen-tui
 bash scripts/bootstrap-dev.sh
-cargo build --workspace --locked --bins
+cargo run --release --bin replen-tui
 ```
+
+`cargo run` builds the TUI and its local path crates and, when running from a
+checkout target, builds or updates the sibling `replend` binary with the same
+profile before starting it. Installed binaries never auto-build; set
+`REPLEN_NO_AUTOBUILD=1` to disable checkout auto-build, or
+`REPLEN_DAEMON` to name an explicit daemon binary.
 
 `scripts/bootstrap-dev.sh` checks out the pinned sibling repositories beside
 this checkout and installs the commit hook. The full gate builds the sibling

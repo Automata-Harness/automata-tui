@@ -145,12 +145,15 @@ fn start_fixture(params: &Value) -> Result<Option<Arc<Fixture>>, String> {
 }
 
 fn resolve_program(params: &Value) -> Result<PathBuf, String> {
-    let program = params
+    let explicit = params
         .get("program")
         .and_then(Value::as_str)
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("REPLEN_TUI_BIN").map(PathBuf::from))
-        .unwrap_or_else(default_tui_binary);
+        .or_else(|| std::env::var_os("REPLEN_TUI_BIN").map(PathBuf::from));
+    let program = match explicit {
+        Some(program) => program,
+        None => default_tui_binary()?,
+    };
     // Relative program paths are relative to the MCP server's working
     // directory, not the per-session workspace used as the child's cwd.
     let program = if program.is_relative() {
@@ -1966,17 +1969,22 @@ fn companion_tui_binary(current: &Path) -> Option<PathBuf> {
     sibling.is_file().then_some(sibling)
 }
 
-fn default_tui_binary() -> PathBuf {
+fn default_tui_binary() -> Result<PathBuf, String> {
     if let Ok(current) = std::env::current_exe()
         && let Some(sibling) = companion_tui_binary(&current)
     {
-        return sibling;
+        return Ok(sibling);
+    }
+    if let Some(result) =
+        replen_core::devbuild::ensure_same_checkout_binary("replen-tui", "replen-tui")
+    {
+        return result;
     }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest.parent().and_then(Path::parent).map_or_else(
+    Ok(manifest.parent().and_then(Path::parent).map_or_else(
         || PathBuf::from("target/debug/replen-tui"),
         |root| root.join("target/debug/replen-tui"),
-    )
+    ))
 }
 
 fn screen_lines(value: &Value) -> Vec<String> {

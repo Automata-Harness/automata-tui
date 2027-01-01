@@ -1224,6 +1224,7 @@ dependencies = [
  "png 0.17.16",
  "portable-pty",
  "regex",
+ "replen-core",
  "replen-mcp",
  "serde",
  "serde_json",
