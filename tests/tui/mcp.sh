@@ -67,7 +67,9 @@ done
     echo "mcp.sh: cannot find Base python runtime" >&2
     exit 2
 }
-CARGO_TARGET_DIR="$TARGET" cargo build -q -p replen-tui -p replen-tui-mcp
+TUI_MCP="$(resolve_sibling tui-mcp)"
+CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$ROOT/Cargo.toml" --bin replen-tui
+CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$TUI_MCP/Cargo.toml" --bin replen-tui-mcp
 if [ -x "$DAEMON/scripts/cargo-local-override.sh" ]; then
     "$DAEMON/scripts/cargo-local-override.sh" enable "$BASE" "$DAEMON" >/dev/null
     OVERRIDE_ACTIVE=1
