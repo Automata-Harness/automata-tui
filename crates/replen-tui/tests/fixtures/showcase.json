@@ -3050,7 +3050,17 @@
     },
     {
       "annotations": [],
+      "call": "call-3",
+      "tool": "repl",
       "code": "patch = build_patch('src/stream/parser.py', lines=4, removed=2)\napply_patch(patch)\npatch.summary",
+      "displays": [
+        {"kind": "show", "data": {"kind": "markdown", "value": "## Patch applied\n\nUpdated **src/stream/parser.py** and kept the regression green.", "fallback": "Patch applied", "targets": ["user"]}},
+        {"kind": "diff", "data": {"path": "src/stream/parser.py", "hunks": [{"line": 4, "removed": ["if guess_kind(entry):", "    commit(entry)"], "added": ["if block.closed and block.valid:", "    dispatch(entry)"]}]}},
+        {"kind": "diagnostics", "data": {"state": "settled", "path": "src/stream/parser.py", "line": 8, "severity": "warning", "message": "unused helper guess_kind"}},
+        {"kind": "show", "data": {"kind": "tests", "value": {"passed": 14, "failed": 0, "skipped": 2, "total": 16, "duration_ms": 1420, "cases": [{"name": "test_split_object", "state": "passed", "duration_ms": 12}]}, "fallback": "14 passed, 0 failed, 2 skipped", "targets": ["user"]}},
+        {"kind": "show", "data": {"kind": "github", "value": {"kind": "pull_request", "number": 42, "title": "Fix streamed parser boundary", "state": "open", "author": "fluffy", "labels": ["bug", "parser"], "checks": {"passed": 3, "failed": 0, "pending": 1}}, "fallback": "PR #42 [open] Fix streamed parser boundary", "targets": ["user"]}},
+        {"kind": "tree", "data": {"root": "src/stream", "nodes": [{"path": "parser.py", "status": "M", "added": 2, "removed": 2}, {"path": "fixtures", "dir": true, "status": "A"}]}}
+      ],
       "id": "cell-3",
       "n": 3,
       "result": "patch-applied",

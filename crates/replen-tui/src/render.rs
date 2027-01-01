@@ -1504,6 +1504,10 @@ pub struct ViewState {
     pub message_actions_index: Option<usize>,
     /// Selected option in the per-message action modal.
     pub message_actions_selected: usize,
+    /// Transcript cell key shown in the raw-cell overlay, when open.
+    pub cell_overlay_key: Option<String>,
+    /// Vertical scroll offset of the raw-cell overlay.
+    pub cell_overlay_scroll: usize,
     /// Cache of rendered Markdown block flows keyed by content, width, theme
     /// and style. The total retained size is bounded so a long streaming block
     /// cannot grow memory without limit as each update produces a new entry.
@@ -1701,6 +1705,8 @@ macro_rules! default_view_state {
             rename_target: None,
             message_actions_index: None,
             message_actions_selected: 0,
+            cell_overlay_key: None,
+            cell_overlay_scroll: 0,
             markdown_cache: std::cell::RefCell::new(MarkdownCache::default()),
             active_session: None,
             session_viewports: std::collections::BTreeMap::new(),
@@ -2152,6 +2158,135 @@ impl ViewState {
 pub struct PaletteItem {
     pub id: String,
     pub label: String,
+}
+
+/// Logical group a command palette entry belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteSection {
+    Sessions,
+    Conversation,
+    Appearance,
+    WorkspaceTools,
+    Attachments,
+    System,
+}
+
+impl PaletteSection {
+    /// Stable display order of the groups.
+    pub const ALL: [Self; 6] = [
+        Self::Sessions,
+        Self::Conversation,
+        Self::Appearance,
+        Self::WorkspaceTools,
+        Self::Attachments,
+        Self::System,
+    ];
+
+    /// Group heading shown in the palette.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::Conversation => "Conversation",
+            Self::Appearance => "Appearance",
+            Self::WorkspaceTools => "Workspace & Tools",
+            Self::Attachments => "Attachments",
+            Self::System => "System",
+        }
+    }
+
+    /// Sort key for grouping while preserving insertion order inside a group.
+    #[must_use]
+    pub const fn order(self) -> usize {
+        match self {
+            Self::Sessions => 0,
+            Self::Conversation => 1,
+            Self::Appearance => 2,
+            Self::WorkspaceTools => 3,
+            Self::Attachments => 4,
+            Self::System => 5,
+        }
+    }
+}
+
+impl PaletteItem {
+    /// Section this entry is rendered under.
+    #[must_use]
+    pub fn section(&self) -> PaletteSection {
+        palette_section(&self.id)
+    }
+
+    /// Sort key used to keep sections contiguous without reordering entries
+    /// inside a section.
+    #[must_use]
+    pub fn section_order(&self) -> usize {
+        self.section().order()
+    }
+}
+
+fn palette_section(id: &str) -> PaletteSection {
+    if id.starts_with("session:") {
+        return PaletteSection::Sessions;
+    }
+    match id {
+        "new_session"
+        | "next_session"
+        | "prev_session"
+        | "sessions_menu"
+        | "new_session_path"
+        | "fork_conversation"
+        | "rename_session"
+        | "delete_session"
+        | "close_session_tab"
+        | "reopen_session_tab"
+        | "session_search_open"
+        | "session_search_rebuild" => PaletteSection::Sessions,
+        "stop"
+        | "send_now"
+        | "search"
+        | "jump_current"
+        | "queue_toggle_mode"
+        | "queue_take_next"
+        | "queue_resume"
+        | "queue_clear"
+        | "toggle_copy_on_select"
+        | "clear_selection"
+        | "select_all_visible"
+        | "rewind_conversation"
+        | "rewind_conversation_workspace"
+        | "undo_rewind"
+        | "copy_last_source"
+        | "copy_last_code_block"
+        | "cell:toggle_all" => PaletteSection::Conversation,
+        "toggle_sidebar"
+        | "style_cycle"
+        | "theme_menu"
+        | "style_menu"
+        | "theme_picker"
+        | "skin_picker"
+        | "effort_picker"
+        | "model_picker"
+        | "agent_cycle"
+        | "edit_theme"
+        | "toggle_transparent_background" => PaletteSection::Appearance,
+        "providers_menu"
+        | "connect_provider"
+        | "workspace_picker"
+        | "plugin_control" => PaletteSection::WorkspaceTools,
+        "help" | "tab_next" | "tab_prev" | "permission_modal" | "approve_permission"
+        | "deny_permission" => PaletteSection::System,
+        _ if id.starts_with("attachments_") => PaletteSection::Attachments,
+        _ if id.starts_with("plugin_style:") || id.starts_with("plugin_theme:") => {
+            PaletteSection::Appearance
+        }
+        _ if id.starts_with("tab:") => PaletteSection::System,
+        _ if id.starts_with("terminal:")
+            || id.starts_with("plugin_")
+            || id.starts_with("automation_")
+            || id.starts_with("memory_")
+            || id.starts_with("notification_") => PaletteSection::WorkspaceTools,
+        _ => PaletteSection::System,
+    }
 }
 
 fn permission_provenance_lines(block: &Value) -> Vec<String> {
@@ -2807,11 +2942,53 @@ fn append_palette_builtin_styles(
     }
 }
 
+fn append_palette_sessions(items: &mut Vec<PaletteItem>, snapshot: &Value) {
+    let Some(sessions) = snapshot.get("sessions").and_then(Value::as_array) else {
+        return;
+    };
+    let mut session_items = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let Some(id) = session.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let title = session
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Session");
+        let status = session
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("idle");
+        let branch = session.get("branch").and_then(Value::as_str).unwrap_or("");
+        let active = session
+            .get("active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut label = String::new();
+        if active {
+            label.push_str("active  ");
+        }
+        label.push_str(title);
+        label.push_str("  \u{00b7} ");
+        label.push_str(status);
+        if !branch.is_empty() {
+            label.push_str("  \u{00b7} ");
+            label.push_str(branch);
+        }
+        session_items.push(PaletteItem {
+            id: format!("session:{id}"),
+            label,
+        });
+    }
+    items.splice(0..0, session_items);
+}
+
 fn palette_items_with_transparency(
     snapshot: &Value,
     transparent_background: Transparency,
 ) -> Vec<PaletteItem> {
     let mut items = palette_static_items(transparent_background);
+    append_palette_sessions(&mut items, snapshot);
     append_palette_tabs_and_terminals(&mut items, snapshot);
     append_palette_permission(&mut items, snapshot);
     let mut style_names = std::collections::BTreeSet::new();
@@ -2824,6 +3001,7 @@ fn palette_items_with_transparency(
     append_palette_search(&mut items, snapshot);
     append_palette_notifications(&mut items, snapshot);
     append_palette_builtin_styles(&mut items, &style_names, &theme_names);
+    items.sort_by_key(PaletteItem::section_order);
     items
 }
 
@@ -2862,8 +3040,68 @@ pub fn palette_items_for_view(snapshot: &Value, view: &ViewState) -> Vec<Palette
 fn filter_palette(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
     items
         .into_iter()
-        .filter(|item| fuzzy_match(&item.label, query) || fuzzy_match(&item.id, query))
+        .filter(|item| {
+            fuzzy_match(&item.label, query)
+                || fuzzy_match(&item.id, query)
+                || fuzzy_match(item.section().label(), query)
+        })
         .collect()
+}
+
+/// One row rendered by the grouped palette modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteRow {
+    Header(PaletteSection),
+    Item(usize),
+    OverflowAbove(usize),
+    OverflowBelow(usize),
+}
+
+/// Group rows around the selected item in at most `max_rows` lines.
+pub(crate) fn palette_rows(
+    items: &[PaletteItem],
+    selected: usize,
+    max_rows: usize,
+) -> Vec<PaletteRow> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut full = Vec::with_capacity(items.len() + PaletteSection::ALL.len());
+    let mut current = None;
+    let mut selected_row = 0usize;
+    for (index, item) in items.iter().enumerate() {
+        let section = item.section();
+        if current != Some(section) {
+            full.push(PaletteRow::Header(section));
+            current = Some(section);
+        }
+        if index == selected {
+            selected_row = full.len();
+        }
+        full.push(PaletteRow::Item(index));
+    }
+    let max_rows = max_rows.max(1);
+    if full.len() <= max_rows {
+        return full;
+    }
+    let reserve = 2usize.min(max_rows.saturating_sub(1));
+    let capacity = max_rows.saturating_sub(reserve).max(1);
+    let start = if selected_row >= capacity {
+        selected_row + 1 - capacity
+    } else {
+        0
+    };
+    let start = start.min(full.len().saturating_sub(capacity));
+    let end = (start + capacity).min(full.len());
+    let mut out = Vec::with_capacity(max_rows);
+    if start > 0 {
+        out.push(PaletteRow::OverflowAbove(start));
+    }
+    out.extend_from_slice(&full[start..end]);
+    if end < full.len() {
+        out.push(PaletteRow::OverflowBelow(full.len() - end));
+    }
+    out
 }
 
 /// Palette commands matching a fuzzy query, in display order.
@@ -10317,7 +10555,789 @@ fn render_cell_running_tail(ctx: &mut TranscriptCtx<'_>, block: &Value, info: &C
     }
 }
 
+const CARD_SPIN_SENTINEL: char = '\u{25ca}';
+
+const fn card_spinner_glyph(frame: usize) -> &'static str {
+    const FRAMES: [&str; 10] = [
+        "\u{280b}",
+        "\u{2819}",
+        "\u{2839}",
+        "\u{2838}",
+        "\u{283c}",
+        "\u{2834}",
+        "\u{2826}",
+        "\u{2827}",
+        "\u{2807}",
+        "\u{280f}",
+    ];
+    FRAMES[frame % FRAMES.len()]
+}
+
+#[derive(Clone, Copy)]
+struct ToolCardStyle<'a> {
+    theme: &'a Theme,
+    base: Style,
+    muted: Style,
+    accent: Style,
+    success: Style,
+    danger: Style,
+    warning: Style,
+    bg: Option<Style>,
+}
+
+fn diff_totals(value: &Value) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    if let Some(hunks) = value.get("hunks").and_then(Value::as_array) {
+        for hunk in hunks {
+            added += hunk
+                .get("added")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            removed += hunk
+                .get("removed")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+        }
+    }
+    (added, removed)
+}
+
+fn first_line_clipped(text: &str, limit: usize) -> String {
+    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    clip_ellipsis(line.trim(), limit)
+}
+
+fn summary_for_diff(data: &Value) -> String {
+    let path = text(data, "path");
+    if data.get("created").and_then(Value::as_bool) == Some(true) {
+        return format!("Created {path}");
+    }
+    if data.get("deleted").and_then(Value::as_bool) == Some(true) {
+        return format!("Deleted {path}");
+    }
+    let (added, removed) = diff_totals(data);
+    if path.is_empty() {
+        format!("diff +{added} -{removed}")
+    } else {
+        format!("{path}  +{added} -{removed}")
+    }
+}
+
+fn summary_for_diagnostics(data: &Value) -> String {
+    let state = text(data, "state");
+    if state == "clean" {
+        let path = text(data, "path");
+        let elsewhere = data.get("elsewhere").and_then(Value::as_u64).unwrap_or(0);
+        return if elsewhere > 0 {
+            format!("diagnostics clean {path} (+{elsewhere} elsewhere)")
+        } else {
+            format!("diagnostics clean {path}")
+        };
+    }
+    if state == "pending" || state == "unavailable" {
+        return format!("diagnostics {state}");
+    }
+    let severity = text(data, "severity");
+    let label = if severity.is_empty() {
+        "diagnostic"
+    } else {
+        severity
+    };
+    let path = text(data, "path");
+    let message = text(data, "message");
+    if path.is_empty() {
+        format!("{label} {message}").trim().to_owned()
+    } else {
+        format!("{label} {path} {message}").trim().to_owned()
+    }
+}
+
+fn display_summary_value(kind: &str, data: &Value, fallback: &str) -> String {
+    match kind {
+        "diff" => summary_for_diff(data),
+        "diagnostics" => summary_for_diagnostics(data),
+        "tree" => {
+            let root = text(data, "root");
+            let count = data
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if root.is_empty() {
+                format!("tree {count} nodes")
+            } else {
+                format!("{root}  {count} nodes")
+            }
+        }
+        "table" => {
+            let rows = data
+                .get("rows")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let columns = data
+                .get("headers")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+                .max(
+                    data.get("rows")
+                        .and_then(Value::as_array)
+                        .and_then(|rows| {
+                            rows.iter()
+                                .filter_map(Value::as_array)
+                                .map(Vec::len)
+                                .max()
+                        })
+                        .unwrap_or(0),
+                );
+            format!("table {columns} cols  {rows} rows")
+        }
+        "json" => String::from("json"),
+        "log" => {
+            let lines = data
+                .get("lines")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            format!("log {lines} lines")
+        }
+        "note" => first_line_clipped(text(data, "text"), 72),
+        "tests" => {
+            let passed = data.get("passed").and_then(Value::as_u64).unwrap_or(0);
+            let failed = data.get("failed").and_then(Value::as_u64).unwrap_or(0);
+            let skipped = data.get("skipped").and_then(Value::as_u64).unwrap_or(0);
+            if skipped > 0 {
+                format!("{passed} passed, {failed} failed, {skipped} skipped")
+            } else {
+                format!("{passed} passed, {failed} failed")
+            }
+        }
+        "github" => {
+            if fallback.is_empty() {
+                let kind = text(data, "kind");
+                let prefix = if kind == "pull_request" { "PR" } else { "Issue" };
+                let number = data.get("number").and_then(Value::as_u64).unwrap_or(0);
+                let state = text(data, "state");
+                let title = text(data, "title");
+                format!("{prefix} #{number} [{state}] {title}")
+            } else {
+                first_line_clipped(fallback, 80)
+            }
+        }
+        "markdown" | "latex" | "code" | "plain" => {
+            let source = if fallback.trim().is_empty() {
+                data.as_str().unwrap_or("")
+            } else {
+                fallback
+            };
+            let line = first_line_clipped(source, 72);
+            if line.is_empty() {
+                kind.to_owned()
+            } else {
+                line
+            }
+        }
+        _ => {
+            if fallback.trim().is_empty() {
+                kind.to_owned()
+            } else {
+                first_line_clipped(fallback, 72)
+            }
+        }
+    }
+}
+
+fn display_fact_summary(fact: &Value) -> String {
+    let kind = text(fact, "kind");
+    let data = fact.get("data").unwrap_or(&Value::Null);
+    if kind == "show" {
+        let inner = text(data, "kind");
+        let value = data.get("value").unwrap_or(&Value::Null);
+        display_summary_value(inner, value, text(data, "fallback"))
+    } else {
+        display_summary_value(kind, data, "")
+    }
+}
+
+fn tool_card_summary(displays: &[Value]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for fact in displays {
+        let summary = display_fact_summary(fact);
+        if !summary.trim().is_empty() {
+            parts.push(summary);
+        }
+        if parts.len() >= 2 {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        String::from("tool result")
+    } else {
+        parts.join("  \u{00b7} ")
+    }
+}
+
+fn push_tool_diff(
+    flow: &mut Vec<FlowLine>,
+    value: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let created = value
+        .get("created")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deleted = value
+        .get("deleted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let start = flow.len();
+    let (path, added, removed) =
+        push_show_diff(flow, value, style.theme, wrap_w, style.muted, style.bg);
+    let (label, label_style) = if created {
+        (format!("created {path}"), style.success.bold())
+    } else if deleted {
+        (format!("deleted {path}"), style.danger.bold())
+    } else if path.is_empty() {
+        (
+            format!("diff  +{added} -{removed}"),
+            style.accent.bold(),
+        )
+    } else {
+        (
+            format!("{path}  +{added} -{removed}"),
+            style.accent.bold(),
+        )
+    };
+    insert_show_header(flow, start, &label, label_style, style.bg);
+}
+
+fn push_tool_tree(
+    flow: &mut Vec<FlowLine>,
+    value: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let start = flow.len();
+    let (root, count) = push_show_tree(
+        flow,
+        value,
+        wrap_w,
+        style.theme,
+        style.base,
+        style.accent,
+        style.bg,
+    );
+    let label = if root.is_empty() {
+        format!("tree  {count} nodes")
+    } else {
+        format!("{root}  {count} nodes")
+    };
+    insert_show_header(flow, start, &label, style.accent.bold(), style.bg);
+}
+
+fn push_tool_json(flow: &mut Vec<FlowLine>, value: &Value, style: ToolCardStyle<'_>) {
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    for line in pretty.lines() {
+        push_show_json_line(
+            flow,
+            line,
+            style.theme,
+            style.base,
+            style.muted,
+            style.bg,
+        );
+    }
+}
+
+fn push_tool_code(
+    flow: &mut Vec<FlowLine>,
+    source: &str,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let language = Language::detect("").unwrap_or(Language::Python);
+    for spans in highlighted_code_lines_for(
+        source,
+        language,
+        style.theme,
+        wrap_w.saturating_sub(4),
+    ) {
+        let mut prefixed: Vec<(String, Style)> = vec![(String::from("  "), style.muted)];
+        prefixed.extend(spans);
+        show_spans_line(flow, prefixed, style.base, style.bg);
+    }
+}
+
+fn push_tool_diagnostics(
+    flow: &mut Vec<FlowLine>,
+    data: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let state = text(data, "state");
+    if state == "clean" {
+        let path = text(data, "path");
+        let elsewhere = data.get("elsewhere").and_then(Value::as_u64).unwrap_or(0);
+        let suffix = if elsewhere > 0 {
+            format!(" (+{elsewhere} elsewhere)")
+        } else {
+            String::new()
+        };
+        show_packet_line(
+            flow,
+            &format!("{path} clean{suffix}"),
+            style.success.bold(),
+            style.bg,
+        );
+        return;
+    }
+    if state == "pending" || state == "unavailable" {
+        let detail = text(data, "reason");
+        let code = text(data, "code");
+        let suffix = if !detail.trim().is_empty() {
+            format!(": {detail}")
+        } else if !code.is_empty() {
+            format!(": {code}")
+        } else {
+            String::new()
+        };
+        show_packet_line(
+            flow,
+            &format!("diagnostics {state}{suffix}"),
+            style.warning.bold(),
+            style.bg,
+        );
+        return;
+    }
+    let severity = text(data, "severity");
+    let row_style = match severity {
+        "error" | "Error" | "1" => style.danger.bold(),
+        "warning" | "Warning" | "2" => style.warning.bold(),
+        _ => style.accent.bold(),
+    };
+    let path = text(data, "path");
+    let line = data
+        .get("line")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            data.get("range")
+                .and_then(|range| range.get("start"))
+                .and_then(|start| start.get("line"))
+                .and_then(Value::as_u64)
+                .map(|line| line + 1)
+        })
+        .unwrap_or(0);
+    let location = if path.is_empty() {
+        String::new()
+    } else if line > 0 {
+        format!("{path}:{line}")
+    } else {
+        path.to_owned()
+    };
+    let message = text(data, "message");
+    let label = if severity.is_empty() {
+        String::from("diagnostic")
+    } else {
+        severity.to_owned()
+    };
+    let header = if location.is_empty() {
+        format!("{label}  {message}")
+    } else {
+        format!("{label} {location}  {message}")
+    };
+    for part in wrap(&header, wrap_w.saturating_sub(4).max(8)) {
+        show_packet_line(flow, &part, row_style, style.bg);
+    }
+}
+
+fn push_tool_tests(
+    flow: &mut Vec<FlowLine>,
+    data: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let passed = data.get("passed").and_then(Value::as_u64).unwrap_or(0);
+    let failed = data.get("failed").and_then(Value::as_u64).unwrap_or(0);
+    let skipped = data.get("skipped").and_then(Value::as_u64).unwrap_or(0);
+    let total = data.get("total").and_then(Value::as_u64).unwrap_or(0);
+    let duration = data.get("duration_ms").and_then(Value::as_u64);
+    let summary_style = if failed > 0 {
+        style.danger.bold()
+    } else {
+        style.success.bold()
+    };
+    let glyph = if failed > 0 { "\u{2717}" } else { "\u{2713}" };
+    let mut summary = format!("{glyph} {passed} passed, {failed} failed");
+    if skipped > 0 {
+        let _ = write!(summary, ", {skipped} skipped");
+    }
+    if total > 0 {
+        let _ = write!(summary, ", {total} total");
+    }
+    if let Some(duration) = duration {
+        let _ = write!(summary, "  {duration} ms");
+    }
+    show_packet_line(flow, &summary, summary_style, style.bg);
+    let Some(cases) = data.get("cases").and_then(Value::as_array) else {
+        return;
+    };
+    for case in cases {
+        let state = text(case, "state");
+        let name = text(case, "name");
+        let (case_style, case_glyph) = match state {
+            "failed" => (style.danger, "\u{2717}"),
+            "skipped" => (style.warning, "\u{2296}"),
+            _ => (style.success, "\u{2713}"),
+        };
+        let mut line = format!("  {case_glyph} {name}");
+        if let Some(ms) = case.get("duration_ms").and_then(Value::as_u64) {
+            let _ = write!(line, "  {ms} ms");
+        }
+        show_packet_line(flow, &line, case_style, style.bg);
+        let message = text(case, "message");
+        if !message.trim().is_empty() {
+            for part in wrap(message, wrap_w.saturating_sub(8).max(8)) {
+                show_packet_line(flow, &part, style.danger, style.bg);
+            }
+        }
+    }
+}
+
+fn push_tool_github(
+    flow: &mut Vec<FlowLine>,
+    data: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let kind = text(data, "kind");
+    let prefix = if kind == "pull_request" { "PR" } else { "Issue" };
+    let number = data.get("number").and_then(Value::as_u64).unwrap_or(0);
+    let title = text(data, "title");
+    let state = text(data, "state");
+    let draft = data
+        .get("draft")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state_style = match state {
+        "open" => style.success.bold(),
+        "closed" => style.muted.bold(),
+        _ => style.accent.bold(),
+    };
+    let draft_suffix = if draft { " (draft)" } else { "" };
+    show_packet_line(
+        flow,
+        &format!("{prefix} #{number} [{state}] {title}{draft_suffix}"),
+        state_style,
+        style.bg,
+    );
+    let mut meta = Vec::new();
+    let author = text(data, "author");
+    if !author.is_empty() {
+        meta.push(format!("@{author}"));
+    }
+    if let Some(labels) = data.get("labels").and_then(Value::as_array) {
+        let names: Vec<&str> = labels.iter().filter_map(Value::as_str).collect();
+        if !names.is_empty() {
+            meta.push(format!("labels: {}", names.join(", ")));
+        }
+    }
+    if !meta.is_empty() {
+        show_packet_line(flow, &meta.join("  \u{00b7} "), style.muted, style.bg);
+    }
+    if let Some(checks) = data.get("checks")
+        && let Some(object) = checks.as_object()
+    {
+        let passed = object.get("passed").and_then(Value::as_u64).unwrap_or(0);
+        let failed = object.get("failed").and_then(Value::as_u64).unwrap_or(0);
+        let pending = object.get("pending").and_then(Value::as_u64).unwrap_or(0);
+        let checks_style = if failed > 0 {
+            style.danger.bold()
+        } else if pending > 0 {
+            style.warning.bold()
+        } else {
+            style.success.bold()
+        };
+        show_packet_line(
+            flow,
+            &format!("checks: {passed} passed, {failed} failed, {pending} pending"),
+            checks_style,
+            style.bg,
+        );
+    }
+    let url = text(data, "url");
+    if !url.is_empty() {
+        show_packet_line(flow, url, style.muted, style.bg);
+    }
+    let summary = text(data, "summary");
+    if !summary.trim().is_empty() {
+        for part in wrap(summary, wrap_w.saturating_sub(4).max(8)) {
+            show_packet_line(flow, &part, style.base, style.bg);
+        }
+    }
+}
+
+fn render_show_fact(
+    flow: &mut Vec<FlowLine>,
+    data: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let inner = text(data, "kind");
+    let value = data.get("value").unwrap_or(&Value::Null);
+    let fallback = text(data, "fallback");
+    match inner {
+        "markdown" => {
+            let source = value.as_str().unwrap_or(fallback);
+            let start = flow.len();
+            push_markdown_with_fences(
+                flow,
+                source,
+                style.theme,
+                wrap_w,
+                FlowStyle {
+                    base: style.base,
+                    bg: style.bg,
+                    align: FlowAlign::Left,
+                },
+                StripMarkers::Strip,
+            );
+            indent_flow_lines(flow, start, style.base);
+        }
+        "plain" => {
+            let source = value.as_str().unwrap_or(fallback);
+            push_show_plain(flow, source, wrap_w, style.base, style.bg);
+        }
+        "latex" => {
+            let source = value.as_str().unwrap_or(fallback);
+            let rendered = replen_ui::math::render_latex(source);
+            push_show_plain(flow, &rendered, wrap_w, style.accent, style.bg);
+        }
+        "code" => {
+            let source = value.as_str().unwrap_or(fallback);
+            push_tool_code(flow, source, wrap_w, style);
+        }
+        "log" => {
+            let lines: Vec<String> = value
+                .get("lines")
+                .and_then(Value::as_array)
+                .map_or_else(
+                    || fallback.lines().map(str::to_owned).collect(),
+                    |items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    },
+                );
+            push_show_log(flow, &lines, wrap_w, style.base, style.muted, style.bg);
+        }
+        "json" => push_tool_json(flow, value, style),
+        "diff" => push_tool_diff(flow, value, wrap_w, style),
+        "table" => {
+            let _ = push_show_table(
+                flow,
+                value,
+                wrap_w,
+                style.base,
+                style.muted,
+                style.accent,
+                style.bg,
+            );
+        }
+        "tree" => push_tool_tree(flow, value, wrap_w, style),
+        "tests" => push_tool_tests(flow, value, wrap_w, style),
+        "github" => push_tool_github(flow, value, wrap_w, style),
+        "image" | "video" => {
+            if fallback.trim().is_empty() {
+                push_show_plain(flow, &value.to_string(), wrap_w, style.base, style.bg);
+            } else {
+                push_show_plain(flow, fallback, wrap_w, style.base, style.bg);
+            }
+        }
+        _ => {
+            if fallback.trim().is_empty() {
+                push_tool_json(flow, value, style);
+            } else {
+                push_show_plain(flow, fallback, wrap_w, style.base, style.bg);
+            }
+        }
+    }
+}
+
+fn render_cell_display_fact(
+    flow: &mut Vec<FlowLine>,
+    fact: &Value,
+    wrap_w: usize,
+    style: ToolCardStyle<'_>,
+) {
+    let kind = text(fact, "kind");
+    let data = fact.get("data").unwrap_or(&Value::Null);
+    match kind {
+        "show" => render_show_fact(flow, data, wrap_w, style),
+        "diff" => push_tool_diff(flow, data, wrap_w, style),
+        "diagnostics" => push_tool_diagnostics(flow, data, wrap_w, style),
+        "tree" => push_tool_tree(flow, data, wrap_w, style),
+        "table" => {
+            let _ = push_show_table(
+                flow,
+                data,
+                wrap_w,
+                style.base,
+                style.muted,
+                style.accent,
+                style.bg,
+            );
+        }
+        "json" => push_tool_json(flow, data, style),
+        "log" => {
+            let lines: Vec<String> = data
+                .get("lines")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
+            push_show_log(flow, &lines, wrap_w, style.base, style.muted, style.bg);
+        }
+        "note" => push_show_plain(flow, text(data, "text"), wrap_w, style.base, style.bg),
+        "progress" => {
+            let label = text(data, "label");
+            let done = data.get("done").and_then(Value::as_u64).unwrap_or(0);
+            let total = data.get("total").and_then(Value::as_u64).unwrap_or(0);
+            let line = if label.is_empty() {
+                format!("{done}/{total}")
+            } else {
+                format!("{label}  {done}/{total}")
+            };
+            show_packet_line(flow, &line, style.accent, style.bg);
+        }
+        "cell" => {
+            let status = text(data, "status");
+            let source = text(data, "source");
+            let line = if source.is_empty() {
+                format!("cell {status}")
+            } else {
+                format!("cell {status}  {source}")
+            };
+            show_packet_line(flow, &line, style.accent, style.bg);
+        }
+        _ => {
+            let fallback = data.as_str().unwrap_or("");
+            if fallback.trim().is_empty() {
+                push_tool_json(flow, data, style);
+            } else {
+                push_show_plain(flow, fallback, wrap_w, style.base, style.bg);
+            }
+        }
+    }
+}
+
+fn render_tool_card(ctx: &mut TranscriptCtx<'_>, block: &Value, global_index: usize) {
+    let view = ctx.view;
+    let style = ToolCardStyle {
+        theme: ctx.theme,
+        base: ctx.fg_style,
+        muted: ctx.muted,
+        accent: ctx.accent,
+        success: ctx.success,
+        danger: ctx.danger,
+        warning: ctx.warning,
+        bg: if view.display.transparent_background {
+            None
+        } else {
+            Some(ctx.surface)
+        },
+    };
+    let wrap_w = ctx.wrap_w;
+    let border = ctx.border;
+    let chevron_x = ctx.gutter.saturating_add(1);
+    let displays = block
+        .get("displays")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let state = text(block, "state");
+    let key = cell_key(block, global_index);
+    let expanded = view.cell_is_expanded(&key, CellDefault::from(true));
+    let (state_label, state_style) =
+        cell_state_label_style(state, style.danger, style.warning, style.success);
+    let summary = tool_card_summary(&displays);
+    let glyph = if state == "running" {
+        String::from(CARD_SPIN_SENTINEL)
+    } else if expanded {
+        String::from("\u{25be}")
+    } else {
+        String::from("\u{25b8}")
+    };
+    let rerun = block
+        .get("rerun_of")
+        .and_then(Value::as_u64)
+        .map_or_default(|of| format!("  (rerun of cell {of})"));
+    let header = format!(" {glyph} {summary}  {state_label}{rerun}");
+    let flow = &mut ctx.flow;
+    let actions = &mut ctx.actions;
+    let header_line = flow.len();
+    flow.push(FlowLine::styled(
+        header,
+        state_style,
+        style.bg,
+        FlowAlign::Left,
+    ));
+    flow.push(FlowLine::styled(
+        "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
+        border,
+        style.bg,
+        FlowAlign::Left,
+    ));
+    if expanded {
+        for fact in &displays {
+            render_cell_display_fact(flow, fact, wrap_w, style);
+        }
+        let traceback = text(block, "traceback");
+        if !traceback.trim().is_empty() {
+            for line in traceback.trim_end().lines() {
+                for part in wrap(line, wrap_w.saturating_sub(4).max(8)) {
+                    show_packet_line(flow, &part, style.danger, style.bg);
+                }
+            }
+        }
+    } else if state == "running" {
+        for line in live_output_tail(block, 3) {
+            for part in wrap(&line, wrap_w.saturating_sub(4).max(8)) {
+                show_packet_line(flow, &part, style.muted, style.bg);
+            }
+        }
+    }
+    flow.push(FlowLine::plain("", style.base));
+    let end_line = flow.len();
+    for line in header_line..end_line {
+        actions.push(ActionRegion {
+            line,
+            x_off: 0,
+            width: 0,
+            id: format!("cell:open:{key}"),
+        });
+    }
+    actions.push(ActionRegion {
+        line: header_line,
+        x_off: chevron_x,
+        width: 2,
+        id: format!("cell:toggle:{key}"),
+    });
+}
+
 fn render_cell_block(ctx: &mut TranscriptCtx<'_>, block: &Value, global_index: usize) {
+    if block
+        .get("displays")
+        .and_then(Value::as_array)
+        .is_some_and(|displays| !displays.is_empty())
+    {
+        render_tool_card(ctx, block, global_index);
+        return;
+    }
     let info = cell_block_info(ctx, block, global_index);
     let header_line = ctx.flow.len();
     if info.has_body {
@@ -10937,6 +11957,11 @@ fn draw_conversation_row_default(
         );
     } else if let Some(spans) = &line.spans {
         write_spans(buffer, content_x, row, spans, content_w);
+    } else if line.text.contains(CARD_SPIN_SENTINEL) {
+        let rendered = line
+            .text
+            .replace(CARD_SPIN_SENTINEL, card_spinner_glyph(view.spinner_frame));
+        write(buffer, content_x, row, &rendered, content_w, line.style);
     } else {
         write(buffer, content_x, row, &line.text, content_w, line.style);
     }
@@ -13404,19 +14429,272 @@ fn modal_help() -> ModalContent {
     )
 }
 
-fn modal_palette(snapshot: &Value, view: &ViewState) -> ModalContent {
+fn modal_palette(snapshot: &Value, view: &ViewState, height: usize) -> ModalContent {
     let filtered = filtered_palette_for_view(snapshot, &view.palette_query, view);
-    let mut lines = vec![format!("› {}▏", view.palette_query)];
+    let mut lines = vec![format!("\u{203a} {}\u{258f}", view.palette_query)];
     if filtered.is_empty() {
         lines.push(String::from("No matching commands"));
     } else {
         let selected = view.palette_selected.min(filtered.len().saturating_sub(1));
-        for (index, item) in filtered.iter().enumerate() {
-            let marker = if index == selected { "▸ " } else { "  " };
-            lines.push(format!("{marker}{}", item.label));
+        let max_rows = height.saturating_sub(6).max(1);
+        for row in palette_rows(&filtered, selected, max_rows) {
+            match row {
+                PaletteRow::Header(section) => lines.push(format!(
+                    "\u{2500}\u{2500} {} \u{2500}\u{2500}",
+                    section.label()
+                )),
+                PaletteRow::Item(index) => {
+                    let item = &filtered[index];
+                    let marker = if index == selected {
+                        "\u{25b8} "
+                    } else {
+                        "  "
+                    };
+                    lines.push(format!("{marker}{}", item.label));
+                }
+                PaletteRow::OverflowAbove(count) => {
+                    lines.push(format!("  ... {count} more above"));
+                }
+                PaletteRow::OverflowBelow(count) => {
+                    lines.push(format!("  ... {count} more below"));
+                }
+            }
         }
     }
     ("Command palette", lines, "Esc close  Enter run")
+}
+
+struct OverlayLine {
+    text: String,
+    spans: Option<Vec<(String, Style)>>,
+    style: Style,
+}
+
+fn overlay_plain(style: Style, text: impl Into<String>) -> OverlayLine {
+    OverlayLine {
+        text: text.into(),
+        spans: None,
+        style,
+    }
+}
+
+fn push_overlay_section(
+    lines: &mut Vec<OverlayLine>,
+    title: &str,
+    body: &str,
+    width: usize,
+    style: Style,
+    heading: Style,
+) {
+    if body.trim().is_empty() {
+        return;
+    }
+    lines.push(overlay_plain(heading, format!("-- {title} --")));
+    for line in body.trim_end().lines() {
+        for part in wrap(line, width.max(8)) {
+            lines.push(overlay_plain(style, part));
+        }
+    }
+}
+
+fn overlay_cell_body(block: &Value, theme: &Theme, width: usize) -> Vec<OverlayLine> {
+    let base = fg(theme, "text");
+    let muted = fg(theme, "muted");
+    let accent = fg(theme, "accent");
+    let danger = fg(theme, "danger");
+    let heading = accent.bold();
+    let mut lines = Vec::new();
+    let n = block.get("n").and_then(Value::as_u64).unwrap_or(0);
+    let state = text(block, "state");
+    let tool = text(block, "tool");
+    let call = text(block, "call");
+    let mut header = format!("REPL cell {n}  \u{00b7} {state}");
+    if !tool.is_empty() {
+        let _ = write!(header, "  \u{00b7} {tool}");
+    }
+    if !call.is_empty() {
+        let _ = write!(header, "  \u{00b7} {call}");
+    }
+    lines.push(overlay_plain(heading, header));
+    let code = text(block, "code");
+    if !code.trim().is_empty() {
+        lines.push(overlay_plain(heading, "-- REPL code --"));
+        let language = Language::detect(text(block, "language")).unwrap_or(Language::Python);
+        let spans = highlighted_code_lines_for(code, language, theme, width.max(16));
+        for spans in spans {
+            let text: String = spans.iter().map(|(chunk, _)| chunk.as_str()).collect();
+            lines.push(OverlayLine {
+                text,
+                spans: Some(spans),
+                style: base,
+            });
+        }
+    }
+    push_overlay_section(
+        &mut lines,
+        "stdout",
+        text(block, "stdout"),
+        width,
+        muted,
+        heading,
+    );
+    push_overlay_section(
+        &mut lines,
+        "result",
+        text(block, "result"),
+        width,
+        accent,
+        heading,
+    );
+    push_overlay_section(
+        &mut lines,
+        "traceback",
+        text(block, "traceback"),
+        width,
+        danger,
+        heading,
+    );
+    let annotations = block
+        .get("annotations")
+        .and_then(Value::as_array)
+        .map_or_else(String::new, |items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+    push_overlay_section(
+        &mut lines,
+        "annotations",
+        &annotations,
+        width,
+        muted,
+        heading,
+    );
+    if let Some(displays) = block.get("displays").and_then(Value::as_array)
+        && !displays.is_empty()
+    {
+        lines.push(overlay_plain(
+            heading,
+            format!("-- displays ({}) --", displays.len()),
+        ));
+        for fact in displays {
+            lines.push(overlay_plain(muted, format!("  {}", text(fact, "kind"))));
+        }
+    }
+    lines
+}
+
+fn window_overlay_lines(
+    lines: Vec<OverlayLine>,
+    scroll: usize,
+    height: usize,
+    muted: Style,
+) -> Vec<OverlayLine> {
+    let visible = height.saturating_sub(6).max(3);
+    let total = lines.len();
+    let scroll = scroll.min(total.saturating_sub(visible));
+    let mut window = Vec::new();
+    if scroll > 0 {
+        window.push(overlay_plain(muted, format!("  ... {scroll} lines above")));
+    }
+    let reserved = usize::from(scroll > 0) + usize::from(total > scroll + visible);
+    let capacity = visible.saturating_sub(reserved);
+    let end = (scroll + capacity.max(1)).min(total);
+    window.extend(lines.into_iter().skip(scroll).take(end - scroll));
+    if end < total {
+        window.push(overlay_plain(
+            muted,
+            format!("  ... {} lines below", total - end),
+        ));
+    }
+    window
+}
+
+fn build_cell_overlay_lines(
+    snapshot: &Value,
+    view: &ViewState,
+    theme: &Theme,
+    width: usize,
+    height: usize,
+) -> Vec<OverlayLine> {
+    let key = view.cell_overlay_key.as_deref().unwrap_or("");
+    let found = snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .and_then(|blocks| {
+            blocks.iter().enumerate().find_map(|(index, block)| {
+                (text(block, "type") == "cell" && cell_key(block, index) == key)
+                    .then_some(block)
+            })
+        });
+    let lines = found.map_or_else(
+        || {
+            vec![overlay_plain(
+                fg(theme, "muted"),
+                "The selected REPL cell is no longer available.",
+            )]
+        },
+        |block| overlay_cell_body(block, theme, width),
+    );
+    window_overlay_lines(lines, view.cell_overlay_scroll, height, fg(theme, "muted"))
+}
+
+fn draw_cell_overlay_box(
+    buffer: &mut CellBuffer,
+    snapshot: &Value,
+    view: &ViewState,
+    theme: &Theme,
+    width: usize,
+    height: usize,
+    regions: &mut HitMap,
+) {
+    let box_width = width.saturating_sub(4).min(120).max(30.min(width));
+    let content_width = box_width.saturating_sub(4).max(8);
+    let lines = build_cell_overlay_lines(snapshot, view, theme, content_width, height);
+    let box_height = (lines.len() + 4).min(height.saturating_sub(2));
+    let x = width.saturating_sub(box_width) / 2;
+    let y = height.saturating_sub(box_height) / 2;
+    regions.push(
+        String::from("modal:cell"),
+        Rect::new(
+            x,
+            y,
+            box_width.min(width.saturating_sub(x)),
+            box_height.min(height.saturating_sub(y)),
+        ),
+    );
+    for row in y..(y + box_height).min(height) {
+        for col in x..(x + box_width).min(width) {
+            buffer.set(col, row, ' ', solid(theme, "surface-raised", "text"));
+        }
+    }
+    let accent = style_for_theme(theme, "accent");
+    let border = style_for_theme(theme, "border");
+    let muted = style_for_theme(theme, "muted");
+    let top = format!(
+        "\u{250c} REPL cell {}\u{2510}",
+        "\u{2500}".repeat(box_width.saturating_sub(13))
+    );
+    buffer.write_text(x, y, &top, box_width, accent);
+    for (index, line) in lines.iter().take(box_height.saturating_sub(3)).enumerate() {
+        let row = y + 1 + index;
+        if let Some(spans) = &line.spans {
+            write_spans(buffer, x + 2, row, spans, content_width);
+        } else {
+            buffer.write_text(x + 2, row, &line.text, content_width, line.style);
+        }
+    }
+    buffer.write_text(x, y + box_height - 1, "\u{2514}", 1, border);
+    buffer.write_text(x + box_width - 1, y + box_height - 1, "\u{2518}", 1, border);
+    buffer.write_text(
+        x + 2,
+        y + box_height - 1,
+        "PgUp/PgDn scroll  Esc close",
+        box_width.saturating_sub(4),
+        muted,
+    );
 }
 
 fn modal_artifact(snapshot: &Value) -> ModalContent {
@@ -14112,10 +15390,15 @@ fn modal_panel(snapshot: &Value, view: &ViewState, modal: &str) -> ModalContent 
 
 type ModalContent = (&'static str, Vec<String>, &'static str);
 
-fn modal_content(snapshot: &Value, view: &ViewState, modal: &str) -> Option<ModalContent> {
+fn modal_content(
+    snapshot: &Value,
+    view: &ViewState,
+    modal: &str,
+    height: usize,
+) -> Option<ModalContent> {
     match modal {
         "help" => Some(modal_help()),
-        "palette" => Some(modal_palette(snapshot, view)),
+        "palette" => Some(modal_palette(snapshot, view, height)),
         "artifact" => Some(modal_artifact(snapshot)),
         "permission" => Some(modal_permission(snapshot)),
         "session_search" => Some(modal_session_search(view)),
@@ -14161,7 +15444,13 @@ fn draw_modal_box(
     let border = style_for_theme(theme, "border");
     let accent = style_for_theme(theme, "accent");
     let muted = style_for_theme(theme, "muted");
-    let box_width = width.min(72).saturating_sub(4).max(30);
+    let box_width = if modal == "palette" {
+        width.saturating_sub(4).min(96).max(30.min(width))
+    } else if modal == "cell" {
+        width.saturating_sub(4).min(120).max(30.min(width))
+    } else {
+        width.min(72).saturating_sub(4).max(30)
+    };
     let box_height = (lines.len() + 4).min(height.saturating_sub(2));
     let x = width.saturating_sub(box_width) / 2;
     let y = height.saturating_sub(box_height) / 2;
@@ -14188,8 +15477,12 @@ fn draw_modal_box(
     for (index, line) in lines.iter().take(box_height.saturating_sub(3)).enumerate() {
         let style = if (modal == "palette" || modal.starts_with("panel:"))
             && index > 0
-            && line.starts_with("▸ ")
+            && line.starts_with("\u{25b8} ")
         {
+            accent.bold()
+        } else if modal == "palette" && line.starts_with("\u{2500}\u{2500} ") {
+            muted.bold()
+        } else if modal == "cell" && line.starts_with("-- ") {
             accent.bold()
         } else {
             text_style
@@ -14245,7 +15538,12 @@ fn draw_modal(
         draw_question_modal(buffer, snapshot, width, height, theme, view, regions);
         return;
     }
-    let Some((title, mut lines, footer_hint)) = modal_content(snapshot, view, modal) else {
+    if modal == "cell" {
+        draw_cell_overlay_box(buffer, snapshot, view, theme, width, height, regions);
+        return;
+    }
+    let Some((title, mut lines, footer_hint)) = modal_content(snapshot, view, modal, height)
+    else {
         return;
     };
     if modal == "help" && !view.plugin_hints.is_empty() {

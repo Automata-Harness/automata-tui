@@ -56,7 +56,7 @@
       "navigation": "top-tabs",
       "inspector": false,
       "inspector_width": 30,
-      "content_width": 112,
+      "content_width": 0,
       "header": "bar",
       "tabs": "inline",
       "divider": "rule",

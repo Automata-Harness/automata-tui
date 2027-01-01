@@ -2326,6 +2326,7 @@ pub fn scenario_value(name: &str) -> Option<Value> {
     let mut value = match name {
         "empty" => base_snapshot(),
         "showcase" => showcase(),
+        "rich" => rich(),
         "studio" => studio(),
         "terminal" => terminal(),
         "terminal_observer" => {
@@ -2624,6 +2625,45 @@ fn showcase_transcript() -> Value {
     ])
 }
 
+fn rich() -> Value {
+    let mut state = showcase();
+    if let Some(transcript) = state
+        .get_mut("transcript")
+        .and_then(Value::as_array_mut)
+    {
+        transcript.push(json!({
+            "type": "cell", "id": "cell-rich", "n": 9, "state": "ok",
+            "call": "call-rich", "tool": "repl", "duration": "0.6s",
+            "code": "patch = build_patch('src/stream/parser.py')\napply_patch(patch)\nshow(TestReport(...))\nshow(GitHubPR(...))",
+            "stdout": "1 file changed\n", "result": "patch-applied", "annotations": ["commit_ready"],
+            "displays": [
+                {"kind": "show", "data": {"kind": "markdown", "value": "## Patch applied\n\nUpdated **src/stream/parser.py** and kept the regression green.\n\n- parser boundary fixed\n- regression added", "fallback": "Patch applied", "targets": ["user"]}},
+                {"kind": "show", "data": {"kind": "latex", "value": "E = mc^2", "fallback": "E = mc^2", "targets": ["user"]}},
+                {"kind": "diff", "data": {"path": "src/stream/parser.py", "hunks": [{"line": 4, "removed": ["if guess_kind(entry):", "    commit(entry)"], "added": ["if block.closed and block.valid:", "    dispatch(entry)"]}]}},
+                {"kind": "diff", "data": {"path": "src/new.rs", "hunks": [], "created": true}},
+                {"kind": "diff", "data": {"path": "src/gone.rs", "hunks": [], "deleted": true}},
+                {"kind": "tree", "data": {"root": "src/stream", "nodes": [{"path": "parser.py", "status": "M", "added": 2, "removed": 2}, {"path": "fixtures", "dir": true, "status": "A"}, {"path": "legacy.rs", "status": "D"}]}},
+                {"kind": "diagnostics", "data": {"state": "settled", "path": "src/stream/parser.py", "line": 8, "severity": "warning", "message": "unused helper guess_kind"}},
+                {"kind": "show", "data": {"kind": "tests", "value": {"passed": 14, "failed": 1, "skipped": 2, "total": 17, "duration_ms": 1420, "cases": [{"name": "test_split_object", "state": "passed", "duration_ms": 12}, {"name": "test_partial_chunk", "state": "failed", "duration_ms": 20, "message": "expected 2 blocks"}]}, "fallback": "14 passed, 1 failed, 2 skipped", "targets": ["user"]}},
+                {"kind": "show", "data": {"kind": "github", "value": {"kind": "pull_request", "number": 42, "title": "Fix streamed parser boundary", "state": "open", "author": "fluffy", "labels": ["bug", "parser"], "checks": {"passed": 3, "failed": 0, "pending": 1}, "url": "https://example.invalid/pr/42"}, "fallback": "PR #42 [open] Fix streamed parser boundary", "targets": ["user"]}},
+                {"kind": "show", "data": {"kind": "table", "value": {"headers": ["case", "state"], "rows": [["split", "passed"], ["partial", "failed"]]}, "fallback": "case state", "targets": ["user"]}},
+                {"kind": "show", "data": {"kind": "json", "value": {"ok": false, "failed": 1}, "fallback": "{\"ok\": false}", "targets": ["user"]}},
+                {"kind": "show", "data": {"kind": "log", "value": {"lines": ["line one", "line two"]}, "fallback": "line one\nline two", "targets": ["user"]}},
+                {"kind": "show", "data": {"kind": "code", "value": "def feed(chunk):\n    return chunk", "fallback": "def feed(chunk):", "targets": ["user"]}}
+            ]
+        }));
+        transcript.push(json!({
+            "type": "cell", "id": "cell-rich-running", "n": 10, "state": "running",
+            "call": "call-rich-running", "tool": "repl",
+            "code": "probe_stream()", "stdout": "streaming chunk 3\n", "result": "", "annotations": [],
+            "displays": [{"kind": "show", "data": {"kind": "markdown", "value": "Working on the regression...", "fallback": "Working on the regression...", "targets": ["user"]}}]
+        }));
+    }
+    state["status"] = json!("streaming");
+    state["session"]["status"] = json!("streaming");
+    state
+}
+
 fn showcase_context() -> Value {
     json!({
         "used": 53760, "window": 1_048_576, "percent": 5, "measured": true,
@@ -2882,6 +2922,7 @@ mod tests {
         for name in [
             "empty",
             "showcase",
+            "rich",
             "permission",
             "streaming",
             "long",

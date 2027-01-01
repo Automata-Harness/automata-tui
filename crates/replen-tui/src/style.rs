@@ -395,7 +395,6 @@ impl StyleSpec {
                 style.label = String::from("Folio");
                 style.sidebar = Flag::OFF;
                 style.sidebar_style = SidebarStyle::None;
-                style.content_width = 104;
                 style.header = HeaderStyle::Editorial;
                 style.tabs = TabStyle::Underline;
                 style.divider = DividerStyle::Hairline;
@@ -426,7 +425,6 @@ impl StyleSpec {
                 style.description = String::from("Warm paper reading room with terracotta accent");
                 style.sidebar = Flag::OFF;
                 style.sidebar_style = SidebarStyle::None;
-                style.content_width = 104;
                 style.header = HeaderStyle::Editorial;
                 style.tabs = TabStyle::Underline;
                 style.divider = DividerStyle::Hairline;
@@ -453,7 +451,6 @@ impl StyleSpec {
                     String::from("Black chassis, cyan-magenta statusline and one inset panel");
                 style.sidebar = Flag::OFF;
                 style.sidebar_style = SidebarStyle::None;
-                style.content_width = 112;
                 style.tabs = TabStyle::Inline;
                 style.composer = ComposerStyle::Box;
                 style.footer = FooterStyle::Bar;

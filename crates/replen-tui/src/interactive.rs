@@ -1548,6 +1548,31 @@ fn handle_mouse_scroll(
         }
     } else if view.modal.as_deref() == Some("permission") {
         scroll_question_modal(last_state, view, width, height, direction);
+    } else if view.modal.as_deref() == Some("cell") {
+        match direction {
+            ScrollDirection::Up => view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_sub(3),
+            ScrollDirection::Down => view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_add(3),
+        }
+    }
+}
+
+const fn handle_modal_cell_overlay(key: KeyEvent, view: &mut ViewState) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_sub(10);
+        }
+        KeyCode::PageDown => {
+            view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_add(10);
+        }
+        KeyCode::Home => view.cell_overlay_scroll = 0,
+        KeyCode::End => view.cell_overlay_scroll = usize::MAX / 2,
+        _ => {}
     }
 }
 
@@ -1742,7 +1767,9 @@ fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: I
     let dirty = &mut render.dirty;
     let blink_active_now = !config.flags.reduced_motion && !view.draft.is_empty();
     let streaming_now = streaming_animation_active(last_state);
-    if !config.flags.reduced_motion && !handled.is_handled() && (streaming_now || blink_active_now)
+    let cards_now = tool_cards_animation_active(last_state);
+    let animate_now = streaming_now || cards_now;
+    if !config.flags.reduced_motion && !handled.is_handled() && (animate_now || blink_active_now)
     {
         *dirty = true;
     }
@@ -1757,7 +1784,7 @@ fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: I
         } else {
             true
         };
-        view.spinner_frame = if streaming_now {
+        view.spinner_frame = if animate_now {
             ((Instant::now().duration_since(*started).as_millis() / 110) as usize) % 10
         } else {
             0
@@ -3341,6 +3368,7 @@ fn handle_modal_key(args: ModalKeyArgs<'_>) {
     }
     match modal.as_str() {
         "palette" => handle_modal_palette(client, key, snapshot, style, theme, view, catalogs),
+        "cell" => handle_modal_cell_overlay(key, view),
         "session_search" => handle_modal_session_search(client, key, view),
         "search" => handle_modal_search(key, view),
         "rename" => handle_modal_rename(client, key, view),
@@ -4601,6 +4629,12 @@ fn handle_click_region_navigation(args: &mut ClickArgs<'_>, region: &str) -> boo
             toggle_cell_by_key(snapshot, view, other.trim_start_matches("cell:toggle:"));
             return true;
         }
+        other if other.starts_with("cell:open:") => {
+            view.cell_overlay_key = Some(other.trim_start_matches("cell:open:").to_owned());
+            view.cell_overlay_scroll = 0;
+            view.modal = Some(String::from("cell"));
+            return true;
+        }
         _ => {}
     }
     false
@@ -4769,17 +4803,25 @@ fn handle_click_modal(args: &mut ClickArgs<'_>) -> bool {
         match modal.as_str() {
             "palette" => {
                 let filtered = filtered_palette_for_view(snapshot, &view.palette_query, view);
-                let box_width = width.min(72).saturating_sub(4).max(30);
-                let box_height = (filtered.len() + 5).min(height.saturating_sub(2));
+                let selected = view
+                    .palette_selected
+                    .min(filtered.len().saturating_sub(1));
+                let max_rows = height.saturating_sub(6).max(1);
+                let rows = crate::render::palette_rows(&filtered, selected, max_rows);
+                let lines_len = 1 + rows.len();
+                let box_width = width.saturating_sub(4).min(96).max(30.min(width));
+                let box_height = (lines_len + 4).min(height.saturating_sub(2));
                 let box_x = width.saturating_sub(box_width) / 2;
                 let box_y = height.saturating_sub(box_height) / 2;
                 if x >= box_x + 2
                     && x < box_x + box_width.saturating_sub(2)
                     && y >= box_y + 2
-                    && y < box_y + box_height.saturating_sub(1)
+                    && y < box_y + 1 + lines_len
                 {
-                    let index = y - (box_y + 2);
-                    if let Some(item) = filtered.get(index).cloned() {
+                    let row_index = y - (box_y + 2);
+                    if let Some(crate::render::PaletteRow::Item(index)) = rows.get(row_index)
+                        && let Some(item) = filtered.get(*index).cloned()
+                    {
                         view.modal = None;
                         execute_palette(client, &item.id, snapshot, style, theme, view, catalogs);
                     }
@@ -8569,9 +8611,18 @@ fn execute_palette(
 }
 
 fn palette_navigation(args: &mut PaletteArgs<'_>) -> bool {
+    let client = args.client;
     let id = args.id;
     let snapshot = args.snapshot;
     let view = &mut *args.view;
+    if let Some(session) = id.strip_prefix("session:") {
+        let _ = report_action(
+            client,
+            &json!({"type": "select_session", "session": session}),
+            view,
+        );
+        return true;
+    }
     if let Some(name) = id.strip_prefix("tab:") {
         if let Some(target) = crate::tabs::resolve_tab_target(snapshot, name) {
             view.switch_target(&target);
@@ -9394,6 +9445,18 @@ fn streaming_animation_active(snapshot: &Value) -> bool {
         .and_then(Value::as_str)
         .unwrap_or("");
     !matches!(phase, "waiting_model" | "tool")
+}
+
+fn tool_cards_animation_active(snapshot: &Value) -> bool {
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block.get("type").and_then(Value::as_str) == Some("cell")
+                    && block.get("state").and_then(Value::as_str) == Some("running")
+            })
+        })
 }
 
 fn session_title(snapshot: &Value) -> String {
