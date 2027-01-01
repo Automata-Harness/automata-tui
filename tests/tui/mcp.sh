@@ -34,7 +34,7 @@ resolve_sibling() {
     return 2
 }
 resolve_plugin_sdk() {
-    for candidate in "$ROOT/../replen-plugin-sdk" "$ROOT/../plugin-sdk" "$ROOT/../../components/plugins/sdk" "$ROOT/../components/plugins/sdk" "$ROOT/plugins/sdk"; do
+    for candidate in "$ROOT/../replen-plugin-sdk" "$ROOT/../plugin-sdk" "$ROOT/../../plugins/sdk" "$ROOT/../../components/plugins/sdk" "$ROOT/../components/plugins/sdk" "$ROOT/plugins/sdk"; do
         if [ -f "$candidate/examples/command-plugin/main.go" ]; then
             (cd "$candidate" && pwd)
             return 0
