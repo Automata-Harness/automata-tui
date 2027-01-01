@@ -6,6 +6,7 @@ rust-version = "1.100"
 publish = false
 license = "MIT OR Apache-2.0"
 description = "Cell-grid Rust terminal client for Replen."
+documentation = "https://docs.rs/replen-tui"
 repository = "https://github.com/replen-harness/replen-tui"
 homepage = "https://github.com/replen-harness/replen"
 readme = "README.md"
