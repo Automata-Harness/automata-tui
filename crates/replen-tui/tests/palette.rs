@@ -60,11 +60,19 @@ fn palette_sessions_are_listed_first_and_sections_are_contiguous() {
         .unwrap_or_else(|| panic!("parser session"));
     assert_eq!(parser.section(), PaletteSection::Sessions);
     assert!(parser.label.contains("active"), "{}", parser.label);
-    assert!(parser.label.contains("Fix streamed parser"), "{}", parser.label);
-    let first_item = items.first().unwrap_or_else(|| panic!("first palette item"));
+    assert!(
+        parser.label.contains("Fix streamed parser"),
+        "{}",
+        parser.label
+    );
+    let first_item = items
+        .first()
+        .unwrap_or_else(|| panic!("first palette item"));
     assert_eq!(first_item.section(), PaletteSection::Sessions);
     assert!(
-        items.windows(2).all(|pair| pair[0].section().order() <= pair[1].section().order()),
+        items
+            .windows(2)
+            .all(|pair| pair[0].section().order() <= pair[1].section().order()),
         "sections must stay contiguous"
     );
     for id in ["toggle_sidebar", "help", "attachments_clear", "new_session"] {
@@ -79,10 +87,18 @@ fn palette_filter_matches_session_title_and_section_name() {
     let items = filtered_palette_for_view(&value, "sess_review", &view);
     assert!(items.iter().any(|item| item.id == "session:sess_review"));
     let group = filtered_palette_for_view(&value, "attachments", &view);
-    assert!(group.iter().all(|item| item.section() == PaletteSection::Attachments));
+    assert!(
+        group
+            .iter()
+            .all(|item| item.section() == PaletteSection::Attachments)
+    );
     assert!(group.iter().any(|item| item.id == "attachments_clear"));
     let sessions = filtered_palette_for_view(&value, "sessions", &view);
-    assert!(sessions.iter().any(|item| item.section() == PaletteSection::Sessions));
+    assert!(
+        sessions
+            .iter()
+            .any(|item| item.section() == PaletteSection::Sessions)
+    );
 }
 
 #[test]

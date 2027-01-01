@@ -1592,6 +1592,10 @@ pub struct ViewState {
     pub plugin_scrolls: std::collections::BTreeMap<String, usize>,
     /// Selected REPL cell index.
     pub repl_selected: usize,
+    /// Elapsed milliseconds since each newly settled tool card completed.
+    /// Populated by the interactive loop; render-only callers may set it to
+    /// exercise the completion reveal without touching the cached document.
+    pub card_reveal_elapsed_ms: std::collections::BTreeMap<String, u64>,
     /// Selected context round index.
     pub context_selected: usize,
     /// Selected labelled context block inside the current round.
@@ -1752,6 +1756,7 @@ macro_rules! default_view_state {
             plugin_selected: 0,
             plugin_scrolls: std::collections::BTreeMap::new(),
             repl_selected: 0,
+            card_reveal_elapsed_ms: std::collections::BTreeMap::new(),
             context_selected: 0,
             context_block_selected: 0,
             symbols_selected: 0,
@@ -2269,10 +2274,9 @@ fn palette_section(id: &str) -> PaletteSection {
         | "agent_cycle"
         | "edit_theme"
         | "toggle_transparent_background" => PaletteSection::Appearance,
-        "providers_menu"
-        | "connect_provider"
-        | "workspace_picker"
-        | "plugin_control" => PaletteSection::WorkspaceTools,
+        "providers_menu" | "connect_provider" | "workspace_picker" | "plugin_control" => {
+            PaletteSection::WorkspaceTools
+        }
         "help" | "tab_next" | "tab_prev" | "permission_modal" | "approve_permission"
         | "deny_permission" => PaletteSection::System,
         _ if id.starts_with("attachments_") => PaletteSection::Attachments,
@@ -2284,7 +2288,10 @@ fn palette_section(id: &str) -> PaletteSection {
             || id.starts_with("plugin_")
             || id.starts_with("automation_")
             || id.starts_with("memory_")
-            || id.starts_with("notification_") => PaletteSection::WorkspaceTools,
+            || id.starts_with("notification_") =>
+        {
+            PaletteSection::WorkspaceTools
+        }
         _ => PaletteSection::System,
     }
 }
@@ -6501,6 +6508,15 @@ pub(crate) struct FlowLine {
     source_block: Option<usize>,
     /// An inline image this line reserves for a terminal graphics overlay.
     image: Option<ImageSlot>,
+    /// Completion-reveal metadata for lines inside a settled tool card.
+    card_reveal: Option<CardRevealRef>,
+}
+
+#[derive(Debug, Clone)]
+struct CardRevealRef {
+    key: String,
+    display: u16,
+    total: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -6549,6 +6565,7 @@ impl FlowLine {
             source_range: None,
             source_block: None,
             image: None,
+            card_reveal: None,
         }
     }
 
@@ -6562,6 +6579,7 @@ impl FlowLine {
             source_range: None,
             source_block: None,
             image: None,
+            card_reveal: None,
         }
     }
 }
@@ -6584,6 +6602,7 @@ fn push_highlighted_block(
             source_range: None,
             source_block: None,
             image: None,
+            card_reveal: None,
         });
     }
 }
@@ -7004,6 +7023,7 @@ fn push_inline_lines(
             source_range,
             source_block: None,
             image: None,
+            card_reveal: None,
         });
     }
 }
@@ -7049,6 +7069,7 @@ fn push_prefixed_inline(
             source_range,
             source_block: None,
             image: None,
+            card_reveal: None,
         });
     }
 }
@@ -7333,6 +7354,7 @@ fn push_say_artifacts(
                     source_range: None,
                     source_block: None,
                     image: None,
+                    card_reveal: None,
                 });
             }
         } else {
@@ -7482,6 +7504,7 @@ fn show_spans_line(
         source_range: None,
         source_block: None,
         image: None,
+        card_reveal: None,
     });
 }
 
@@ -10439,6 +10462,7 @@ fn render_cell_code(ctx: &mut TranscriptCtx<'_>, block: &Value, info: &CellBlock
                 source_range: None,
                 source_block: None,
                 image: None,
+                card_reveal: None,
             });
         }
     }
@@ -10559,16 +10583,8 @@ const CARD_SPIN_SENTINEL: char = '\u{25ca}';
 
 const fn card_spinner_glyph(frame: usize) -> &'static str {
     const FRAMES: [&str; 10] = [
-        "\u{280b}",
-        "\u{2819}",
-        "\u{2839}",
-        "\u{2838}",
-        "\u{283c}",
-        "\u{2834}",
-        "\u{2826}",
-        "\u{2827}",
-        "\u{2807}",
-        "\u{280f}",
+        "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}",
+        "\u{2827}", "\u{2807}", "\u{280f}",
     ];
     FRAMES[frame % FRAMES.len()]
 }
@@ -10604,7 +10620,10 @@ fn diff_totals(value: &Value) -> (usize, usize) {
 }
 
 fn first_line_clipped(text: &str, limit: usize) -> String {
-    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    let line = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
     clip_ellipsis(line.trim(), limit)
 }
 
@@ -10682,10 +10701,7 @@ fn display_summary_value(kind: &str, data: &Value, fallback: &str) -> String {
                     data.get("rows")
                         .and_then(Value::as_array)
                         .and_then(|rows| {
-                            rows.iter()
-                                .filter_map(Value::as_array)
-                                .map(Vec::len)
-                                .max()
+                            rows.iter().filter_map(Value::as_array).map(Vec::len).max()
                         })
                         .unwrap_or(0),
                 );
@@ -10713,7 +10729,11 @@ fn display_summary_value(kind: &str, data: &Value, fallback: &str) -> String {
         "github" => {
             if fallback.is_empty() {
                 let kind = text(data, "kind");
-                let prefix = if kind == "pull_request" { "PR" } else { "Issue" };
+                let prefix = if kind == "pull_request" {
+                    "PR"
+                } else {
+                    "Issue"
+                };
                 let number = data.get("number").and_then(Value::as_u64).unwrap_or(0);
                 let state = text(data, "state");
                 let title = text(data, "title");
@@ -10797,15 +10817,9 @@ fn push_tool_diff(
     } else if deleted {
         (format!("deleted {path}"), style.danger.bold())
     } else if path.is_empty() {
-        (
-            format!("diff  +{added} -{removed}"),
-            style.accent.bold(),
-        )
+        (format!("diff  +{added} -{removed}"), style.accent.bold())
     } else {
-        (
-            format!("{path}  +{added} -{removed}"),
-            style.accent.bold(),
-        )
+        (format!("{path}  +{added} -{removed}"), style.accent.bold())
     };
     insert_show_header(flow, start, &label, label_style, style.bg);
 }
@@ -10837,30 +10851,14 @@ fn push_tool_tree(
 fn push_tool_json(flow: &mut Vec<FlowLine>, value: &Value, style: ToolCardStyle<'_>) {
     let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     for line in pretty.lines() {
-        push_show_json_line(
-            flow,
-            line,
-            style.theme,
-            style.base,
-            style.muted,
-            style.bg,
-        );
+        push_show_json_line(flow, line, style.theme, style.base, style.muted, style.bg);
     }
 }
 
-fn push_tool_code(
-    flow: &mut Vec<FlowLine>,
-    source: &str,
-    wrap_w: usize,
-    style: ToolCardStyle<'_>,
-) {
+fn push_tool_code(flow: &mut Vec<FlowLine>, source: &str, wrap_w: usize, style: ToolCardStyle<'_>) {
     let language = Language::detect("").unwrap_or(Language::Python);
-    for spans in highlighted_code_lines_for(
-        source,
-        language,
-        style.theme,
-        wrap_w.saturating_sub(4),
-    ) {
+    for spans in highlighted_code_lines_for(source, language, style.theme, wrap_w.saturating_sub(4))
+    {
         let mut prefixed: Vec<(String, Style)> = vec![(String::from("  "), style.muted)];
         prefixed.extend(spans);
         show_spans_line(flow, prefixed, style.base, style.bg);
@@ -11009,14 +11007,15 @@ fn push_tool_github(
     style: ToolCardStyle<'_>,
 ) {
     let kind = text(data, "kind");
-    let prefix = if kind == "pull_request" { "PR" } else { "Issue" };
+    let prefix = if kind == "pull_request" {
+        "PR"
+    } else {
+        "Issue"
+    };
     let number = data.get("number").and_then(Value::as_u64).unwrap_or(0);
     let title = text(data, "title");
     let state = text(data, "state");
-    let draft = data
-        .get("draft")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let draft = data.get("draft").and_then(Value::as_bool).unwrap_or(false);
     let state_style = match state {
         "open" => style.success.bold(),
         "closed" => style.muted.bold(),
@@ -11116,19 +11115,16 @@ fn render_show_fact(
             push_tool_code(flow, source, wrap_w, style);
         }
         "log" => {
-            let lines: Vec<String> = value
-                .get("lines")
-                .and_then(Value::as_array)
-                .map_or_else(
-                    || fallback.lines().map(str::to_owned).collect(),
-                    |items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    },
-                );
+            let lines: Vec<String> = value.get("lines").and_then(Value::as_array).map_or_else(
+                || fallback.lines().map(str::to_owned).collect(),
+                |items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                },
+            );
             push_show_log(flow, &lines, wrap_w, style.base, style.muted, style.bg);
         }
         "json" => push_tool_json(flow, value, style),
@@ -11190,16 +11186,16 @@ fn render_cell_display_fact(
         }
         "json" => push_tool_json(flow, data, style),
         "log" => {
-            let lines: Vec<String> = data
-                .get("lines")
-                .and_then(Value::as_array)
-                .map_or_else(Vec::new, |items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                });
+            let lines: Vec<String> =
+                data.get("lines")
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
             push_show_log(flow, &lines, wrap_w, style.base, style.muted, style.bg);
         }
         "note" => push_show_plain(flow, text(data, "text"), wrap_w, style.base, style.bg),
@@ -11232,6 +11228,35 @@ fn render_cell_display_fact(
                 push_show_plain(flow, fallback, wrap_w, style.base, style.bg);
             }
         }
+    }
+}
+
+/// Total completion reveal window in milliseconds (must stay under 250 ms).
+pub(crate) const CARD_REVEAL_WINDOW_MS: u64 = 200;
+
+fn line_hidden_by_card_reveal(view: &ViewState, line: &FlowLine) -> bool {
+    let Some(reveal) = &line.card_reveal else {
+        return false;
+    };
+    let Some(elapsed) = view.card_reveal_elapsed_ms.get(&reveal.key) else {
+        return false;
+    };
+    if *elapsed >= CARD_REVEAL_WINDOW_MS {
+        return false;
+    }
+    let total = u64::from(reveal.total.max(1));
+    let slot = CARD_REVEAL_WINDOW_MS / total.max(1);
+    let start = u64::from(reveal.display) * slot;
+    *elapsed < start
+}
+
+fn annotate_card_reveal(flow: &mut [FlowLine], start: usize, key: &str, display: u16, total: u16) {
+    for line in &mut flow[start..] {
+        line.card_reveal = Some(CardRevealRef {
+            key: key.to_owned(),
+            display,
+            total,
+        });
     }
 }
 
@@ -11293,8 +11318,12 @@ fn render_tool_card(ctx: &mut TranscriptCtx<'_>, block: &Value, global_index: us
         FlowAlign::Left,
     ));
     if expanded {
-        for fact in &displays {
+        let total = u16::try_from(displays.len()).unwrap_or(u16::MAX);
+        for (display_index, fact) in displays.iter().enumerate() {
+            let start = flow.len();
             render_cell_display_fact(flow, fact, wrap_w, style);
+            let display = u16::try_from(display_index).unwrap_or(u16::MAX);
+            annotate_card_reveal(flow, start, &key, display, total);
         }
         let traceback = text(block, "traceback");
         if !traceback.trim().is_empty() {
@@ -11934,6 +11963,9 @@ fn draw_conversation_row_default(
     }
     if let Some(bg_style) = line.bg {
         fill(buffer, Rect::new(area.x, row, area.w, 1), bg_style);
+    }
+    if line_hidden_by_card_reveal(view, line) {
+        return;
     }
     let content_x = area.x + gutter;
     let content_w = area.w.saturating_sub(gutter + 1);
@@ -14445,11 +14477,7 @@ fn modal_palette(snapshot: &Value, view: &ViewState, height: usize) -> ModalCont
                 )),
                 PaletteRow::Item(index) => {
                     let item = &filtered[index];
-                    let marker = if index == selected {
-                        "\u{25b8} "
-                    } else {
-                        "  "
-                    };
+                    let marker = if index == selected { "\u{25b8} " } else { "  " };
                     lines.push(format!("{marker}{}", item.label));
                 }
                 PaletteRow::OverflowAbove(count) => {
@@ -14625,8 +14653,7 @@ fn build_cell_overlay_lines(
         .and_then(Value::as_array)
         .and_then(|blocks| {
             blocks.iter().enumerate().find_map(|(index, block)| {
-                (text(block, "type") == "cell" && cell_key(block, index) == key)
-                    .then_some(block)
+                (text(block, "type") == "cell" && cell_key(block, index) == key).then_some(block)
             })
         });
     let lines = found.map_or_else(
@@ -15542,8 +15569,7 @@ fn draw_modal(
         draw_cell_overlay_box(buffer, snapshot, view, theme, width, height, regions);
         return;
     }
-    let Some((title, mut lines, footer_hint)) = modal_content(snapshot, view, modal, height)
-    else {
+    let Some((title, mut lines, footer_hint)) = modal_content(snapshot, view, modal, height) else {
         return;
     };
     if modal == "help" && !view.plugin_hints.is_empty() {

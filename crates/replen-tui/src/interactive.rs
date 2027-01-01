@@ -1,6 +1,6 @@
 //! Interactive terminal event loop for the Replen TUI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -530,6 +530,8 @@ struct RunState<'a> {
     graphics_key: String,
     graphics_cache: std::collections::HashMap<String, Vec<u8>>,
     marquee_anim: Option<(String, usize, Instant)>,
+    card_active: BTreeSet<String>,
+    card_settled_at: BTreeMap<String, u64>,
     editing_theme: bool,
     input_started: Option<Instant>,
     last_daemon_message: Option<String>,
@@ -765,6 +767,8 @@ fn new_run_state<'a>(config: &RunConfig<'_>, start: RunStart<'a>) -> Result<RunS
         graphics_key: String::new(),
         graphics_cache: std::collections::HashMap::new(),
         marquee_anim: None,
+        card_active: BTreeSet::new(),
+        card_settled_at: BTreeMap::new(),
         editing_theme,
         input_started: None,
         last_daemon_message: None,
@@ -1189,7 +1193,10 @@ fn prepare_input_poll(state: &mut RunState<'_>, config: &RunConfig<'_>) -> u64 {
     let streaming = status_now == "streaming" || status_now == "permission";
     view.stream_elapsed = status_since.elapsed().as_secs();
     let blink_active = !config.flags.reduced_motion && !view.draft.is_empty();
-    if !config.flags.reduced_motion && streaming {
+    let reveal_active = !config.flags.reduced_motion && !view.card_reveal_elapsed_ms.is_empty();
+    if reveal_active {
+        30
+    } else if !config.flags.reduced_motion && streaming {
         110
     } else if blink_active {
         520
@@ -1550,8 +1557,12 @@ fn handle_mouse_scroll(
         scroll_question_modal(last_state, view, width, height, direction);
     } else if view.modal.as_deref() == Some("cell") {
         match direction {
-            ScrollDirection::Up => view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_sub(3),
-            ScrollDirection::Down => view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_add(3),
+            ScrollDirection::Up => {
+                view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_sub(3);
+            }
+            ScrollDirection::Down => {
+                view.cell_overlay_scroll = view.cell_overlay_scroll.saturating_add(3);
+            }
         }
     }
 }
@@ -1762,6 +1773,8 @@ fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: I
         caret_reset,
         marquee_anim,
         render,
+        card_active,
+        card_settled_at,
         ..
     } = state;
     let dirty = &mut render.dirty;
@@ -1769,8 +1782,24 @@ fn update_animation(state: &mut RunState<'_>, config: &RunConfig<'_>, handled: I
     let streaming_now = streaming_animation_active(last_state);
     let cards_now = tool_cards_animation_active(last_state);
     let animate_now = streaming_now || cards_now;
-    if !config.flags.reduced_motion && !handled.is_handled() && (animate_now || blink_active_now)
-    {
+    let card_states = tool_card_states(last_state);
+    let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let motion = if config.flags.reduced_motion {
+        CardMotion::Reduced
+    } else {
+        CardMotion::Animate
+    };
+    if update_card_reveals(
+        &card_states,
+        card_active,
+        card_settled_at,
+        &mut view.card_reveal_elapsed_ms,
+        motion,
+        now_ms,
+    ) {
+        *dirty = true;
+    }
+    if !config.flags.reduced_motion && !handled.is_handled() && (animate_now || blink_active_now) {
         *dirty = true;
     }
     let old_caret = view.caret_on;
@@ -3059,8 +3088,27 @@ fn handle_repl_cell_key(
             view.scroll = crate::view_blocks::focus_selected_block(snapshot, theme, view, area);
         }
         KeyCode::Enter => {
-            view.detail.repl_raw = !view.detail.repl_raw;
-            view.scroll = 0;
+            let cells = crate::views::repl_cells(snapshot);
+            let has_displays = cells
+                .iter()
+                .enumerate()
+                .nth(view.repl_selected.min(cells.len().saturating_sub(1)))
+                .is_some_and(|(index, cell)| {
+                    let displays = cell
+                        .get("displays")
+                        .and_then(Value::as_array)
+                        .is_some_and(|displays| !displays.is_empty());
+                    if displays {
+                        view.cell_overlay_key = Some(crate::views::cell_key(cell, index));
+                        view.cell_overlay_scroll = 0;
+                        view.modal = Some(String::from("cell"));
+                    }
+                    displays
+                });
+            if !has_displays {
+                view.detail.repl_raw = !view.detail.repl_raw;
+                view.scroll = 0;
+            }
         }
         KeyCode::Char('t') if plain => {
             view.detail.repl_raw = !view.detail.repl_raw;
@@ -4803,9 +4851,7 @@ fn handle_click_modal(args: &mut ClickArgs<'_>) -> bool {
         match modal.as_str() {
             "palette" => {
                 let filtered = filtered_palette_for_view(snapshot, &view.palette_query, view);
-                let selected = view
-                    .palette_selected
-                    .min(filtered.len().saturating_sub(1));
+                let selected = view.palette_selected.min(filtered.len().saturating_sub(1));
                 let max_rows = height.saturating_sub(6).max(1);
                 let rows = crate::render::palette_rows(&filtered, selected, max_rows);
                 let lines_len = 1 + rows.len();
@@ -9459,6 +9505,96 @@ fn tool_cards_animation_active(snapshot: &Value) -> bool {
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardActivity {
+    Running,
+    Settled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardMotion {
+    Animate,
+    Reduced,
+}
+
+fn tool_card_states(snapshot: &Value) -> Vec<(String, CardActivity)> {
+    let loaded_start = crate::transcript_window::transcript_start(snapshot);
+    snapshot
+        .get("transcript")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |blocks| {
+            blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(index, block)| {
+                    if block.get("type").and_then(Value::as_str) != Some("cell") {
+                        return None;
+                    }
+                    let displays = block.get("displays").and_then(Value::as_array)?;
+                    if displays.is_empty() {
+                        return None;
+                    }
+                    let key = crate::views::cell_key(block, loaded_start.saturating_add(index));
+                    let activity = if block.get("state").and_then(Value::as_str) == Some("running")
+                    {
+                        CardActivity::Running
+                    } else {
+                        CardActivity::Settled
+                    };
+                    Some((key, activity))
+                })
+                .collect()
+        })
+}
+
+/// Track running-to-settled tool card transitions and expose the reveal age
+/// map the renderer reads. Returns true when the caller should redraw.
+fn update_card_reveals(
+    cards: &[(String, CardActivity)],
+    active: &mut BTreeSet<String>,
+    settled_at: &mut BTreeMap<String, u64>,
+    elapsed: &mut BTreeMap<String, u64>,
+    motion: CardMotion,
+    now_ms: u64,
+) -> bool {
+    let had_state = !active.is_empty() || !settled_at.is_empty() || !elapsed.is_empty();
+    if motion == CardMotion::Reduced {
+        active.clear();
+        settled_at.clear();
+        elapsed.clear();
+        return had_state;
+    }
+    let mut changed = false;
+    let mut next_active = BTreeSet::new();
+    for (key, activity) in cards {
+        if *activity == CardActivity::Running {
+            next_active.insert(key.clone());
+            if settled_at.remove(key).is_some() {
+                changed = true;
+            }
+        } else if active.contains(key) && !settled_at.contains_key(key) {
+            settled_at.insert(key.clone(), now_ms);
+            changed = true;
+        }
+    }
+    if *active != next_active {
+        *active = next_active;
+        changed = true;
+    }
+    let before = settled_at.len();
+    settled_at
+        .retain(|_, start| now_ms.saturating_sub(*start) < crate::render::CARD_REVEAL_WINDOW_MS);
+    if settled_at.len() != before {
+        changed = true;
+    }
+    let had_elapsed = !elapsed.is_empty();
+    elapsed.clear();
+    for (key, start) in settled_at.iter() {
+        elapsed.insert(key.clone(), now_ms.saturating_sub(*start));
+    }
+    changed || had_elapsed || !elapsed.is_empty()
+}
+
 fn session_title(snapshot: &Value) -> String {
     snapshot
         .get("session")
@@ -9526,8 +9662,9 @@ pub fn is_interactive_terminal() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        RewindOutcome, ScrollDirection, SubmitMode, WorkspaceRestore, execute_palette,
-        handle_wheel, streaming_animation_active,
+        CardActivity, CardMotion, RewindOutcome, ScrollDirection, SubmitMode, WorkspaceRestore,
+        execute_palette, handle_repl_cell_key, handle_wheel, streaming_animation_active,
+        update_card_reveals,
     };
     use crate::BackendClient;
     use crate::ViewState;
@@ -9535,8 +9672,9 @@ mod tests {
     use crate::preferences::Preferences;
     use crate::render_snapshot_view_frame;
     use crate::tabs::Tab;
-    use crossterm::event::KeyModifiers;
+    use crossterm::event::{KeyCode, KeyModifiers};
     use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -11000,6 +11138,134 @@ mod tests {
             (2..=8).contains(&request_count),
             "420 ms of continuous signals should coalesce to about one fetch per 80 ms, got {request_count} requests and {outcomes} outcomes"
         );
+    }
+
+    #[test]
+    fn card_reveal_tracks_completion_then_expires_and_reduced_motion_clears_it() {
+        let mut active = BTreeSet::new();
+        let mut settled_at = BTreeMap::new();
+        let mut elapsed = BTreeMap::new();
+        let running = vec![(String::from("id:cell-1"), CardActivity::Running)];
+        assert!(update_card_reveals(
+            &running,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Animate,
+            1000,
+        ));
+        assert!(active.contains("id:cell-1"));
+        assert!(elapsed.is_empty());
+        let done = vec![(String::from("id:cell-1"), CardActivity::Settled)];
+        assert!(update_card_reveals(
+            &done,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Animate,
+            1100,
+        ));
+        assert_eq!(elapsed.get("id:cell-1"), Some(&0));
+        assert!(update_card_reveals(
+            &done,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Animate,
+            1150,
+        ));
+        assert_eq!(elapsed.get("id:cell-1"), Some(&50));
+        assert!(update_card_reveals(
+            &done,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Animate,
+            1300,
+        ));
+        assert!(elapsed.is_empty());
+        assert!(!update_card_reveals(
+            &done,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Animate,
+            1400,
+        ));
+        active.insert(String::from("id:cell-1"));
+        settled_at.insert(String::from("id:cell-1"), 1400);
+        elapsed.insert(String::from("id:cell-1"), 10);
+        assert!(update_card_reveals(
+            &running,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Reduced,
+            1450,
+        ));
+        assert!(active.is_empty());
+        assert!(settled_at.is_empty());
+        assert!(elapsed.is_empty());
+        assert!(!update_card_reveals(
+            &running,
+            &mut active,
+            &mut settled_at,
+            &mut elapsed,
+            CardMotion::Reduced,
+            1500,
+        ));
+    }
+
+    #[test]
+    fn enter_on_selected_card_opens_raw_overlay_and_legacy_cell_keeps_raw_toggle() {
+        let client =
+            BackendClient::parse("http://127.0.0.1:1").unwrap_or_else(|_| panic!("client"));
+        let snapshot = json!({
+            "status": "complete",
+            "session": {"id": "s", "title": "s", "model": "m", "agent": "implementer", "status": "complete"},
+            "sessions": [{"id": "s", "title": "s", "active": true}],
+            "open_sessions": [{"id": "s", "title": "s", "active": true}],
+            "transcript": [
+                {"type": "cell", "id": "cell-1", "n": 1, "state": "ok", "call": "call-1",
+                 "code": "raw()", "stdout": "", "result": "", "annotations": [],
+                 "displays": [{"kind": "show", "data": {"kind": "markdown", "value": "ok",
+                 "fallback": "ok", "targets": ["user"]}}]},
+                {"type": "cell", "id": "cell-legacy", "n": 2, "state": "ok",
+                 "code": "legacy()", "stdout": "out", "result": "", "annotations": []}
+            ],
+            "context": {"rounds": []}
+        });
+        let theme = theme();
+        let area = crate::paint::Rect::new(0, 0, 100, 30);
+        let mut view = ViewState {
+            tab: Tab::Repl,
+            repl_selected: 0,
+            ..ViewState::default()
+        };
+        handle_repl_cell_key(
+            &client,
+            crossterm::event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &snapshot,
+            &mut view,
+            area,
+            &theme,
+        );
+        assert_eq!(view.modal.as_deref(), Some("cell"));
+        assert_eq!(view.cell_overlay_key.as_deref(), Some("id:cell-1"));
+        view.modal = None;
+        view.cell_overlay_key = None;
+        view.repl_selected = 1;
+        view.detail.repl_raw = false;
+        handle_repl_cell_key(
+            &client,
+            crossterm::event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &snapshot,
+            &mut view,
+            area,
+            &theme,
+        );
+        assert_eq!(view.modal, None);
+        assert!(view.detail.repl_raw);
     }
 
     #[test]

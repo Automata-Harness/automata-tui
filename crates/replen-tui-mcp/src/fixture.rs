@@ -2627,10 +2627,7 @@ fn showcase_transcript() -> Value {
 
 fn rich() -> Value {
     let mut state = showcase();
-    if let Some(transcript) = state
-        .get_mut("transcript")
-        .and_then(Value::as_array_mut)
-    {
+    if let Some(transcript) = state.get_mut("transcript").and_then(Value::as_array_mut) {
         transcript.push(json!({
             "type": "cell", "id": "cell-rich", "n": 9, "state": "ok",
             "call": "call-rich", "tool": "repl", "duration": "0.6s",

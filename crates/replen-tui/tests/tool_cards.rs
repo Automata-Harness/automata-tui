@@ -86,6 +86,39 @@ fn running_card_animates_spinner_and_settled_card_is_static() {
 }
 
 #[test]
+fn completion_reveal_staggers_displays_then_settles_static() {
+    let value = snapshot();
+    let settled = render_snapshot_view(&value, 120, 60, "pulse", "signal", &view()).as_text();
+    let mut early = view();
+    early
+        .card_reveal_elapsed_ms
+        .insert(String::from("id:cell-1"), 0);
+    let revealing = render_snapshot_view(&value, 120, 60, "pulse", "signal", &early).as_text();
+    assert!(revealing.contains("Result"), "{revealing}");
+    assert!(revealing.contains("E = mc"), "{revealing}");
+    assert!(
+        !revealing.contains("PR #42 [open] Fix parser"),
+        "{revealing}"
+    );
+    assert!(!revealing.contains("warning src/x.rs"), "{revealing}");
+    assert_ne!(revealing, settled);
+    early
+        .card_reveal_elapsed_ms
+        .insert(String::from("id:cell-1"), 200);
+    let settled_after = render_snapshot_view(&value, 120, 60, "pulse", "signal", &early).as_text();
+    assert_eq!(settled_after, settled);
+}
+
+#[test]
+fn reduced_motion_renders_static_settled_frames_without_reveal_state() {
+    let value = snapshot();
+    let a = render_snapshot_view(&value, 120, 60, "pulse", "signal", &view()).as_text();
+    let b = render_snapshot_view(&value, 120, 60, "pulse", "signal", &view()).as_text();
+    assert_eq!(a, b);
+    assert!(a.contains("PR #42 [open] Fix parser"), "{a}");
+}
+
+#[test]
 fn raw_cell_overlay_shows_code_call_and_metadata() {
     let value = snapshot();
     let mut view = view();
@@ -99,5 +132,8 @@ fn raw_cell_overlay_shows_code_call_and_metadata() {
     assert!(text.contains("display"), "{text}");
     view.cell_overlay_scroll = 2;
     let scrolled_text = render_snapshot_view(&value, 120, 20, "pulse", "signal", &view).as_text();
-    assert!(scrolled_text.contains("lines above") || scrolled_text.contains("REPL cell"), "{scrolled_text}");
+    assert!(
+        scrolled_text.contains("lines above") || scrolled_text.contains("REPL cell"),
+        "{scrolled_text}"
+    );
 }
