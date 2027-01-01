@@ -237,17 +237,22 @@ def _():
 @test("drag, double-click, wheel and wait predicates exercise real TUI")
 def _():
     with TuiMcp() as client:
-        session = client.open("long", cols=120, rows=36)
+        session = client.open("showcase", cols=120, rows=36)
         try:
+            found = client.tool(
+                "tui_find", {"session": session, "text": "I patched"}
+            )
+            assert_true(found["count"] >= 1, str(found))
+            match = found["matches"][0]
             drag = client.tool(
                 "tui_mouse",
                 {
                     "session": session,
                     "action": "drag",
-                    "x": 40,
-                    "y": 12,
-                    "to_x": 52,
-                    "to_y": 12,
+                    "x": match["x"],
+                    "y": match["y"],
+                    "to_x": match["x"] + 20,
+                    "to_y": match["y"],
                     "settle": "frame",
                 },
             )
@@ -256,7 +261,7 @@ def _():
             # the footer shows the scroll indicator again during the wheel checks.
             client.wait(session, regex=r"Cop(ied|y)", timeout_ms=4000)
             client.keys(session, keys=["esc"])
-            client.wait(session, text="F1 help", timeout_ms=4000)
+            client.wait(session, absent="Cop", timeout_ms=4000)
             double = client.tool(
                 "tui_mouse",
                 {

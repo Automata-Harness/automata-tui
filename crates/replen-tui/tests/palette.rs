@@ -2,7 +2,7 @@
 use replen_tui::render::PaletteSection;
 use replen_tui::style::StyleCatalog;
 use replen_tui::{
-    ViewState, filtered_palette_for_view, palette_items, palette_items_for_view,
+    Keymap, ViewState, filtered_palette_for_view, palette_items, palette_items_for_view,
     render_snapshot_view,
 };
 use serde_json::json;
@@ -112,6 +112,151 @@ fn palette_filter_matches_session_title_and_section_name() {
     );
 }
 
+fn palette_text(
+    value: &serde_json::Value,
+    query: &str,
+    view: &mut ViewState,
+    width: usize,
+    height: usize,
+) -> String {
+    view.modal = Some(String::from("palette"));
+    view.palette_query = String::from(query);
+    view.palette_selected = 0;
+    render_snapshot_view(value, width, height, "pulse", "signal", view).as_text()
+}
+
+fn palette_inner(text: &str, width: usize) -> Vec<String> {
+    let box_width = width.saturating_sub(4).min(96).max(30.min(width));
+    let x = width.saturating_sub(box_width) / 2;
+    let start = x + 2;
+    let len = box_width.saturating_sub(4);
+    text.lines()
+        .map(|line| line.chars().skip(start).take(len).collect::<String>())
+        .collect()
+}
+
+fn palette_row(text: &str, width: usize, needle: &str, suffix: &str) -> String {
+    palette_inner(text, width)
+        .into_iter()
+        .find(|line| line.contains(needle) && line.trim_end().ends_with(suffix))
+        .unwrap_or_else(|| {
+            panic!("missing row containing {needle:?} ending with {suffix:?} in:\n{text}")
+        })
+}
+
+#[test]
+fn palette_shows_active_keybinding_hints_and_unbound_rows_stay_clean() {
+    let value = snapshot();
+    let mut view = pulse_view();
+    let new_session = palette_text(&value, "new_session", &mut view, 120, 36);
+    let row = palette_row(&new_session, 120, "New session", "ctrl+n");
+    assert!(row.contains("New session"), "{row:?}");
+    let help = palette_text(&value, "keyboard shortcuts", &mut view, 120, 36);
+    let row = palette_row(&help, 120, "Keyboard shortcuts", "f1");
+    assert!(row.contains("Keyboard shortcuts"), "{row:?}");
+    let tabs = palette_text(&value, "tab:conversation", &mut view, 120, 36);
+    let row = palette_row(&tabs, 120, "Go to tab: Conversation", "alt+1");
+    assert!(row.contains("Go to tab: Conversation"), "{row:?}");
+    let unbound = palette_text(&value, "toggle_transparent_background", &mut view, 120, 36);
+    let row = palette_row(&unbound, 120, "transparent background (off)", "(off)");
+    assert!(!row.contains("ctrl"), "{row:?}");
+}
+
+#[test]
+fn palette_hints_follow_custom_keymap_and_plugin_overrides() {
+    let mut value = snapshot();
+    value["plugin_control"] = json!({
+        "keybindings": [{
+            "id": "replen-ui.cycle-theme",
+            "label": "Cycle plugin theme",
+            "keys": ["alt+g"],
+            "context": "global"
+        }]
+    });
+    value["plugin_commands"] = json!([{
+        "id": "replen-ui.status",
+        "title": "Show replen-ui status",
+        "slash": "/status",
+        "palette": true,
+        "contexts": ["palette"],
+        "keys": ["alt+v"]
+    }]);
+    let mut view = pulse_view();
+    let custom: Keymap = serde_json::from_str(
+        r#"{"new_session":"ctrl+shift+n","help":"f2","plugin_bindings":{"replen-ui.cycle-theme":"alt+z"}}"#,
+    )
+    .unwrap_or_else(|_| panic!("custom keymap"));
+    view.keymap = Some(custom);
+    let remapped = palette_text(&value, "new_session", &mut view, 120, 36);
+    let row = palette_row(&remapped, 120, "New session", "ctrl+shift+n");
+    assert!(row.contains("New session"), "{row:?}");
+    let plugin_action = palette_text(&value, "cycle plugin theme", &mut view, 120, 36);
+    let row = palette_row(&plugin_action, 120, "Plugin: Cycle plugin theme", "alt+z");
+    assert!(!row.contains("alt+g"), "{row:?}");
+    assert!(!row.contains('['), "{row:?}");
+    let plugin_command = palette_text(&value, "show replen-ui status", &mut view, 120, 36);
+    let row = palette_row(
+        &plugin_command,
+        120,
+        "Plugin command: Show replen-ui status",
+        "alt+v",
+    );
+    assert!(!row.contains('['), "{row:?}");
+}
+
+#[test]
+fn palette_filter_prefers_strong_fuzzy_command_matches_and_keeps_sections_contiguous() {
+    let value = snapshot();
+    let view = pulse_view();
+    let items = filtered_palette_for_view(&value, "srch", &view);
+    assert_eq!(
+        items.first().map(|item| item.id.as_str()),
+        Some("search"),
+        "Search transcript should rank ahead of a weak session fuzzy match"
+    );
+    let mut seen = Vec::new();
+    let mut previous = None;
+    for item in &items {
+        let section = item.section();
+        if previous != Some(section) {
+            assert!(
+                !seen.contains(&section),
+                "section {section:?} must stay contiguous"
+            );
+            seen.push(section);
+            previous = Some(section);
+        }
+    }
+}
+
+#[test]
+fn palette_hints_survive_narrow_width_by_clipping_labels() {
+    let value = snapshot();
+    let mut view = pulse_view();
+    let text = palette_text(&value, "queue_toggle_mode", &mut view, 40, 24);
+    let row = palette_row(&text, 40, "Queue:", "alt+q");
+    assert!(row.contains('\u{2026}'), "{row:?}");
+}
+
+#[test]
+fn palette_modal_renders_borderless_uppercase_section_headers() {
+    let value = snapshot();
+    let mut view = pulse_view();
+    let text = palette_text(&value, "", &mut view, 120, 36);
+    let rows = palette_inner(&text, 120);
+    assert!(rows.iter().any(|line| line.trim() == "SESSIONS"), "{text}");
+    assert!(
+        rows.iter().any(|line| line.trim() == "CONVERSATION"),
+        "{text}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|line| line.trim_start().starts_with("\u{2500}\u{2500} ")),
+        "palette section headers must not use box-drawing rules:\n{text}"
+    );
+}
+
 #[test]
 fn palette_modal_renders_group_headers_sessions_and_scroll_hints() {
     let value = snapshot();
@@ -119,15 +264,15 @@ fn palette_modal_renders_group_headers_sessions_and_scroll_hints() {
     view.modal = Some(String::from("palette"));
     let text = render_snapshot_view(&value, 120, 36, "pulse", "signal", &view).as_text();
     assert!(text.contains("Command palette"), "{text}");
-    assert!(text.contains("Sessions"), "{text}");
+    assert!(text.contains("SESSIONS"), "{text}");
     assert!(text.contains("Fix streamed parser"), "{text}");
-    assert!(text.contains("Conversation"), "{text}");
+    assert!(text.contains("CONVERSATION"), "{text}");
     assert!(text.contains("more below"), "{text}");
 
     let items = palette_items_for_view(&value, &view);
     view.palette_selected = items.len().saturating_sub(1);
     let bottom = render_snapshot_view(&value, 120, 36, "pulse", "signal", &view).as_text();
-    assert!(bottom.contains("System"), "{bottom}");
+    assert!(bottom.contains("SYSTEM"), "{bottom}");
     assert!(bottom.contains("more above"), "{bottom}");
 }
 

@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::buffer::{CellBuffer, Colour, Style};
 use crate::custom::{HOVER_CARD_FIELDS, SessionTabOrder, SessionTabSelection, SessionTabsSpec};
 use crate::highlighter::Language;
+use crate::keymap::{KeyBinding, Keymap, canonical_plugin_action_id};
 use crate::options::{CellDefault, CursorClamp, TabNumbering, Transparency};
 use crate::paint::{
     Rect, clip, clip_ellipsis, fg, fill, highlighted_code_lines_for, highlighted_diff_lines,
@@ -1442,6 +1443,9 @@ pub struct ViewState {
     pub palette_query: String,
     /// Selected palette item index.
     pub palette_selected: usize,
+    /// Active key bindings used for palette hint labels. `None` uses the
+    /// built-in defaults for standalone renders.
+    pub keymap: Option<Keymap>,
     /// Transcript scrollback offset from the tail.
     pub scroll: usize,
     /// Whether the conversation viewport follows the live edge. Scrolling up
@@ -1682,6 +1686,7 @@ macro_rules! default_view_state {
             slash_selected: 0,
             palette_query: String::new(),
             palette_selected: 0,
+            keymap: None,
             scroll: 0,
             follow_live: true,
             detached_top: None,
@@ -2660,18 +2665,9 @@ fn append_palette_plugin_control(
                     continue;
                 };
                 let label = binding.get("label").and_then(Value::as_str).unwrap_or(id);
-                let keys = binding
-                    .get("keys")
-                    .and_then(Value::as_array)
-                    .map_or_default(|keys| {
-                        keys.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    });
                 items.push(PaletteItem {
                     id: format!("plugin_action:{id}"),
-                    label: format!("Plugin: {label} [{keys}]"),
+                    label: format!("Plugin: {label}"),
                 });
             }
         }
@@ -2704,24 +2700,9 @@ fn append_palette_plugin_commands(items: &mut Vec<PaletteItem>, snapshot: &Value
                 .and_then(Value::as_str)
                 .filter(|slash| !slash.is_empty())
                 .map_or_default(|slash| format!(" ({slash})"));
-            let keys = command
-                .get("keys")
-                .and_then(Value::as_array)
-                .map_or_default(|keys| {
-                    let joined = keys
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    if joined.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{joined}]")
-                    }
-                });
             items.push(PaletteItem {
                 id: format!("plugin_command:{id}"),
-                label: format!("Plugin command: {title}{slash}{keys}"),
+                label: format!("Plugin command: {title}{slash}"),
             });
         }
     }
@@ -3012,21 +2993,24 @@ fn palette_items_with_transparency(
     items
 }
 
-fn fuzzy_match(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
+fn fuzzy_match_end(haystack: &str, needle: &str) -> Option<usize> {
     let mut wanted = needle.chars().flat_map(char::to_lowercase);
-    let mut current = wanted.next();
-    for ch in haystack.chars().flat_map(char::to_lowercase) {
-        if Some(ch) == current {
-            current = wanted.next();
-            if current.is_none() {
-                return true;
-            }
+    let Some(mut current) = wanted.next() else {
+        return Some(0);
+    };
+    for (index, ch) in haystack.chars().flat_map(char::to_lowercase).enumerate() {
+        if ch == current {
+            let Some(next) = wanted.next() else {
+                return Some(index);
+            };
+            current = next;
         }
     }
-    current.is_none()
+    None
+}
+
+fn fuzzy_match(haystack: &str, needle: &str) -> bool {
+    fuzzy_match_end(haystack, needle).is_some()
 }
 
 /// Commands offered by the palette for a snapshot.
@@ -3044,33 +3028,46 @@ pub fn palette_items_for_view(snapshot: &Value, view: &ViewState) -> Vec<Palette
     )
 }
 
+fn palette_match_score(item: &PaletteItem, needle: &str, query: &str) -> Option<u32> {
+    let label = item.label.to_lowercase();
+    let id = item.id.to_lowercase();
+    if label.contains(needle) || id.contains(needle) {
+        return Some(0);
+    }
+    if let Some(end) = fuzzy_match_end(&label, query).or_else(|| fuzzy_match_end(&id, query)) {
+        return Some(10 + u32::try_from(end).unwrap_or(u32::MAX - 10));
+    }
+    fuzzy_match(item.section().label(), query).then_some(100_000)
+}
+
 fn filter_palette(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
-    let mut matched: Vec<PaletteItem> = items
-        .into_iter()
-        .filter(|item| {
-            fuzzy_match(&item.label, query)
-                || fuzzy_match(&item.id, query)
-                || fuzzy_match(item.section().label(), query)
-        })
-        .collect();
-    // Keep sections contiguous while ranking direct label/id matches ahead of
-    // items that only matched because their section name matched. This keeps
-    // a command such as "Sessions: manage sessions" the first result for
-    // "sessions" instead of a session row from the section-name match.
     let needle = query.to_lowercase();
-    matched.sort_by_key(|item| {
-        let label = item.label.to_lowercase();
-        let id = item.id.to_lowercase();
-        let rank = if label.contains(&needle) || id.contains(&needle) {
-            0
-        } else if fuzzy_match(&item.label, query) || fuzzy_match(&item.id, query) {
-            1
-        } else {
-            2
-        };
-        (item.section().order(), rank)
+    let mut scored: Vec<(PaletteItem, u32)> = items
+        .into_iter()
+        .filter_map(|item| palette_match_score(&item, &needle, query).map(|score| (item, score)))
+        .collect();
+    // Keep sections contiguous, but order sections by their best match so a
+    // strong command match is not buried under a weaker session or section
+    // name match. Within a section, direct label/id matches rank first.
+    let mut section_best = [u32::MAX; PaletteSection::ALL.len()];
+    for (item, score) in &scored {
+        let order = item.section().order();
+        if let Some(best) = section_best.get_mut(order) {
+            *best = (*best).min(*score);
+        }
+    }
+    scored.sort_by_key(|(item, score)| {
+        let section = item.section();
+        (
+            section_best
+                .get(section.order())
+                .copied()
+                .unwrap_or(u32::MAX),
+            section.order(),
+            *score,
+        )
     });
-    matched
+    scored.into_iter().map(|(item, _)| item).collect()
 }
 
 /// One row rendered by the grouped palette modal.
@@ -10336,7 +10333,6 @@ struct CellBlockInfo<'a> {
     result: &'a str,
     traceback: &'a str,
     annotations: Vec<&'a str>,
-    has_output: bool,
     has_body: bool,
 }
 
@@ -10443,7 +10439,6 @@ fn cell_block_info<'a>(
         result,
         traceback,
         annotations,
-        has_output,
         has_body,
     }
 }
@@ -10458,7 +10453,6 @@ fn render_cell_code(ctx: &mut TranscriptCtx<'_>, block: &Value, info: &CellBlock
     let code = info.code;
     let repl_style = info.repl_style;
     let cell_bg = info.cell_bg;
-    let has_output = info.has_output;
     if !code.is_empty() {
         let language = Language::detect(text(block, "language")).unwrap_or(Language::Python);
         let gutter = match repl_style {
@@ -10484,14 +10478,6 @@ fn render_cell_code(ctx: &mut TranscriptCtx<'_>, block: &Value, info: &CellBlock
             });
         }
     }
-    if has_output {
-        flow.push(FlowLine::styled(
-            "\u{2500}".repeat(wrap_w.saturating_sub(4).max(1)),
-            border,
-            cell_bg,
-            FlowAlign::Left,
-        ));
-    }
 }
 
 fn render_cell_output(ctx: &mut TranscriptCtx<'_>, info: &CellBlockInfo<'_>) {
@@ -10499,7 +10485,6 @@ fn render_cell_output(ctx: &mut TranscriptCtx<'_>, info: &CellBlockInfo<'_>) {
     let muted = ctx.muted;
     let accent = ctx.accent;
     let danger = ctx.danger;
-    let border = ctx.border;
     let flow = &mut ctx.flow;
     let repl_style = info.repl_style;
     let cell_bg = info.cell_bg;
@@ -10556,12 +10541,6 @@ fn render_cell_output(ctx: &mut TranscriptCtx<'_>, info: &CellBlockInfo<'_>) {
             FlowAlign::Left,
         ));
     }
-    flow.push(FlowLine::styled(
-        "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
-        border,
-        cell_bg,
-        FlowAlign::Left,
-    ));
 }
 
 fn render_cell_running_tail(ctx: &mut TranscriptCtx<'_>, block: &Value, info: &CellBlockInfo<'_>) {
@@ -11295,7 +11274,6 @@ fn render_tool_card(ctx: &mut TranscriptCtx<'_>, block: &Value, global_index: us
         },
     };
     let wrap_w = ctx.wrap_w;
-    let border = ctx.border;
     let chevron_x = ctx.gutter.saturating_add(1);
     let displays = block
         .get("displays")
@@ -11326,12 +11304,6 @@ fn render_tool_card(ctx: &mut TranscriptCtx<'_>, block: &Value, global_index: us
     flow.push(FlowLine::styled(
         header,
         state_style,
-        style.bg,
-        FlowAlign::Left,
-    ));
-    flow.push(FlowLine::styled(
-        "\u{2500}".repeat(wrap_w.saturating_sub(2).max(1)),
-        border,
         style.bg,
         FlowAlign::Left,
     ));
@@ -11395,12 +11367,6 @@ fn render_cell_block(ctx: &mut TranscriptCtx<'_>, block: &Value, global_index: u
     ctx.flow.push(FlowLine::styled(
         info.header.clone(),
         info.state_style,
-        row_bg,
-        FlowAlign::Left,
-    ));
-    ctx.flow.push(FlowLine::styled(
-        "\u{2500}".repeat(ctx.wrap_w.saturating_sub(2).max(1)),
-        ctx.border,
         row_bg,
         FlowAlign::Left,
     ));
@@ -14479,7 +14445,196 @@ fn modal_help() -> ModalContent {
     )
 }
 
-fn modal_palette(snapshot: &Value, view: &ViewState, height: usize) -> ModalContent {
+const fn palette_section_header(section: PaletteSection) -> &'static str {
+    match section {
+        PaletteSection::Sessions => "SESSIONS",
+        PaletteSection::Conversation => "CONVERSATION",
+        PaletteSection::Appearance => "APPEARANCE",
+        PaletteSection::WorkspaceTools => "WORKSPACE & TOOLS",
+        PaletteSection::Attachments => "ATTACHMENTS",
+        PaletteSection::System => "SYSTEM",
+    }
+}
+
+fn is_palette_section_header(line: &str) -> bool {
+    let trimmed = line.trim();
+    PaletteSection::ALL
+        .iter()
+        .any(|section| palette_section_header(*section) == trimmed)
+}
+
+fn palette_static_binding<'a>(id: &str, keymap: &'a Keymap) -> Option<&'a KeyBinding> {
+    match id {
+        "new_session" => Some(&keymap.new_session),
+        "toggle_sidebar" => Some(&keymap.toggle_sidebar),
+        "next_session" => Some(&keymap.next_session),
+        "prev_session" => Some(&keymap.prev_session),
+        "style_cycle" => Some(&keymap.style_cycle),
+        "theme_menu" | "theme_picker" => Some(&keymap.theme_picker),
+        "effort_picker" => Some(&keymap.effort_picker),
+        "model_picker" => Some(&keymap.model_picker),
+        "agent_cycle" => Some(&keymap.agent_cycle),
+        "stop" => Some(&keymap.cancel),
+        "send_now" => Some(&keymap.send_now),
+        "search" => Some(&keymap.search),
+        "jump_current" => Some(&keymap.jump_current),
+        "queue_toggle_mode" => Some(&keymap.queue_toggle),
+        "rewind_conversation" => Some(&keymap.rewind_conversation),
+        "undo_rewind" => Some(&keymap.undo_rewind),
+        "help" => Some(&keymap.help),
+        "permission_modal" => Some(&keymap.permission),
+        "approve_permission" => Some(&keymap.approve),
+        "deny_permission" => Some(&keymap.deny),
+        "rename_session" => Some(&keymap.rename_session),
+        "delete_session" => Some(&keymap.delete_session),
+        "close_session_tab" => Some(&keymap.close_tab),
+        "plugin_control" => Some(&keymap.plugin_control),
+        "tab_next" => Some(&keymap.next_tab),
+        "tab_prev" => Some(&keymap.prev_tab),
+        "cell:toggle_all" => Some(&keymap.expand_all),
+        _ => None,
+    }
+}
+
+fn palette_tab_binding(keymap: &Keymap, index: usize) -> Option<&KeyBinding> {
+    [
+        &keymap.tab_1,
+        &keymap.tab_2,
+        &keymap.tab_3,
+        &keymap.tab_4,
+        &keymap.tab_5,
+        &keymap.tab_6,
+        &keymap.tab_7,
+        &keymap.tab_8,
+        &keymap.tab_9,
+    ]
+    .get(index)
+    .copied()
+}
+
+fn palette_key_hint(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn plugin_override_binding<'a>(keymap: &'a Keymap, canonical_id: &str) -> Option<&'a str> {
+    keymap.plugin_bindings.iter().find_map(|(raw, spec)| {
+        (canonical_plugin_action_id(raw) == canonical_id).then_some(spec.as_str())
+    })
+}
+
+fn snapshot_plugin_keys(entry: &Value) -> Option<String> {
+    let keys = entry.get("keys")?.as_array()?;
+    let joined = keys
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    palette_key_hint(&joined)
+}
+
+fn find_plugin_entry<'a>(entries: &'a [Value], canonical: &str) -> Option<&'a Value> {
+    entries.iter().find(|entry| {
+        entry
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| canonical_plugin_action_id(id) == canonical)
+    })
+}
+
+fn plugin_action_hint(action_id: &str, snapshot: &Value, keymap: &Keymap) -> Option<String> {
+    let canonical = canonical_plugin_action_id(action_id);
+    if let Some(spec) = plugin_override_binding(keymap, &canonical) {
+        return palette_key_hint(spec);
+    }
+    let entries = snapshot
+        .get("plugin_control")?
+        .get("keybindings")?
+        .as_array()?;
+    snapshot_plugin_keys(find_plugin_entry(entries, &canonical)?)
+}
+
+fn plugin_command_hint(command_id: &str, snapshot: &Value, keymap: &Keymap) -> Option<String> {
+    let canonical = canonical_plugin_action_id(command_id);
+    if let Some(spec) = plugin_override_binding(keymap, &canonical) {
+        return palette_key_hint(spec);
+    }
+    let entries = snapshot.get("plugin_commands")?.as_array()?;
+    snapshot_plugin_keys(find_plugin_entry(entries, &canonical)?)
+}
+
+fn palette_hint(id: &str, snapshot: &Value, keymap: &Keymap) -> Option<String> {
+    if let Some(binding) = palette_static_binding(id, keymap) {
+        return palette_key_hint(&binding.text);
+    }
+    if let Some(slug) = id.strip_prefix("tab:") {
+        for (index, tab) in crate::tabs::strip_tabs(snapshot).iter().enumerate() {
+            if tab.label.to_lowercase().replace(' ', "_") == slug {
+                return palette_tab_binding(keymap, index)
+                    .and_then(|binding| palette_key_hint(&binding.text));
+            }
+        }
+        return None;
+    }
+    if let Some(action_id) = id.strip_prefix("plugin_action:") {
+        return plugin_action_hint(action_id, snapshot, keymap);
+    }
+    if let Some(command_id) = id.strip_prefix("plugin_command:") {
+        return plugin_command_hint(command_id, snapshot, keymap);
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+enum PaletteRowMarker {
+    Selected,
+    Unselected,
+}
+
+impl PaletteRowMarker {
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Selected => "\u{25b8} ",
+            Self::Unselected => "  ",
+        }
+    }
+}
+
+fn palette_row_line(
+    label: &str,
+    marker: PaletteRowMarker,
+    hint: Option<&str>,
+    width: usize,
+) -> String {
+    let marker = marker.text();
+    let left = format!("{marker}{label}");
+    let Some(hint) = hint else {
+        return left;
+    };
+    let hint_width = text_width(hint);
+    let left_width = text_width(&left);
+    let gap = 2usize;
+    if left_width.saturating_add(gap).saturating_add(hint_width) <= width {
+        let spaces = width.saturating_sub(left_width + hint_width);
+        return format!("{left}{}{hint}", " ".repeat(spaces));
+    }
+    let marker_width = text_width(marker);
+    if width >= marker_width + gap + hint_width {
+        let budget = width.saturating_sub(gap + hint_width);
+        let clipped = clip_ellipsis(&left, budget);
+        let clipped_width = text_width(&clipped);
+        let spaces = width.saturating_sub(clipped_width + hint_width);
+        return format!("{clipped}{}{hint}", " ".repeat(spaces));
+    }
+    clip_ellipsis(&left, width)
+}
+
+fn modal_palette(snapshot: &Value, view: &ViewState, width: usize, height: usize) -> ModalContent {
+    let box_width = width.saturating_sub(4).min(96).max(30.min(width));
+    let inner_width = box_width.saturating_sub(4);
+    let keymap = view.keymap.clone().unwrap_or_default();
     let filtered = filtered_palette_for_view(snapshot, &view.palette_query, view);
     let mut lines = vec![format!("\u{203a} {}\u{258f}", view.palette_query)];
     if filtered.is_empty() {
@@ -14489,14 +14644,23 @@ fn modal_palette(snapshot: &Value, view: &ViewState, height: usize) -> ModalCont
         let max_rows = height.saturating_sub(6).max(1);
         for row in palette_rows(&filtered, selected, max_rows) {
             match row {
-                PaletteRow::Header(section) => lines.push(format!(
-                    "\u{2500}\u{2500} {} \u{2500}\u{2500}",
-                    section.label()
-                )),
+                PaletteRow::Header(section) => {
+                    lines.push(format!("  {}", palette_section_header(section)));
+                }
                 PaletteRow::Item(index) => {
                     let item = &filtered[index];
-                    let marker = if index == selected { "\u{25b8} " } else { "  " };
-                    lines.push(format!("{marker}{}", item.label));
+                    let hint = palette_hint(&item.id, snapshot, &keymap);
+                    let marker = if index == selected {
+                        PaletteRowMarker::Selected
+                    } else {
+                        PaletteRowMarker::Unselected
+                    };
+                    lines.push(palette_row_line(
+                        &item.label,
+                        marker,
+                        hint.as_deref(),
+                        inner_width,
+                    ));
                 }
                 PaletteRow::OverflowAbove(count) => {
                     lines.push(format!("  ... {count} more above"));
@@ -15439,11 +15603,12 @@ fn modal_content(
     snapshot: &Value,
     view: &ViewState,
     modal: &str,
+    width: usize,
     height: usize,
 ) -> Option<ModalContent> {
     match modal {
         "help" => Some(modal_help()),
-        "palette" => Some(modal_palette(snapshot, view, height)),
+        "palette" => Some(modal_palette(snapshot, view, width, height)),
         "artifact" => Some(modal_artifact(snapshot)),
         "permission" => Some(modal_permission(snapshot)),
         "session_search" => Some(modal_session_search(view)),
@@ -15525,7 +15690,7 @@ fn draw_modal_box(
             && line.starts_with("\u{25b8} ")
         {
             accent.bold()
-        } else if modal == "palette" && line.starts_with("\u{2500}\u{2500} ") {
+        } else if modal == "palette" && is_palette_section_header(line) {
             muted.bold()
         } else if modal == "cell" && line.starts_with("-- ") {
             accent.bold()
@@ -15587,7 +15752,8 @@ fn draw_modal(
         draw_cell_overlay_box(buffer, snapshot, view, theme, width, height, regions);
         return;
     }
-    let Some((title, mut lines, footer_hint)) = modal_content(snapshot, view, modal, height) else {
+    let Some((title, mut lines, footer_hint)) = modal_content(snapshot, view, modal, width, height)
+    else {
         return;
     };
     if modal == "help" && !view.plugin_hints.is_empty() {

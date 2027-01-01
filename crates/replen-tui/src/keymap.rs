@@ -231,6 +231,21 @@ fn binding(text: &str) -> KeyBinding {
     KeyBinding::from(text.to_owned())
 }
 
+/// Normalize legacy plugin action ids to their canonical plugin namespace.
+pub(crate) fn canonical_plugin_action_id(id: &str) -> String {
+    for (legacy, canonical) in [
+        ("ui-panels.", "replen-ui."),
+        ("go-ui-panels.", "replen-ui."),
+        ("goal.", "replen-goal."),
+        ("todo.", "replen-todo."),
+    ] {
+        if let Some(rest) = id.strip_prefix(legacy) {
+            return format!("{canonical}{rest}");
+        }
+    }
+    id.to_owned()
+}
+
 impl Keymap {
     /// Whether any built-in binding matches this key (used to keep built-ins
     /// ahead of plugin defaults in the key dispatch order).

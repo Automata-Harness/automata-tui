@@ -70,6 +70,34 @@ fn legacy_cell_without_displays_keeps_fallback_rendering() {
     let text = render_snapshot_view(&value, 120, 60, "pulse", "signal", &view).as_text();
     assert!(text.contains("REPL cell 2"), "{text}");
     assert!(text.contains("legacy_value = 1"), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| line.contains("REPL cell 2"))
+        .unwrap_or_else(|| panic!("legacy header in:\n{text}"));
+    assert!(
+        lines[header + 1].contains("legacy_value = 1"),
+        "legacy cell header must not draw a separator rule:\n{text}"
+    );
+}
+
+#[test]
+fn transcript_cards_and_legacy_cells_emit_no_internal_horizontal_rules() {
+    let value = snapshot();
+    let mut view = view();
+    view.expanded_cells.insert(String::from("id:cell-2"));
+    let text = render_snapshot_view(&value, 120, 60, "pulse", "signal", &view).as_text();
+    let rules = text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            trimmed.len() >= 20 && trimmed.chars().all(|ch| ch == '\u{2500}')
+        })
+        .count();
+    assert!(
+        rules <= 1,
+        "only the top bar rule should remain, found {rules}:\n{text}"
+    );
 }
 
 #[test]

@@ -698,7 +698,10 @@ fn new_run_state<'a>(config: &RunConfig<'_>, start: RunStart<'a>) -> Result<RunS
         instance,
     } = start;
     let started = Instant::now();
-    let mut view = ViewState::default();
+    let mut view = ViewState {
+        keymap: Some(config.keymap.clone()),
+        ..ViewState::default()
+    };
     instance.clone_into(&mut view.tui_instance);
     view.repl_style_override = repl_style.or_else(|| {
         std::env::var("REPLEN_TUI_REPL_STYLE")
@@ -6768,25 +6771,11 @@ fn command_context_matches(contexts: &[String], view: &ViewState) -> bool {
         .any(|context| plugin_context_matches(context, view))
 }
 
-fn canonical_plugin_action_id(id: &str) -> String {
-    for (legacy, canonical) in [
-        ("ui-panels.", "replen-ui."),
-        ("go-ui-panels.", "replen-ui."),
-        ("goal.", "replen-goal."),
-        ("todo.", "replen-todo."),
-    ] {
-        if let Some(rest) = id.strip_prefix(legacy) {
-            return format!("{canonical}{rest}");
-        }
-    }
-    id.to_owned()
-}
-
 fn has_plugin_binding(keymap: &Keymap, canonical_id: &str) -> bool {
     keymap
         .plugin_bindings
         .keys()
-        .any(|key| canonical_plugin_action_id(key) == canonical_id)
+        .any(|key| crate::keymap::canonical_plugin_action_id(key) == canonical_id)
 }
 
 fn match_plugin_key(
@@ -6800,7 +6789,7 @@ fn match_plugin_key(
     // User bindings (action/command id -> key) override plugin defaults and
     // are consulted after built-in keys were already ruled out.
     for (raw_action_id, spec) in &keymap.plugin_bindings {
-        let action_id = canonical_plugin_action_id(raw_action_id);
+        let action_id = crate::keymap::canonical_plugin_action_id(raw_action_id);
         if let Some((_, _, _, context)) = bindings.iter().find(|(id, _, _, _)| *id == action_id)
             && plugin_context_matches(context, view)
         {

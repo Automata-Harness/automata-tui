@@ -72,6 +72,7 @@ def resolve_todo_tool() -> Path:
         ROOT.parent / "replen-tool-todo",
         ROOT.parent / "repl-tools" / "todo",
         ROOT.parent.parent / "components" / "repl-tools" / "todo",
+        ROOT.parent.parent / "repl-tools" / "todo",
     ):
         if (candidate / "tool.toml").is_file() and (candidate / "plan.py").is_file():
             return candidate
