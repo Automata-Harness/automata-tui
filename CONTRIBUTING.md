@@ -65,7 +65,7 @@ link evidence, and never commit secrets, sessions, runtime state or binaries.
 ## Plugin and documentation contributions
 
 - Plugin authoring: the umbrella docs/plugin-authoring.md and
-  the umbrella docs/extensions.md. Go plugins use manifest v2 typed
+  the umbrella docs/extensions.md. Go plugins use the typed manifest
   capabilities; Python REPL-Tools are Python-only and MCP servers are declarative.
 - Docs style: start with the user outcome and quickstart; distinguish current
   behavior from proposed/owner-gated behavior; keep examples executable and

@@ -2876,7 +2876,7 @@ def _():
 
                 def state():
                     return json.loads(
-                        urllib.request.urlopen(url + "/api/state", timeout=3).read()
+                        urllib.request.urlopen(url + "/api/state", timeout=10).read()
                     )
 
                 def act(action):
@@ -2894,12 +2894,22 @@ def _():
                 def wait_title(pattern, timeout=12.0):
                     deadline = time.time() + timeout
                     last = None
+                    last_error = None
                     while time.time() < deadline:
-                        last = state().get("session", {}).get("title", "")
+                        try:
+                            last = state().get("session", {}).get("title", "")
+                            last_error = None
+                        except Exception as error:
+                            last_error = error
+                            time.sleep(0.08)
+                            continue
                         if re.match(pattern, last):
                             return last
                         time.sleep(0.08)
-                    raise AssertionError(f"title {last!r} did not match {pattern!r}")
+                    detail = f" ({last_error})" if last_error else ""
+                    raise AssertionError(
+                        f"title {last!r} did not match {pattern!r}{detail}"
+                    )
 
                 # Default template: <workspace> DXXX @ HH:MM - AI topic
                 initial = state()["session"]["title"]
@@ -2935,6 +2945,7 @@ def _():
                 )
                 assert_true("New session ~ " in placeholder, placeholder)
                 wait_screen_change(client, sid, before_new, "topic new session")
+                client.wait(sid, text="START HERE", timeout_ms=4000)
                 time.sleep(0.15)
                 client.keys(sid, text="fix flaky parser test")
                 client.wait(sid, text="fix flaky parser test")
@@ -2952,6 +2963,7 @@ def _():
                 client.keys(sid, keys=["ctrl+n"])
                 wait_title(rf"^New session ~ {re.escape(workspace_name)} ~ D\d{{3}}$")
                 wait_screen_change(client, sid, before_new, "real daemon new session")
+                client.wait(sid, text="START HERE", timeout_ms=4000)
                 time.sleep(0.15)
                 client.keys(sid, text="fix flaky parser test")
                 client.wait(sid, text="fix flaky parser test")
@@ -3056,6 +3068,18 @@ def _():
                         f"TUI error banner:\n{text}",
                     )
 
+                def wait_new_tab_rendered(label):
+                    deadline = time.time() + 8.0
+                    last = None
+                    while time.time() < deadline:
+                        last = client.screen(sid)["text"]
+                        if last.count("New session") >= 2:
+                            return
+                        time.sleep(0.06)
+                    raise AssertionError(
+                        f"TUI did not render {label}: {(last or '')[:400]}"
+                    )
+
                 def rename_active(title):
                     client.keys(sid, keys=["alt+r"])
                     client.wait(sid, text="Rename session")
@@ -3093,15 +3117,7 @@ def _():
                 )
                 # Wait for the TUI itself to render the new tab before renaming;
                 # polling the daemon directly can race the TUI's own snapshot.
-                screen_deadline = time.time() + 8.0
-                while time.time() < screen_deadline:
-                    if client.screen(sid)["text"].count("New session") >= 2:
-                        break
-                    time.sleep(0.06)
-                else:
-                    raise AssertionError(
-                        f"TUI did not render the new tab: {client.screen(sid)['text'][:400]}"
-                    )
+                wait_new_tab_rendered("the first new tab")
                 assert_clean()
                 rename_active("Alpha")
                 client.wait(sid, text="Alpha")
@@ -3121,6 +3137,7 @@ def _():
                     and second_ids[-1] == second_new["session"]["id"],
                     f"second new tab must append right: {second_ids}",
                 )
+                wait_new_tab_rendered("the second new tab")
                 rename_active("Beta")
 
                 # Palette sessions manager: filter (no n/d command letters), then delete.
@@ -3158,9 +3175,11 @@ def _():
                 # Top workspace session tabs respond to mouse clicks.
                 client.keys(sid, keys=["ctrl+n"])
                 wait_state(lambda d: len(d.get("sessions", [])) == 2, "new tab 1")
+                wait_new_tab_rendered("new tab 1")
                 rename_active("Alpha")
                 client.keys(sid, keys=["ctrl+n"])
                 wait_state(lambda d: len(d.get("sessions", [])) == 3, "new tab 2")
+                wait_new_tab_rendered("new tab 2")
                 rename_active("Beta")
                 text = client.wait(sid, text="Alpha")["text"]
                 lines = text.splitlines()

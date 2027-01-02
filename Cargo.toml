@@ -1,65 +1,42 @@
-[workspace]
-resolver = "3"
-members = ["crates/*"]
-
-[workspace.package]
+[package]
+name = "replen-tui"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+publish = false
 license = "MIT OR Apache-2.0"
-publish = true
+description = "Cell-grid Rust terminal client for Replen."
+documentation = "https://docs.rs/replen-tui"
 repository = "https://github.com/replen-harness/replen-tui"
 homepage = "https://github.com/replen-harness/replen"
 readme = "README.md"
 keywords = ["replen", "ai", "tui", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
 
-[workspace.lints.rust]
+[[bin]]
+name = "replen-tui"
+path = "src/main.rs"
+
+[dependencies]
+replen-tui-lib = { version = "0.1.0", path = "../replen-tui-lib" }
+
+[lints.rust]
 unsafe_code = "forbid"
 warnings = "deny"
 unused_must_use = "deny"
 
-[workspace.lints.clippy]
+[lints.clippy]
 all = { level = "deny", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 todo = "deny"
 dbg_macro = "deny"
-
-# R2.39's strict set. The retained workspace allow is `unnecessary_wraps`: the
-# house test signature returns `Result` even when the body cannot fail, and
-# changing the existing tests would be a convention change. Every other
-# suppression is a new item with a measured reason.
 unnecessary_wraps = { level = "allow", priority = 1 }
-# The pedantic and nursery groups stay on; `priority = 1` keeps the allow above
-# the group that would otherwise re-enable it.
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 
-# The census declares each crate's intended dependencies before its first item
-# writes code, so `unused_dependencies` is noise until an item lands. The
-# advisory gate is `cargo machete` (H8.5), which reads the code, not the
-# manifest.
-[workspace.lints.cargo]
+[lints.cargo]
 unused_dependencies = "allow"
 
-[workspace.dependencies]
-# Only what the TUI workspace needs, pinned here so an item never adds a row but
-# for a real reason.
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.145"
-toml = "0.9.8"
-# The terminal input surface for the cell-grid TUI.
-crossterm = "0.29.0"
-# Tree-sitter grammars for syntax highlighting; ABI-compatible pins.
-tree-sitter = "0.25.10"
-tree-sitter-bash = "0.25.1"
-tree-sitter-cpp = "0.23.4"
-tree-sitter-glsl = "0.2.0"
-tree-sitter-json = "0.24.8"
-tree-sitter-luau = "1.2.0"
-tree-sitter-python = "0.25.0"
-tree-sitter-rust = "0.24.2"
-tree-sitter-typescript = "0.23.2"
-# Process supervision for the headless MCP terminal host.
-nix = { version = "0.31.4", features = ["signal", "process", "fs"] }
+[package.metadata.docs.rs]
+all-features = true

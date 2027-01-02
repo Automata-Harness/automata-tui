@@ -21,9 +21,22 @@ from mcp_client import McpError, TuiMcp  # noqa: E402
 MODEL_PATH = HERE / "model" / "interactions.json"
 ARTIFACTS = HERE / "artifacts" / "mcp"
 EXPLORER_ARTIFACTS = ARTIFACTS / "explorer"
-KEYMAP_SOURCE = ROOT / "crates" / "replen-tui" / "src" / "keymap.rs"
-INTERACTIVE_SOURCE = ROOT / "crates" / "replen-tui" / "src" / "interactive.rs"
-INPUT_SOURCE = ROOT / "crates" / "replen-tui" / "src" / "input.rs"
+def _resolve_lib_src():
+    for candidate in (
+        ROOT.parent / "replen-tui-lib" / "src",
+        ROOT.parent / "components" / "replen-tui-lib" / "src",
+        ROOT.parent.parent / "components" / "replen-tui-lib" / "src",
+        ROOT / "src",
+    ):
+        if (candidate / "keymap.rs").is_file():
+            return candidate
+    return ROOT.parent / "replen-tui-lib" / "src"
+
+
+LIB_SRC = _resolve_lib_src()
+KEYMAP_SOURCE = LIB_SRC / "keymap.rs"
+INTERACTIVE_SOURCE = LIB_SRC / "interactive.rs"
+INPUT_SOURCE = LIB_SRC / "input.rs"
 
 
 def load_model():
